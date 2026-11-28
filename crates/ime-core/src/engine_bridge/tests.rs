@@ -1464,6 +1464,35 @@ fn backspace_deletes_a_kanji_with_all_its_reading() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// Backspace leaving a reading too short for live typing to convert (東 of
+/// 東京, とう): Space converts it, and the list is the engine's with what
+/// was left first, not that char alone, and its segments can be edited.
+#[test]
+fn space_converts_what_backspace_left_of_a_reading_too_short_to_convert_live() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "toukyou");
+    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id,
+        reading,
+        candidates: vec!["東京".into()],
+        reading_pos: vec![vec![0, 2]],
+        ..Default::default()
+    });
+    bridge.apply_async_result();
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "東");
+    // two kana: not converted while typing
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "とうきょう");
+    bridge.handle_space();
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "とう");
+    mock.set_result("とう", &["党", "東", "塔"]);
+    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
+    assert_eq!(list[0], "東");
+    assert!(list.iter().any(|c| c == "党") && list.iter().any(|c| c == "塔"));
+    assert!(bridge.ensure_segmented());
+}
+
 /// The engine's positions inside a kanji run are where its tokens came
 /// out, not where their readings start (社 of 会社 at the ゃ of かいしゃ):
 /// the lexicon's readings of the chars place them, so Backspace takes

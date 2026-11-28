@@ -56,7 +56,14 @@ impl EngineBridge {
         let listed = force
             && hira == self.comp.list_reading
             && matches!(&self.phase, Phase::Composing { candidates } if !candidates.is_empty());
-        if hira != self.comp.cached_prefix_reading && !listed {
+        // The preview's conversion of the reading has its list in or on its
+        // way, except what Backspace left of one at a reading too short to
+        // convert while typing (東 of 東京, とう): no list of it was asked
+        // for, and Space asks for it (it opened that char alone, as if it
+        // were all the engine made of the reading).
+        let asked = self.comp.live_out.as_deref() == Some(hira.as_str());
+        let shown = hira == self.comp.cached_prefix_reading && (!force || asked);
+        if !shown && !listed {
             self.stop_rerank();
             if let Some(client) = &self.client {
                 let req_id = self.next_req_id();

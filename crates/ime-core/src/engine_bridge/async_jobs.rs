@@ -947,6 +947,8 @@ impl EngineBridge {
 
     pub(super) fn invalidate_engine_results(&mut self) {
         self.result_floor = self.req_counter.load(Ordering::Relaxed) + 1;
+        // the conversion asked for will not come in
+        self.comp.live_out = None;
         self.comp.date_time_now = None;
     }
 }
