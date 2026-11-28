@@ -1493,6 +1493,189 @@ fn space_converts_what_backspace_left_of_a_reading_too_short_to_convert_live() {
     assert!(bridge.ensure_segmented());
 }
 
+/// 東京 typed, Backspace leaving 東 (とう): the setup of the tests below.
+fn backspaced_to_tou() -> (EngineBridge, MockClient) {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "toukyou");
+    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id,
+        reading,
+        candidates: vec!["東京".into()],
+        reading_pos: vec![vec![0, 2]],
+        ..Default::default()
+    });
+    bridge.apply_async_result();
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "東");
+    (bridge, mock)
+}
+
+/// A conversion that came in and was dropped (an F6–F10 form was shown)
+/// is no longer on its way: Space asks for it again instead of opening
+/// what the preview shows alone. One still on its way is not asked for
+/// twice.
+#[test]
+fn space_asks_again_for_a_conversion_dropped_on_its_way_only() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "toukyouni");
+    mock.set_result("とうきょうに", &["東京に"]);
+    bridge.apply_async_result();
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "東京");
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "とうきょう");
+    bridge.handle_convert_to(Form::Katakana);
+    mock.set_result("とうきょう", &["東京", "東教"]);
+    assert!(bridge.apply_async_result().is_empty());
+    let n = mock.dispatched_readings().len();
+    bridge.handle_space();
+    assert_eq!(mock.dispatched_readings().len(), n + 1);
+    mock.set_result("とうきょう", &["東京", "東教"]);
+    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
+    assert!(list.contains(&"東教".to_string()));
+    // Space before the first conversion came: it is on its way
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kisha");
+    let n = mock.dispatched_readings().len();
+    bridge.handle_space();
+    assert_eq!(mock.dispatched_readings().len(), n);
+    mock.set_result("きしゃ", &["記者", "汽車"]);
+    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
+    assert_eq!(list[..2], ["記者", "汽車"]);
+}
+
+/// The list typing had is of another reading (the longer one Backspace
+/// took from): an F6–F10 form of what is left has no list of its reading,
+/// and its segments are not cut from that one (← converted とうきょう).
+#[test]
+fn a_form_of_what_backspace_left_takes_no_list_of_another_reading() {
+    let (mut bridge, mock) = backspaced_to_tou();
+    let n = mock.dispatched_readings().len();
+    let out = bridge.handle_convert_to(Form::HalfAlnum);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("tou"));
+    bridge.handle_move_cursor(-1);
+    assert_eq!(mock.dispatched_readings().len(), n);
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["tou"]);
+}
+
+/// Back from the list to typing, Enter commits what the preedit shows: a
+/// reading too short to convert while typing shows its kana, unless it is
+/// what Backspace left of a conversion (東), which stays shown.
+#[test]
+fn enter_back_from_the_list_of_a_short_reading_commits_what_is_shown() {
+    let (mut bridge, mock) = backspaced_to_tou();
+    bridge.handle_space();
+    mock.set_result("とう", &["党", "東", "塔"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("東"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["東"]);
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "tou");
+    bridge.handle_space();
+    mock.set_result("とう", &["党", "東", "塔"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("とう"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["とう"]);
+}
+
+/// A shrunk reading shows the chars read within what is left (会し of
+/// かいしゃ less a kana): focus leaving before its conversion came commits
+/// that, not the kana.
+#[test]
+fn a_shrunk_conversion_is_committed_as_shown_before_its_list_comes() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    bridge.cfg.backspace_deletes_shown = false;
+    type_str(&mut bridge, "kaisha");
+    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id,
+        reading,
+        candidates: vec!["会社".into()],
+        reading_pos: vec![vec![0, 2]],
+        ..Default::default()
+    });
+    bridge.apply_async_result();
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "会し");
+    assert_eq!(commits(&bridge.flush_shown().actions), vec!["会し"]);
+}
+
+/// The predictions Tab opened stay open when the conversion of the reading
+/// comes in after it.
+#[test]
+fn a_conversion_coming_in_late_leaves_the_predictions_open() {
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-predict-late-{}.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    bridge.set_predictor(Some(crate::predict::Predictor::at(path.clone())));
+    type_str(&mut bridge, "kasanoshita");
+    mock.set_result("かさのした", &["傘の下"]);
+    bridge.apply_async_result();
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
+    type_str(&mut bridge, "kasano");
+    let out = bridge.handle_tab(false);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の下"));
+    mock.set_result("かさの", &["傘の"]);
+    bridge.apply_async_result();
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A segment's conversion coming in after Backspace left segment editing
+/// is no conversion of what is typed (きしゃ of 記者の記者's last segment,
+/// converted after 記者の, read as the start of きしゃのきしゃ).
+#[test]
+fn a_segment_s_conversion_coming_in_after_editing_ended_is_dropped() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "kishanokisha");
+    mock.set_result("きしゃのきしゃ", &["記者の記者"]);
+    bridge.apply_async_result();
+    // ← on the conversion shown: its last segment, asked for
+    bridge.handle_move_cursor(-1);
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "きしゃ");
+    bridge.handle_backspace();
+    assert_eq!(bridge.live_preedit(), "記者の記者");
+    mock.set_result("きしゃ", &["汽車"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "記者の記者");
+}
+
+/// No suggestions while the reading typed so far is not the one converted
+/// once typing is done (げんだいぶんめいおk, read げんだいぶんめいOK): one
+/// clicked opened that reading's list and took its candidate at the same
+/// place.
+#[test]
+fn no_suggestions_of_a_reading_that_reads_otherwise_when_done() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+    bridge.set_mixed(
+        Some(std::sync::Arc::new(
+            crate::mixed::MixedModel::load(&dir).unwrap(),
+        )),
+        &crate::config::default_symbol_map(),
+        crate::mixed::Casing::default(),
+    );
+    bridge.cfg.live_conversion = false;
+    type_str(&mut bridge, "genndaibunnmeiok");
+    mock.set_result("げんだいぶんめいお", &["現代文明お"]);
+    bridge.apply_async_result();
+    assert!(bridge.suggestions().is_empty());
+    bridge.handle_escape();
+    bridge.handle_escape();
+    type_str(&mut bridge, "genndaibunnmei");
+    mock.set_result("げんだいぶんめい", &["現代文明"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.suggestions()[0], "現代文明");
+}
+
 /// The engine's positions inside a kanji run are where its tokens came
 /// out, not where their readings start (社 of 会社 at the ゃ of かいしゃ):
 /// the lexicon's readings of the chars place them, so Backspace takes
@@ -4256,7 +4439,7 @@ fn composition_state_clear_resets_all_transient_fields() {
             ..Default::default()
         }),
         end_held: Some(("きょう".into(), "今日".into())),
-        live_out: Some("きょう".into()),
+        live_out: Some((1, "きょう".into())),
         last_segment_due: true,
     };
     comp.clear();

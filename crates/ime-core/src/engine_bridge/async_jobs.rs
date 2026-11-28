@@ -28,11 +28,24 @@ impl EngineBridge {
         actions
     }
 
+    /// The engine's latest result. The live conversion asked for is on its
+    /// way no more once a result of it or of a later request is taken: the
+    /// client keeps the latest only.
+    fn take_result(&mut self) -> Option<EngineResult> {
+        let result = self.client.as_ref()?.take_latest()?;
+        if self
+            .comp
+            .live_out
+            .as_ref()
+            .is_some_and(|(id, _)| result.req_id >= *id)
+        {
+            self.comp.live_out = None;
+        }
+        Some(result)
+    }
+
     fn apply_engine_result(&mut self) -> Vec<Action> {
-        let Some(client) = self.client.as_ref() else {
-            return Vec::new();
-        };
-        let Some(mut result) = client.take_latest() else {
+        let Some(mut result) = self.take_result() else {
             return Vec::new();
         };
         if result.req_id < self.result_floor {
@@ -155,8 +168,10 @@ impl EngineBridge {
         }
 
         // Candidate window open: the reading is frozen, so accept only an
-        // exact match and swap the provisional list for the real one.
-        if self.form_shown().is_some() {
+        // exact match and swap the provisional list for the real one; not
+        // over a form, the predictions Tab opened or the user dictionary's
+        // words of the letters typed, which no conversion stands for.
+        if self.form_shown().is_some() || self.comp.prediction.is_some() || self.comp.covers_typed {
             return Vec::new();
         }
         let (selected, chosen) = match &self.phase {
@@ -265,7 +280,7 @@ impl EngineBridge {
                 crate::diagnostics::log("space: the other reading did not come in time");
                 return;
             }
-            let Some(mut result) = client.take_latest() else {
+            let Some(mut result) = self.take_result() else {
                 continue;
             };
             if result.req_id < self.result_floor {
@@ -824,12 +839,14 @@ impl EngineBridge {
             return Vec::new();
         }
         let reading = self.composing.live_reading();
-        if self.comp.live_out.as_deref() != Some(reading.as_str()) {
+        let out = |b: &Self| b.comp.live_out.as_ref().is_some_and(|(_, r)| *r == reading);
+        if !out(self) {
             return Vec::new();
         }
         let deadline = Instant::now() + budget;
         let mut actions = Vec::new();
-        while self.comp.list_reading != reading {
+        // until it is in, or came and was not taken
+        while self.comp.list_reading != reading && out(self) {
             let Some(client) = self.client.as_ref() else {
                 break;
             };

@@ -43,7 +43,11 @@ impl EngineBridge {
         // we'll resume dispatching once the reading grows past the gate.
         if !force && hira.chars().count() < self.cfg.live_min_dispatch_chars {
             self.comp.last_applied_reading.clear();
-            self.comp.clear_preview_cache();
+            // a conversion of this very reading stays (what Backspace left
+            // of one, 東 of 東京, again after its list)
+            if self.comp.cached_prefix_reading != hira {
+                self.comp.clear_preview_cache();
+            }
             return Vec::new();
         }
         // Keep the cache even when the user backspaces — `live_preedit`
@@ -56,19 +60,25 @@ impl EngineBridge {
         let listed = force
             && hira == self.comp.list_reading
             && matches!(&self.phase, Phase::Composing { candidates } if !candidates.is_empty());
-        // The preview's conversion of the reading has its list in or on its
-        // way, except what Backspace left of one at a reading too short to
-        // convert while typing (東 of 東京, とう): no list of it was asked
-        // for, and Space asks for it (it opened that char alone, as if it
-        // were all the engine made of the reading).
-        let asked = self.comp.live_out.as_deref() == Some(hira.as_str());
-        let shown = hira == self.comp.cached_prefix_reading && (!force || asked);
-        if !shown && !listed {
+        // Typing converts a reading the preview shows no conversion of. Space
+        // converts unless the reading's list is in or on its way: the
+        // preview's conversion may have none (what Backspace left of one at
+        // a reading too short to convert while typing, 東 of 東京, とう, came
+        // with no request, and Space opened that char alone as if it were
+        // all the engine made of the reading), and a result may have come
+        // and gone unused (an F6–F10 form shown).
+        let asked = self.comp.live_out.as_ref().is_some_and(|(_, r)| *r == hira);
+        let skip = if force {
+            listed || asked
+        } else {
+            hira == self.comp.cached_prefix_reading
+        };
+        if !skip {
             self.stop_rerank();
             if let Some(client) = &self.client {
                 let req_id = self.next_req_id();
                 client.dispatch(req_id, &self.ctx.context, &hira);
-                self.comp.live_out = Some(hira.clone());
+                self.comp.live_out = Some((req_id, hira.clone()));
             }
         }
         if let Phase::Composing { candidates } = &self.phase {
@@ -285,22 +295,31 @@ impl EngineBridge {
     }
 
     /// A provisional whole reading, never a stale candidate for a different
-    /// reading. Only a matching converted prefix may replace its raw kana.
+    /// reading: what the preview shows of it (`live_preedit`), the
+    /// conversion of a prefix or the chars of a shrunk one read within what
+    /// is left (会し of かいしゃ less a kana, which focus leaving committed
+    /// as かいし), the kana after them as typed.
     pub(super) fn provisional_conversion(&self) -> String {
         let reading = self.composing.live_reading();
-        if self.cfg.live_conversion
-            && self.composing.cursor_at_end()
-            && !self.comp.cached_prefix_reading.is_empty()
-            && reading.starts_with(&self.comp.cached_prefix_reading)
-        {
-            format!(
-                "{}{}",
-                self.comp.cached_prefix_kanji,
-                &reading[self.comp.cached_prefix_reading.len()..]
-            )
-        } else {
-            reading.to_string()
+        let cached_r = &self.comp.cached_prefix_reading;
+        let cached_k = &self.comp.cached_prefix_kanji;
+        if !self.cfg.live_conversion || !self.composing.cursor_at_end() || cached_r.is_empty() {
+            return reading;
         }
+        if let Some(rest) = reading.strip_prefix(cached_r.as_str()) {
+            return format!("{cached_k}{rest}");
+        }
+        let common = cached_r
+            .chars()
+            .zip(reading.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        if common > 0 && !cached_k.is_empty() {
+            if let Some((kept, read)) = self.converted_within(cached_r, cached_k, common) {
+                return kept + &reading.chars().skip(read).collect::<String>();
+            }
+        }
+        reading
     }
 
     pub(super) fn with_pending(&self, mut text: String) -> String {

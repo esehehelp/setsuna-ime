@@ -359,7 +359,12 @@ impl EngineBridge {
                 if !self.cfg.live_conversion
                     && !candidates.is_empty()
                     && self.composing.cursor_at_end()
-                    && self.comp.list_reading == self.composing.live_reading() =>
+                    && self.comp.list_reading == self.composing.live_reading()
+                    // the reading typed so far is the one converted (not
+                    // げんだいぶんめいお and a pending k, read
+                    // げんだいぶんめいOK: one clicked opened that list and
+                    // took its candidate at the same place)
+                    && !self.composing.reads_otherwise_when_done() =>
             {
                 candidates.clone()
             }

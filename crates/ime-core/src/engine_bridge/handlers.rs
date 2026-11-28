@@ -730,6 +730,12 @@ impl EngineBridge {
                 let kana = std::mem::take(&mut self.comp.kana_shown);
                 let reading = self.composing.full_reading();
                 let deferred = self.comp.deferred.is_some();
+                // a reading too short to convert while typing shows its kana
+                // unless a conversion of it is shown: so it is committed (its
+                // list, back from the candidate window, committed the first)
+                let short = self.composing.live_reading().chars().count()
+                    < self.cfg.live_min_dispatch_chars
+                    && self.comp.cached_prefix_kanji.is_empty();
                 let cand_top = candidates
                     .first()
                     .filter(|_| {
@@ -738,6 +744,7 @@ impl EngineBridge {
                             && self.comp.list_reading == self.composing.live_reading()
                             && !done_otherwise
                             && !kana
+                            && !short
                             && (wait || !deferred)
                     })
                     .cloned();
@@ -1021,6 +1028,16 @@ impl EngineBridge {
             ),
             None => (0, self.current_list()),
         };
+        // the list typing has may be of another reading (a shorter one, or
+        // the longer one Backspace took from): none of this one, then, nor
+        // segments cut from it (← converted that one), nor a commit
+        // recorded against it
+        let list = if self.comp.list_reading == self.composing.live_reading() {
+            list
+        } else {
+            self.comp.list_reading.clear();
+            Vec::new()
+        };
         let text = char_forms::convert(form, &reading, &self.composing.romaji(), case);
         self.comp.seg_requests.clear();
         self.comp.form = Some(FormShown {
@@ -1074,6 +1091,12 @@ impl EngineBridge {
             list.retain(|c| *c != text);
         }
         self.comp.form = None;
+        // a segment's conversion on its way is none of what is typed (きしゃ
+        // of 記者の記者's last segment, converted after 記者の, was taken for
+        // the start of きしゃのきしゃ)
+        if !self.comp.seg_requests.is_empty() {
+            self.invalidate_engine_results();
+        }
         self.comp.seg_requests.clear();
         self.phase = Phase::Composing {
             candidates: Vec::new(),

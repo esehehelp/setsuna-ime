@@ -241,9 +241,12 @@ pub(super) struct CompositionState {
     /// ending in kana went before it (`hold_noun_end`): Space puts it back
     /// first.
     pub(super) end_held: Option<(String, String)>,
-    /// The reading the last live conversion was asked for (`dispatch_live`):
-    /// what `settle_live` waits for.
-    pub(super) live_out: Option<String>,
+    /// The request and the reading of the last live conversion asked for
+    /// (`dispatch_live`), while it is on its way: what `settle_live` waits
+    /// for and Space does not ask for again. Gone once a result of it or of
+    /// a later request is taken (`take_result`: the client keeps the latest
+    /// only), or the results are dropped.
+    pub(super) live_out: Option<(u64, String)>,
     /// Space opened the whole sentence's list before the engine's list of
     /// it came, where it opens the last segment's (`on_last_segment`): it
     /// does so once the list comes.
