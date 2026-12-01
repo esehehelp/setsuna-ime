@@ -10,8 +10,9 @@
 
 ## Data
 
-A run that makes data (a build, a download, a bench, an evaluation) is a task in `kairo.toml`, run through Kairo, so
-what it makes lands where Kairo keeps it:
+A run that makes data (a build, a download, a bench, an evaluation) is a task in `kairo_task.toml` (the project, its
+image and defaults in `kairo_project.toml`), run through Kairo in a Linux container, so what it makes lands where
+Kairo keeps it:
 
 | class     | what                                                                 | how |
 |-----------|----------------------------------------------------------------------|-----|
@@ -23,9 +24,12 @@ what it makes lands where Kairo keeps it:
   directories. A task reads another's output as an input (`task = "..."`, `KAIRO_INPUT_<NAME>`); data that exists
   only outside Kairo and cannot be made again is brought in once with `kairo data import` and read by `data = "..."`.
 - Tools take their paths as arguments or from a config naming `${KAIRO_*}` (`setsuna-bench harness --config`,
-  `kairo/bench/harness.toml`). The IME itself never expands variables in its config.
+  `kairo/bench/harness-linux.toml`). The IME itself never expands variables in its config.
 - The glue a task runs is in the repo (`kairo/`), never in `_scratch/`. A task is immutable: a new run is a new task
   with a new name.
+- Kairo runs no work on a Windows host (since 2026-11-25), so what runs only on Windows stays outside it: the TSF
+  builds and the installer, `setsuna-bench tsf` (a real Windows input method), the Android build. What such a run
+  makes that must last is brought in with `kairo data import`.
 
 ## Layers
 
