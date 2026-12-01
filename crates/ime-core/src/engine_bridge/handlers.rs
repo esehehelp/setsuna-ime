@@ -1203,7 +1203,9 @@ impl EngineBridge {
                 // the suggestion picked, where the whole sentence's list has
                 // it (mixed input's puts the other reading's in: it is not
                 // the suggestions' order); a sentence, not the last segment
-                // Space may open, nor a space after English
+                // Space may open, nor a space after English. A list without
+                // it opens as Space opens it: another candidate at the same
+                // place is not the one clicked.
                 let mut actions = self.convert_typed(false, false).actions;
                 let at = match &self.phase {
                     Phase::Converting {
@@ -1213,7 +1215,9 @@ impl EngineBridge {
                     } => candidates.iter().position(|c| *c == want),
                     _ => None,
                 };
-                actions.extend(self.handle_select(at.unwrap_or(index)).actions);
+                if let Some(at) = at {
+                    actions.extend(self.handle_select(at).actions);
+                }
                 return consumed(actions);
             }
         }

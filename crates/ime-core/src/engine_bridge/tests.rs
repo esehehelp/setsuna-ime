@@ -2667,6 +2667,34 @@ fn a_suggestion_clicked_is_the_whole_sentence_with_space_on_the_last_segment() {
     );
 }
 
+/// A suggestion clicked that the list the click opens lacks picks nothing
+/// else in it: the list opens as Space opens it (the user dictionary's words
+/// for the letters typed, not the engine's list of them).
+#[test]
+fn a_suggestion_clicked_that_the_conversion_lacks_picks_nothing_else() {
+    let (entries, _) = crate::user_dict::parse(
+        "xyzw	(xyzw)	名詞
+",
+    );
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_user_dict(Some(crate::user_dict::UserDict::new(&entries)));
+    bridge.cfg.live_conversion = false;
+    type_str(&mut bridge, "xyzw");
+    // the engine's list of the letters as typed so far
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "xyz");
+    mock.set_result("xyz", &["xyz", "ｘｙｚ", "XYZ"]);
+    bridge.apply_async_result();
+    let at = bridge
+        .suggestions()
+        .iter()
+        .position(|c| c == "ｘｙｚ")
+        .unwrap();
+    let out = bridge.handle_select(at);
+    assert!(out.consumed);
+    assert_eq!(shown(&out.actions).unwrap(), (v(&["(xyzw)", "xyzw"]), 0));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["(xyzw)"]);
+}
+
 #[test]
 fn arrows_edit_the_conversion_segment_by_segment() {
     let (mut bridge, mock) = converting_kisha();
