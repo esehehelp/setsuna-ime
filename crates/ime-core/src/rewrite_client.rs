@@ -6,7 +6,7 @@
 //! results, failures included, through the frontend's [`Notify`].
 
 use std::io::BufReader;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -119,7 +119,6 @@ fn daemon_args(cfg: &RewriterCfg, credentials_dir: &Path) -> Vec<std::ffi::OsStr
         "daemon".into(),
         format!("--provider={}", cfg.provider.as_str()).into(),
         format!("--model={}", cfg.model).into(),
-        format!("--timeout-ms={}", cfg.timeout_ms).into(),
         "--credentials-dir".into(),
         credentials_dir.as_os_str().to_owned(),
     ];
@@ -335,11 +334,9 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, notify: &Notify) {
 }
 
 /// Spawn the rewriter `cfg` describes, or `None` when it is off, the binary
-/// is missing or it fails to start. `module_dir` is the frontend module's
-/// directory, searched for the binary.
+/// is missing or it fails to start.
 pub fn spawn_with_config(
     cfg: &crate::config::Config,
-    module_dir: Option<&Path>,
     notify: Notify,
 ) -> Option<ChildRewriteClient> {
     let c = &cfg.rewriter;
@@ -356,12 +353,7 @@ pub fn spawn_with_config(
         crate::diagnostics::log("rewrite disabled: no config directory");
         return None;
     };
-    let exe = c
-        .exe
-        .clone()
-        .filter(|p| p.is_file())
-        .or_else(|| find_exe(module_dir));
-    let Some(exe) = exe else {
+    let Some(exe) = c.exe.clone().filter(|p| p.is_file()) else {
         crate::diagnostics::log(format!("rewrite disabled: {REWRITE_EXE} not found"));
         return None;
     };
@@ -372,10 +364,6 @@ pub fn spawn_with_config(
             None
         }
     }
-}
-
-fn find_exe(module_dir: Option<&Path>) -> Option<PathBuf> {
-    daemon_io::find_exe("SETSUNA_REWRITE_EXE", module_dir, REWRITE_EXE)
 }
 
 /// What the IME shows for a failed rewrite's `code`.
@@ -419,7 +407,6 @@ mod tests {
                 "daemon",
                 "--provider=chatgpt",
                 "--model=gpt-x",
-                "--timeout-ms=20000",
                 "--credentials-dir",
                 "C:/cfg"
             ]

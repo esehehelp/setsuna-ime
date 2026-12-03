@@ -4,7 +4,7 @@ use chrono::Local;
 
 use crate::char_forms::{self, Form};
 
-use super::state::{consumed, not_consumed, FormShown, Phase};
+use super::state::{consumed, not_consumed, FormShown, Phase, LIVE_MIN_DISPATCH_CHARS};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -553,7 +553,6 @@ impl EngineBridge {
             }
         }
         match &self.phase {
-            Phase::Empty if self.cfg.full_width_space => self.commit_space(),
             Phase::Empty => not_consumed(),
             Phase::Alphabet { buffer } => {
                 let mut buf = buffer.clone();
@@ -567,20 +566,7 @@ impl EngineBridge {
             }
             Phase::Converting { .. } => self.handle_down(),
             Phase::Composing { .. } => {
-                // Async model: the live path already dispatches on each
-                // keystroke for longer readings. Space is an explicit
-                // conversion request, so it must dispatch even for 1-2
-                // character readings; otherwise dictionary-backed short
-                // conversions never reach the daemon and the UI is stuck
-                // with a single provisional candidate.
-                let candidates = if self.cfg.force_convert_on_space {
-                    self.dispatch_live_forced()
-                } else {
-                    // typing is done for this conversion, as in the forced
-                    // dispatch (a pending n is ん)
-                    self.composing.commit_reading();
-                    self.dispatch_live()
-                };
+                let candidates = self.dispatch_live_forced();
                 // the engine has the list of this reading already
                 let reading = self.composing.hiragana().to_string();
                 let ready = reading == self.comp.list_reading;
@@ -807,8 +793,7 @@ impl EngineBridge {
                 // a reading too short to convert while typing shows its kana
                 // unless a conversion of it is shown: so it is committed (its
                 // list, back from the candidate window, committed the first)
-                let short = self.composing.live_reading().chars().count()
-                    < self.cfg.live_min_dispatch_chars
+                let short = self.composing.live_reading().chars().count() < LIVE_MIN_DISPATCH_CHARS
                     && self.comp.cached_prefix_kanji.is_empty();
                 let cand_top = candidates
                     .first()
@@ -848,7 +833,7 @@ impl EngineBridge {
         }
     }
 
-    /// Escape steps back, as MS-IME's does (`escape_to_kana`): the
+    /// Escape steps back, as MS-IME's does: the
     /// candidate window, or a conversion shown live, gives way to the kana
     /// typed, and Escape on the kana clears the composition. Without it the
     /// window goes back to the live conversion, and Escape there clears.
@@ -867,9 +852,7 @@ impl EngineBridge {
             }
             Phase::Converting { .. } => {
                 self.back_to_composing();
-                if self.cfg.escape_to_kana {
-                    self.show_kana();
-                }
+                self.show_kana();
                 let preedit = self.live_preedit();
                 KeyOutcome {
                     consumed: true,
@@ -880,9 +863,7 @@ impl EngineBridge {
                 }
             }
             Phase::Composing { .. }
-                if self.cfg.escape_to_kana
-                    && !self.comp.kana_shown
-                    && self.live_preedit() != self.composing.preedit() =>
+                if !self.comp.kana_shown && self.live_preedit() != self.composing.preedit() =>
             {
                 self.show_kana();
                 consumed(vec![Action::UpdatePreedit {
@@ -984,8 +965,7 @@ impl EngineBridge {
         // the list the preview went without, whole for this key
         self.finish_list_now(true);
         match self.phase {
-            Phase::Empty if !self.cfg.full_width_space => self.commit_space(),
-            Phase::Empty => not_consumed(),
+            Phase::Empty => self.commit_space(),
             _ => self.handle_space(),
         }
     }

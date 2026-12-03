@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::engine_client::EngineResult;
 
-use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT};
+use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT, LIVE_MIN_DISPATCH_CHARS};
 use super::{Action, EngineBridge};
 
 impl EngineBridge {
@@ -477,7 +477,7 @@ impl EngineBridge {
             return;
         }
         let reading = self.composing.live_reading();
-        if reading.chars().count() < self.cfg.live_min_dispatch_chars {
+        if reading.chars().count() < LIVE_MIN_DISPATCH_CHARS {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;

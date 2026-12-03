@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::state::{consumed, Phase};
+use super::state::{consumed, Phase, LIVE_MIN_DISPATCH_CHARS, NOUN_END_PENALTY};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -41,7 +41,7 @@ impl EngineBridge {
         // Skip OOD partial-input conversions during live typing.
         // Clear the cache so `live_preedit` falls through to raw hira;
         // we'll resume dispatching once the reading grows past the gate.
-        if !force && hira.chars().count() < self.cfg.live_min_dispatch_chars {
+        if !force && hira.chars().count() < LIVE_MIN_DISPATCH_CHARS {
             self.comp.last_applied_reading.clear();
             // a conversion of this very reading stays (what Backspace left
             // of one, 東 of 東京, again after its list)
@@ -223,7 +223,7 @@ impl EngineBridge {
     /// Live conversion: a candidate of `list` ending in kana goes first in
     /// place of the model's first ending in a noun (明日え for 明日絵),
     /// when it keeps all that first has before its last unit and scores
-    /// within `[frontend] live_noun_end_penalty` of it, so the end of what
+    /// within `NOUN_END_PENALTY` of it, so the end of what
     /// is being typed does not keep changing. `raw` and `scores` are the
     /// engine's candidates and their scores. A first of a single unit
     /// (東京), one the engine did not give (learned, the user
@@ -238,9 +238,8 @@ impl EngineBridge {
         starts: &HashMap<String, Vec<usize>>,
     ) {
         self.comp.end_held = None;
-        let penalty = self.cfg.noun_end_penalty;
+        let penalty = NOUN_END_PENALTY;
         if !self.cfg.live_conversion
-            || penalty <= 0.0
             || list.len() < 2
             || scores.len() != raw.len()
             || self
@@ -337,13 +336,12 @@ impl EngineBridge {
     /// or those Backspace kept; a kanji run placed as one (no engine
     /// positions: a candidate of the lexicon) is split by the lexicon's
     /// readings of its chars (東京 as とう|きょう). `None` where Backspace
-    /// deletes the last kana typed: the setting off, the caret moved, romaji
+    /// deletes the last kana typed: the caret moved, romaji
     /// pending, a kana tail not converted yet, a text the reading does not
     /// align with, and a last char read only with the one before it (日 of
-    /// 今日, きょう: user 2026-10-28, rather a kana than two chars).
+    /// 今日, きょう).
     pub(super) fn backspace_shown(&mut self) -> Option<KeyOutcome> {
-        if !self.cfg.backspace_deletes_shown
-            || !self.cfg.live_conversion
+        if !self.cfg.live_conversion
             || !self.composing.cursor_at_end()
             || !self.composing.pending_romaji().is_empty()
         {

@@ -14,9 +14,7 @@ use super::{Action, KeyOutcome};
 
 /// Without a reading lexicon (or with a partial one, `Lexicon::partial`), the
 /// engine's candidates more than this below its top (log-probability) go: the lexicon drops what reads otherwise than the
-/// reading (今陽, 況日, 日 for きょう), and without it they filled the list
-/// (user 2026-11-10, the phone without the dictionaries: "今日 日 今陽 昨日
-/// 今ウ 況日 京日 のような壊れた候補が多い"). Of the golds among
+/// reading (今陽, 況日, 日 for きょう), and without it they filled the list. Of the golds among
 /// Cymbidium-v1.0-xsmall's 20 candidates, 99.47% (wiki_fresh_v2) / 98.35%
 /// (AJIMEE) stay, of what the lexicon would drop 13% (at 8: 99.77 / 98.90,
 /// 29%), the list 5.3 long; Bletilla-v0.1-small alike.
@@ -54,7 +52,6 @@ pub const LIVE_SETTLE: Duration = Duration::from_millis(4);
 /// Xeon at 2.1 GHz with AVX-512 VNNI, median of 30 (max): 2.6 ms (IMEの),
 /// 5.8 ms a reading of 18 chars, 10.4 (11.2) of 42, 17.7 (18.6) of 80; v1.0
 /// takes 33 ms a sentence on a CPU with none of its SIMD kernels (README).
-/// User 2026-11-19: 20 ms.
 pub(super) const ALT_WAIT: Duration = Duration::from_millis(20);
 
 pub(super) const CONTEXT_WINDOW: usize = 80;
@@ -88,7 +85,7 @@ pub(super) struct AltList {
 /// Where the user dictionary comes from.
 pub(super) enum UserDictSource {
     None,
-    /// Given (tests, the demo).
+    /// Given (tests).
     Fixed(Arc<crate::user_dict::UserDict>),
     /// The file in the config directory, read again when it changes.
     File,
@@ -252,10 +249,12 @@ pub(super) struct ContextState {
     pub(super) private_field: bool,
 }
 
+pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
+
+pub(super) const NOUN_END_PENALTY: f32 = 3.0;
+
 /// Frontend and runtime knobs applied to conversions and key handling.
 pub(super) struct BridgeConfig {
-    pub(super) live_min_dispatch_chars: usize,
-    pub(super) force_convert_on_space: bool,
     pub(super) symbol_width: crate::config::SymbolWidth,
     /// Punctuation / middle-dot / replacement rules of the frontend config.
     pub(super) char_rules: CharRules,
@@ -279,21 +278,14 @@ pub(super) struct BridgeConfig {
     /// The digit keys pick a candidate of the open page (1–9, 0 = 10th)
     /// instead of typing; for a window that labels its candidates.
     pub(super) digit_select: bool,
-    pub(super) full_width_space: bool,
     /// `[frontend] space_converts_last_segment`.
     pub(super) space_last_segment: bool,
-    /// `[frontend] live_noun_end_penalty`.
-    pub(super) noun_end_penalty: f32,
     /// `[frontend] sentence_case`: the punctuation typed after an English
     /// sentence is English (`mixed::english_after`).
     pub(super) sentence_case: bool,
     /// Typing shows the conversion in the preedit (else the kana, with the
     /// conversions offered by [`super::EngineBridge::suggestions`]).
     pub(super) live_conversion: bool,
-    /// `[frontend] backspace_deletes_shown` (`backspace_shown`).
-    pub(super) backspace_deletes_shown: bool,
-    /// `[frontend] escape_to_kana` (`handle_escape`).
-    pub(super) escape_to_kana: bool,
     pub(super) mark_uncertain: bool,
     pub(super) external: Vec<crate::config::ExternalDictCfg>,
     /// Rewrite mode: the conversion key also asks for a rewrite.
@@ -303,8 +295,6 @@ pub(super) struct BridgeConfig {
 impl BridgeConfig {
     pub(super) fn from_frontend(frontend: &crate::config::FrontendCfg) -> Self {
         Self {
-            live_min_dispatch_chars: frontend.live_min_dispatch_chars,
-            force_convert_on_space: frontend.force_convert_on_space,
             symbol_width: frontend.symbol_width,
             char_rules: CharRules::from_frontend(frontend),
             drop_untyped_symbols: frontend.drop_untyped_symbols,
@@ -316,13 +306,9 @@ impl BridgeConfig {
             pass_commands: frontend.pass_through_commands,
             page_size: 10,
             digit_select: false,
-            full_width_space: frontend.full_width_space,
             space_last_segment: frontend.space_converts_last_segment,
-            noun_end_penalty: frontend.live_noun_end_penalty,
             sentence_case: frontend.sentence_case,
             live_conversion: frontend.live_conversion.unwrap_or(true),
-            backspace_deletes_shown: frontend.backspace_deletes_shown,
-            escape_to_kana: frontend.escape_to_kana,
             mark_uncertain: frontend.mark_uncertain,
             external: frontend.external_dictionaries.clone(),
             rewrite_mode: false,

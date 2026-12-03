@@ -865,7 +865,7 @@ fn full_width(c: char) -> char {
 }
 
 fn trace(typed: &str, before: Option<&str>, no_mixed: bool, model: Option<String>) {
-    let mut cfg = setsuna_core::config::Config::load_default();
+    let mut cfg = setsuna_core::config::Config::load_with_install();
     if no_mixed {
         cfg.frontend.mixed_model = None;
     } else if model.is_some() {
@@ -875,9 +875,7 @@ fn trace(typed: &str, before: Option<&str>, no_mixed: bool, model: Option<String
     let notify: setsuna_core::engine_client::Notify = Box::new(move |id| {
         let _ = tx.send(id);
     });
-    let install =
-        std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("setsuna-ime"));
-    let client = setsuna_core::child_daemon::spawn_with_config(&cfg, install.as_deref(), notify);
+    let client = setsuna_core::child_daemon::spawn_with_config(&cfg, notify);
     println!("engine: {}", client.is_some());
     let mut bridge = EngineBridge::with_frontend(client, &cfg.frontend);
     bridge.set_live_conversion(cfg.frontend.live_conversion.unwrap_or(true));

@@ -116,7 +116,7 @@ impl Harness {
     pub fn new(opts: Options) -> Result<Self> {
         let mut cfg = match &opts.config {
             Some(path) => load_config(path)?,
-            None => Config::load_default(),
+            None => Config::load_with_install(),
         };
         cfg.learning.enabled = false;
         cfg.frontend.prediction = false;
@@ -360,9 +360,7 @@ mod tests {
             std::env::temp_dir().join(format!("setsuna-bench-config-{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "[engine]
-engine_exe = \"${KAIRO_INPUT_BUILD}/bin/e\"
-",
+            "[engine]\nengine_exe = \"${KAIRO_INPUT_BUILD}/bin/e\"\n",
         )
         .unwrap();
         let cfg = load_config(&path);

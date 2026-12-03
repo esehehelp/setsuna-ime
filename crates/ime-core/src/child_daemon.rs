@@ -38,13 +38,6 @@ mod pipe;
 #[cfg(windows)]
 pub use pipe::PipeEngineClient;
 
-/// File name of the engine binary on this platform.
-const ENGINE_EXE: &str = if cfg!(windows) {
-    "setsuna-engine.exe"
-} else {
-    "setsuna-engine"
-};
-
 #[derive(Serialize)]
 struct DaemonRequest<'a> {
     id: u64,
@@ -616,9 +609,7 @@ fn deliver(shared: &Shared, resp: DaemonResponse, inflight: Option<InFlight>, no
     }
 }
 
-/// The engine client for the model and binary `cfg` names or discovery
-/// finds. `module_dir` is the directory the frontend module is installed in
-/// (the TSF DLL's), searched last for the engine and models. On Windows it
+/// The engine client for the model and binary `cfg` names. On Windows it
 /// connects to the login's shared server (`setsuna-engine serve`, one model
 /// in memory for every app), starting it when there is none, in the
 /// background: this returns at once; an elevated app has a child of its own
@@ -634,10 +625,9 @@ fn deliver(shared: &Shared, resp: DaemonResponse, inflight: Option<InFlight>, no
 /// each result.
 pub fn spawn_with_config(
     cfg: &crate::config::Config,
-    module_dir: Option<&Path>,
     notify: Notify,
 ) -> Option<Box<dyn EngineClient>> {
-    let (manifest, engine_exe) = daemon_files(cfg, module_dir)?;
+    let (manifest, engine_exe) = daemon_files(cfg)?;
     #[cfg(windows)]
     let notify = {
         use setsuna_pipe::win;
@@ -685,49 +675,29 @@ pub fn spawn_with_config(
 /// [`spawn_with_config`].
 pub fn spawn_child_with_config(
     cfg: &crate::config::Config,
-    module_dir: Option<&Path>,
     notify: Notify,
 ) -> Option<ChildDaemonClient> {
-    let (manifest, engine_exe) = daemon_files(cfg, module_dir)?;
+    let (manifest, engine_exe) = daemon_files(cfg)?;
     spawn_child(&manifest, &engine_exe, notify, &cfg.engine)
 }
 
-/// The model manifest and the engine binary `cfg` names or finds (`None`,
-/// logged, when either is missing).
-fn daemon_files(
-    cfg: &crate::config::Config,
-    module_dir: Option<&Path>,
-) -> Option<(PathBuf, PathBuf)> {
-    let manifest =
-        match resolve_manifest(&cfg.engine, module_dir, |key| crate::config::env_path(key)) {
-            Ok(Some(p)) => p,
-            Ok(None) => {
-                tracing::warn!("no model manifest found; engine disabled");
-                crate::diagnostics::log("engine disabled: no model manifest");
-                return None;
-            }
-            Err(e) => {
-                tracing::warn!("model discovery failed: {e}; engine disabled");
-                crate::diagnostics::log(format!("engine disabled: {e}"));
-                return None;
-            }
+fn daemon_files(cfg: &crate::config::Config) -> Option<(PathBuf, PathBuf)> {
+    let file =
+        |p: &Option<PathBuf>, key: &str| match p.as_deref().filter(|p| !p.as_os_str().is_empty()) {
+            Some(p) if p.is_file() => Ok(p.to_path_buf()),
+            Some(p) => Err(format!("[engine] {key} {} does not exist", p.display())),
+            None => Err(format!("no [engine] {key}")),
         };
-    let engine_exe = cfg
-        .engine
-        .engine_exe
-        .as_ref()
-        .filter(|p| p.is_file())
-        .cloned()
-        .or_else(|| find_engine_exe(module_dir));
-    let engine_exe = match engine_exe {
-        Some(p) => p,
-        None => {
-            tracing::warn!("{ENGINE_EXE} not found; engine disabled");
-            crate::diagnostics::log(format!("engine disabled: {ENGINE_EXE} not found"));
-            return None;
+    let files = file(&cfg.engine.model_manifest, "model_manifest")
+        .and_then(|m| Ok((m, file(&cfg.engine.engine_exe, "engine_exe")?)));
+    match files {
+        Ok(f) => Some(f),
+        Err(e) => {
+            tracing::warn!("engine disabled: {e}");
+            crate::diagnostics::log(format!("engine disabled: {e}"));
+            None
         }
-    };
-    Some((manifest, engine_exe))
+    }
 }
 
 fn spawn_child(
@@ -751,104 +721,6 @@ fn spawn_child(
             None
         }
     }
-}
-
-/// Locate the model manifest. Order: config `model_manifest`, config
-/// `model_dir`, `SETSUNA_MANIFEST`, `SETSUNA_MODEL_DIR`, then the model dirs
-/// next to the frontend module. A directory must hold exactly one `*.manifest.json`.
-fn resolve_manifest(
-    cfg: &crate::config::EngineCfg,
-    module_dir: Option<&Path>,
-    env: impl Fn(&str) -> Option<PathBuf>,
-) -> Result<Option<PathBuf>, String> {
-    let file = |p: &Path, what: &str| {
-        if p.is_file() {
-            Ok(Some(p.to_path_buf()))
-        } else {
-            Err(format!("{what} {} does not exist", p.display()))
-        }
-    };
-    if let Some(p) = &cfg.model_manifest {
-        return file(p, "model_manifest");
-    }
-    if let Some(d) = &cfg.model_dir {
-        return manifest_in_dir(d)?
-            .map(Some)
-            .ok_or_else(|| format!("model_dir {} holds no *.manifest.json", d.display()));
-    }
-    if let Some(p) = env("SETSUNA_MANIFEST") {
-        return file(&p, "SETSUNA_MANIFEST");
-    }
-    if let Some(d) = env("SETSUNA_MODEL_DIR") {
-        return manifest_in_dir(&d)?
-            .map(Some)
-            .ok_or_else(|| format!("SETSUNA_MODEL_DIR {} holds no *.manifest.json", d.display()));
-    }
-    let Some(dir) = module_dir else {
-        return Ok(None);
-    };
-    let root = dir.join("..").join("..");
-    let mut dirs = vec![
-        // Installed layout (the installer puts models alongside the module).
-        dir.join("models").join("converter"),
-        dir.join("converter"),
-    ];
-    // Dev/cargo layout (the module in `target/release`, models in
-    // `repo/local/models/converter`); not for an elevated process, for which two
-    // levels above an install in Program Files is C:\, where any user may
-    // make a folder
-    if !crate::config::process_is_elevated() {
-        dirs.push(root.join("local").join("models").join("converter"));
-        dirs.push(root.join("models").join("converter"));
-    }
-    for d in &dirs {
-        if let Some(p) = manifest_in_dir(d)? {
-            return Ok(Some(p));
-        }
-    }
-    Ok(None)
-}
-
-/// The single `*.manifest.json` in `dir`: `Ok(None)` when there is none or
-/// the directory does not exist, an error when there are several.
-fn manifest_in_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(None);
-    };
-    let mut found: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with("manifest.json"))
-        })
-        .collect();
-    match found.len() {
-        0 => Ok(None),
-        1 => Ok(found.pop()),
-        n => {
-            found.sort();
-            Err(format!(
-                "{} holds {n} manifests ({}); set model_manifest to choose one",
-                dir.display(),
-                found
-                    .iter()
-                    .filter_map(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))
-        }
-    }
-}
-
-/// Locate the `setsuna-engine` daemon binary. It is a sibling of the
-/// frontend module (the TSF DLL in the cargo target dir);
-/// `SETSUNA_ENGINE_EXE` overrides.
-fn find_engine_exe(module_dir: Option<&Path>) -> Option<PathBuf> {
-    daemon_io::find_exe("SETSUNA_ENGINE_EXE", module_dir, ENGINE_EXE)
 }
 
 /// Daemon command line derived from the engine config. Only knobs the
@@ -889,11 +761,6 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
             args.push(format!("--{name}={v}"));
         }
     };
-    flag("beam-width", c.beam_width.map(|v| v.to_string()));
-    flag("top-k", c.top_k.map(|v| v.to_string()));
-    flag("top-k-per-step", c.top_k_per_step.map(|v| v.to_string()));
-    flag("max-context", c.max_context.map(|v| v.to_string()));
-    flag("symbol-token", c.symbol_token.map(|v| v.to_string()));
     flag("analyzer", analyzer_of(c).map(|p| p.display().to_string()));
     flag(
         "corrector",
@@ -908,19 +775,6 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
             .or_else(|| corrector_of(c).map(|_| crate::config::DEFAULT_CORRECTOR_THRESHOLD))
             .map(|t| t.to_string()),
     );
-    match &c.vocab_blacklist {
-        // The bare flag clears a manifest blacklist.
-        Some(ids) if ids.is_empty() => args.push("--vocab-blacklist".to_string()),
-        Some(ids) => {
-            let csv = ids
-                .iter()
-                .map(|i| i.to_string())
-                .collect::<Vec<_>>()
-                .join(",");
-            args.push(format!("--vocab-blacklist={csv}"));
-        }
-        None => {}
-    }
     args
 }
 
@@ -943,28 +797,11 @@ mod tests {
             args_of(&EngineCfg::default()),
             ["daemon", "--manifest", "m.manifest.json",]
         );
-        let cfg = EngineCfg {
-            beam_width: Some(20),
-            symbol_token: Some(true),
-            vocab_blacklist: Some(vec![724, 730]),
-            ..EngineCfg::default()
-        };
-        assert_eq!(
-            args_of(&cfg),
-            [
-                "daemon",
-                "--manifest",
-                "m.manifest.json",
-                "--beam-width=20",
-                "--symbol-token=true",
-                "--vocab-blacklist=724,730",
-            ]
-        );
-        let cleared = EngineCfg {
-            vocab_blacklist: Some(Vec::new()),
-            ..EngineCfg::default()
-        };
-        assert_eq!(args_of(&cleared).last().unwrap(), "--vocab-blacklist");
+        let retired = crate::config::Config::load_from_str(
+            "[engine]\nbeam_width = 20\nsymbol_token = true\nvocab_blacklist = [724]\nmodel_dir = \"m\"",
+        )
+        .unwrap();
+        assert_eq!(args_of(&retired.engine), args_of(&EngineCfg::default()));
         let analyzer = EngineCfg {
             analyzer_manifest: Some(PathBuf::from("a/analyzer.manifest.json")),
             ..EngineCfg::default()
@@ -1202,70 +1039,27 @@ mod tests {
         }
     }
 
-    fn no_env(_: &str) -> Option<PathBuf> {
-        None
-    }
-
     #[test]
-    fn explicit_manifest_and_model_dir() {
-        let t = TempDir::new("explicit");
-        let m = t.touch("a/model.manifest.json");
-        t.touch("a/model.encoder.safetensors");
-        let cfg = EngineCfg {
-            model_manifest: Some(m.clone()),
-            model_dir: Some(t.0.join("elsewhere")),
-            ..EngineCfg::default()
+    fn the_engine_runs_only_the_files_the_config_names() {
+        let t = TempDir::new("files");
+        let (m, e) = (t.touch("m.manifest.json"), t.touch("setsuna-engine"));
+        t.touch("models/converter/other.manifest.json");
+        let cfg = |manifest: Option<PathBuf>, exe: Option<PathBuf>| {
+            let mut c = crate::config::Config::default();
+            c.engine.model_manifest = manifest;
+            c.engine.engine_exe = exe;
+            c
         };
-        assert_eq!(resolve_manifest(&cfg, None, no_env), Ok(Some(m.clone())));
-        let cfg = EngineCfg {
-            model_dir: Some(t.0.join("a")),
-            ..EngineCfg::default()
-        };
-        assert_eq!(resolve_manifest(&cfg, None, no_env), Ok(Some(m)));
-        let missing = EngineCfg {
-            model_manifest: Some(t.0.join("absent.manifest.json")),
-            ..EngineCfg::default()
-        };
-        assert!(resolve_manifest(&missing, None, no_env).is_err());
-    }
-
-    #[test]
-    fn model_dir_needs_exactly_one_manifest() {
-        let t = TempDir::new("dir");
-        let cfg = EngineCfg {
-            model_dir: Some(t.0.clone()),
-            ..EngineCfg::default()
-        };
-        assert!(resolve_manifest(&cfg, None, no_env).is_err());
-        t.touch("model.fp32.manifest.json");
-        assert!(resolve_manifest(&cfg, None, no_env).unwrap().is_some());
-        t.touch("model.manifest.json");
-        let err = resolve_manifest(&cfg, None, no_env).unwrap_err();
-        assert!(err.contains("2 manifests"), "{err}");
-    }
-
-    #[test]
-    fn env_and_dll_relative_discovery() {
-        let t = TempDir::new("env");
-        let m = t.touch("env/model.manifest.json");
-        let env = |key: &str| (key == "SETSUNA_MANIFEST").then(|| m.clone());
         assert_eq!(
-            resolve_manifest(&EngineCfg::default(), None, env),
-            Ok(Some(m.clone()))
+            daemon_files(&cfg(Some(m.clone()), Some(e.clone()))),
+            Some((m.clone(), e.clone()))
         );
-        let dir_env = |key: &str| (key == "SETSUNA_MODEL_DIR").then(|| t.0.join("env"));
+        assert_eq!(daemon_files(&cfg(None, Some(e.clone()))), None);
+        assert_eq!(daemon_files(&cfg(Some(m.clone()), None)), None);
         assert_eq!(
-            resolve_manifest(&EngineCfg::default(), None, dir_env),
-            Ok(Some(m))
+            daemon_files(&cfg(Some(t.0.join("absent.json")), Some(e))),
+            None
         );
-        let installed = t.touch("dll/models/converter/model.manifest.json");
-        assert_eq!(
-            resolve_manifest(&EngineCfg::default(), Some(&t.0.join("dll")), no_env),
-            Ok(Some(installed))
-        );
-        assert_eq!(
-            resolve_manifest(&EngineCfg::default(), Some(&t.0.join("empty")), no_env),
-            Ok(None)
-        );
+        assert_eq!(daemon_files(&cfg(Some(m), Some(PathBuf::new()))), None);
     }
 }

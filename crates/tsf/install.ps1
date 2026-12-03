@@ -41,8 +41,7 @@
 # Layout produced (<dir> is %ProgramFiles%\setsuna-ime, or -InstallDir): the
 # code and the models where only administrators may write. The IME is
 # registered for the whole machine and elevated apps load it too, so neither
-# it nor what it runs and loads may be the user's to change; an elevated
-# app's IME takes those files from <dir>\installed.toml, not config.toml.
+# it nor what it runs and loads may be the user's to change.
 # Installs before this one put them in %LOCALAPPDATA%\setsuna-ime, which keeps
 # the install log and the download cache: what they left there goes once
 # nothing holds it.
@@ -54,14 +53,13 @@
 #                                  app still holds stays until a later install)
 #   <dir>\core.txt  (the IME DLL's name, written once setsuna-tsf-check saw it
 #                                  come up through the registered shim)
-#   <dir>\installed.toml  (the files below the IME runs and loads, for elevated apps)
+#   <dir>\installed.toml  (the files below the IME runs and loads)
 #   <dir>\setsuna-tsf-check.exe
 #   <dir>\setsuna-engine.exe
-#   <dir>\setsuna-engine_<sha256>.exe  (fallback when running daemons lock it;
-#                                                     config engine_exe points at it)
+#   <dir>\setsuna-engine_<sha256>.exe  (fallback when running daemons lock it)
 #   <dir>\setsuna-settings.exe  (settings GUI, when built)
 #   <dir>\setsuna-rewrite.exe  (rewriter, when built; a content-addressed
-#                                            fallback when locked, config [rewriter] exe follows)
+#                                            fallback when locked)
 #   <dir>\uninstall.ps1
 #   <dir>\models\converter\<manifest> + the files it lists
 #   <dir>\models\mixed\kana.tsv, latin.tsv, params.txt  (crates\ime-core\data\mixed,
@@ -72,7 +70,6 @@
 #   <dir>\models\corrector\<its name>\<manifest> + its files  (downloaded, or -Corrector)
 #   %LOCALAPPDATA%\setsuna-ime\cache\models\<repository>\<revision>\  (fetch-model.ps1's downloads while
 #                                  installing: the files are copied from it, the cache removed)
-#   %APPDATA%\setsuna-ime\config.toml   (user-editable runtime config)
 #   HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\setsuna-ime  (Apps & Features; the
 #                                  user's HKCU one with -NoElevate, and of installs before)
 #
@@ -693,131 +690,36 @@ public static extern bool MoveFileEx(string existing, string replacement, int fl
     return [Setsuna.Install.Native]::MoveFileEx($Path, [NullString]::Value, 4)
 }
 
-function Set-OrAppendConfigValue {
-    param(
-        [string[]]$Lines,
-        [string]$Section,
-        [string]$Key,
-        [string]$Value
-    )
-
-    $out = New-Object System.Collections.Generic.List[string]
-    $inSection = $false
-    $sectionSeen = $false
-    $keyWritten = $false
-
-    foreach ($line in $Lines) {
-        if ($line -match '^\s*\[(.+)\]\s*$') {
-            if ($inSection -and -not $keyWritten) {
-                $out.Add("$Key = $Value")
-                $keyWritten = $true
+function Remove-InstallerPaths {
+    param([string]$ConfigPath, [string[]]$Roots)
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { return }
+    $keys = @{
+        engine   = @('model_manifest', 'model_dir', 'engine_exe', 'analyzer_manifest', 'corrector_manifest')
+        frontend = @('mixed_model', 'name_dictionary_file')
+        lexicon  = @('file')
+        rewriter = @('exe')
+    }
+    $prefixes = @($Roots | Where-Object { $_ } | ForEach-Object { $_.Replace('\', '/').TrimEnd('/') + '/' })
+    $section = ''
+    $removed = 0
+    $lines = foreach ($line in @(Get-Content -LiteralPath $ConfigPath -Encoding UTF8)) {
+        if ($line -match '^\s*\[([^\]]+)\]\s*$') {
+            $section = $Matches[1].Trim()
+        } elseif ($keys.ContainsKey($section) -and $line -match '^\s*([A-Za-z_]+)\s*=\s*"([^"]*)"') {
+            $key = $Matches[1]
+            $value = $Matches[2].Replace('\\', '/')
+            $inside = @($prefixes | Where-Object { $value.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+            if ($inside -and $keys[$section] -contains $key) {
+                $removed++
+                continue
             }
-            $inSection = ($Matches[1] -eq $Section)
-            if ($inSection) { $sectionSeen = $true }
-            $out.Add($line)
-            continue
         }
-
-        if ($inSection -and $line -match "^\s*$([regex]::Escape($Key))\s*=") {
-            if (-not $keyWritten) {
-                $out.Add("$Key = $Value")
-                $keyWritten = $true
-            }
-            continue
-        }
-
-        $out.Add($line)
+        $line
     }
-
-    if ($inSection -and -not $keyWritten) {
-        $out.Add("$Key = $Value")
-        $keyWritten = $true
+    if ($removed -gt 0) {
+        Write-Utf8Lines -Path $ConfigPath -Lines @($lines)
+        Write-Log INFO "removed $removed installer-written paths from $ConfigPath"
     }
-    if (-not $sectionSeen) {
-        $out.Add("")
-        $out.Add("[$Section]")
-        $out.Add("$Key = $Value")
-    }
-    return $out.ToArray()
-}
-
-function Remove-ConfigValue {
-    param(
-        [string[]]$Lines,
-        [string]$Section,
-        [string]$Key
-    )
-
-    $out = New-Object System.Collections.Generic.List[string]
-    $inSection = $false
-    foreach ($line in $Lines) {
-        if ($line -match '^\s*\[(.+)\]\s*$') {
-            $inSection = ($Matches[1] -eq $Section)
-        } elseif ($inSection -and $line -match "^\s*$([regex]::Escape($Key))\s*=") {
-            continue
-        }
-        $out.Add($line)
-    }
-    return $out.ToArray()
-}
-
-function Update-ExistingConfig {
-    param(
-        [string]$ConfigPath,
-        [string]$ManifestPath,
-        [string]$EnginePath,
-        [string]$RewriteExePath,
-        [string]$MixedModelPath,
-        [string]$NameDictionaryPath,
-        [string]$LexiconPath,
-        [string]$AnalyzerPath,
-        [string]$CorrectorPath
-    )
-
-    $lines = @(Get-Content -LiteralPath $ConfigPath -Encoding UTF8 -ErrorAction Stop)
-    $qManifestPath = '"' + ($ManifestPath.Replace('\','/').Replace('"','\"')) + '"'
-    $qEnginePath = '"' + ($EnginePath.Replace('\','/').Replace('"','\"')) + '"'
-
-    # `model_dir` would compete with the explicit manifest.
-    $lines = Remove-ConfigValue -Lines $lines -Section 'engine' -Key 'model_dir'
-    $lines = Set-OrAppendConfigValue -Lines $lines -Section 'engine' -Key 'model_manifest' -Value $qManifestPath
-    $lines = Set-OrAppendConfigValue -Lines $lines -Section 'engine' -Key 'engine_exe' -Value $qEnginePath
-    # an earlier install's ONNX Runtime (the engine loads none since 0.3)
-    $lines = Remove-ConfigValue -Lines $lines -Section 'engine' -Key 'ort_dylib'
-    $lines = Remove-ConfigValue -Lines $lines -Section 'rerank' -Key 'manifest'
-    $lines = Remove-ConfigValue -Lines $lines -Section 'rerank' -Key 'exe'
-    # Decode knobs are left alone: the manifest's decode_defaults carry the
-    # recipe the artifact was verified with; a knob kept in config.toml is a
-    # deliberate user override.
-    # mixed_model = "" is mixed input turned off: kept
-    if ($MixedModelPath -and -not ($lines -match '^\s*mixed_model\s*=\s*""\s*$')) {
-        $q = '"' + ($MixedModelPath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'frontend' -Key 'mixed_model' -Value $q
-    }
-    if ($NameDictionaryPath) {
-        $q = '"' + ($NameDictionaryPath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'frontend' -Key 'name_dictionary_file' -Value $q
-    }
-    if ($LexiconPath) {
-        $q = '"' + ($LexiconPath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'lexicon' -Key 'file' -Value $q
-    }
-    if ($AnalyzerPath) {
-        $q = '"' + ($AnalyzerPath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'engine' -Key 'analyzer_manifest' -Value $q
-    }
-    if ($CorrectorPath) {
-        $q = '"' + ($CorrectorPath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'engine' -Key 'corrector_manifest' -Value $q
-    }
-    # The rewriter is found next to the DLL; a locked one's fallback is named.
-    if ($RewriteExePath -and ($RewriteExePath -ne (Join-Path $InstallDir $RewriteExe))) {
-        $qRewriteExe = '"' + ($RewriteExePath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'rewriter' -Key 'exe' -Value $qRewriteExe
-    } elseif ($RewriteExePath) {
-        $lines = Remove-ConfigValue -Lines $lines -Section 'rewriter' -Key 'exe'
-    }
-    Write-Utf8Lines -Path $ConfigPath -Lines $lines
 }
 
 # ---- pre-flight ----
@@ -1174,79 +1076,11 @@ Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Unblock-File -ErrorActio
 # manifest from here to name the shared engine's pipe.
 Grant-AppContainerRead -Path $InstallDir -Directory
 
-# ---- config.toml ----
-New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 $ConfigPath = Join-Path $ConfigDir 'config.toml'
-if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    $ModelConfigDir = (Join-Path $InstallDir 'models\converter').Replace('\','/').Replace('"','\"')
-    $ModelConfigFile = (Join-Path $ModelConfigDir $ManifestItem.Name).Replace('\','/').Replace('"','\"')
-    $EngineConfigExe = $EngineInstalled.Replace('\','/').Replace('"','\"')
-    $DefaultConfig = @"
-# Setsuna TSF IME configuration. Edit and save; the IME picks up new values
-# when the next input starts.
-# Missing fields fall back to built-in defaults.
 
-[engine]
-# Model artifact manifest. Point this at another manifest to switch models.
-# Decode settings (beam width, top_k, symbol split, ...) come from the
-# manifest's decode_defaults; set a knob here only to override it.
-model_manifest = "$ModelConfigFile"
-engine_exe = "$EngineConfigExe"
-
-[ui.candidate_window]
-font_face = "Meiryo UI"
-font_pt = 16
-page_size = 10
-highlight_color = "#D77800"
-highlight_text_color = "#FFFFFF"
-bg_color = "#FFFFFF"
-border_color = "#808080"
-footer_color = "#707070"
-
-[frontend]
-live_min_dispatch_chars = 3
-force_convert_on_space = true
-# Keys that turn the IME on and off: Zenkaku (Hankaku/Zenkaku), Henkan, Muhenkan,
-# Eisu, Kana, Space, a letter, F1-F24, ... after Ctrl+ / Shift+ / Alt+.
-# Ctrl+Space is a shortcut of many apps (VS Code, Excel, Emacs): add it only
-# if you want it.
-toggle_keys = ["Zenkaku", "Alt+Zenkaku", "Alt+``"]
-# Keys that only turn it on / off (ImeOn, ImeOff: VK_IME_ON / VK_IME_OFF).
-on_keys = ["ImeOn"]
-off_keys = ["ImeOff"]
-
-[frontend.symbols]
-comma = "、"
-period = "。"
-slash = "／"
-question = "？"
-left_bracket = "「"
-right_bracket = "」"
-yen = "￥"
-shift_8 = "（"
-shift_9 = "）"
-"@
-    Write-Utf8Lines -Path $ConfigPath -Lines ($DefaultConfig -split "`r?`n")
-    if ($RewriteInstalled -or $MixedInstalled -or $NamesInstalled -or $LexiconInstalled -or $AnalyzerInstalled -or $CorrectorInstalled) {
-        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
-    }
-    Write-Log INFO "wrote default config: $ConfigPath"
-} else {
-    try {
-        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
-        Write-Log INFO "updated engine config: $ConfigPath"
-    } catch {
-        Write-Log WARN "config exists but engine update failed (preserved): $ConfigPath : $_"
-    }
-}
-
-# ---- installed.toml: the files for elevated apps ----
-# An elevated app's IME runs and loads what this list beside it names, which
-# only administrators may write, not what config.toml names (config.toml
-# still says which features are on).
+# ---- installed.toml ----
 function ConvertTo-TomlPath { param([string]$Path) '"' + $Path.Replace('\', '/').Replace('"', '\"') + '"' }
 $Installed = @(
-    '# Written by install.ps1: the files the IME runs and loads in an elevated app.',
     '[engine]',
     "model_manifest = $(ConvertTo-TomlPath $InstalledManifest)",
     "engine_exe = $(ConvertTo-TomlPath $EngineInstalled)"
@@ -1300,6 +1134,11 @@ try {
     Set-CoreName -Name $CoreName
 } catch {
     Write-Log ERROR "core.txt not written: $_"; exit 50
+}
+try {
+    Remove-InstallerPaths -ConfigPath $ConfigPath -Roots @($InstallDir, (Join-Path $env:LOCALAPPDATA 'setsuna-ime'))
+} catch {
+    Write-Log WARN "config.toml left as it was: $_"
 }
 
 # ---- Apps & Features entry ----

@@ -492,7 +492,7 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
         return Ok(());
     }
     use setsuna_core::engine_client::EngineClient;
-    let cfg = setsuna_core::config::Config::load_default();
+    let cfg = setsuna_core::config::Config::load_with_install();
     if cfg.engine.analyzer_manifest.is_none() {
         bail!("no [engine] analyzer_manifest in the config");
     }

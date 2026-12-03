@@ -1,31 +1,5 @@
 //! Runtime configuration loaded from `<config_dir>/config.toml`
 //! (`%APPDATA%\setsuna-ime` on Windows, `~/.config/setsuna-ime` on Linux).
-//!
-//! Why a config module
-//! -------------------
-//! Without it every tunable of the IME would be hardcoded — daemon
-//! beam_width, the polluted-vocab blacklist, the candidate window font,
-//! the engine binary path — and every change would need a rebuild and
-//! a reinstall. With Config:
-//!   - the Windows IME reads the file again when an input starts after it
-//!     was saved (and at activation); fcitx5 at activation
-//!   - unset engine knobs are not filled in here: the daemon takes them from
-//!     the model manifest's `decode_defaults`, then from its own defaults,
-//!     so the recommended decode recipe travels with the model
-//!   - missing UI / frontend fields fall back to defaults (`#[serde(default)]`)
-//!
-//! Path resolution
-//! ---------------
-//! `Config::load_default()` reads `%APPDATA%\setsuna-ime\config.toml` (Windows
-//! Roaming AppData). When the file is missing or unreadable, a default
-//! `Config` is returned and the daemon proceeds normally. The DLL's
-//! `ActivateEx` call site logs the resolved path and parse result via
-//! `tracing` so behavior is debuggable.
-//!
-//! Default template
-//! ----------------
-//! `Config::emit_default_toml` writes the commented template, keeping the
-//! format documented in one place; a test checks it parses back.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -33,9 +7,6 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Top-level config root. All sections carry their own `#[serde(default)]`
-/// derives so a `[engine]` block with only `beam_width = 100` leaves every
-/// other field at its default.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -139,20 +110,12 @@ pub fn process_is_elevated() -> bool {
     }
 }
 
-/// The path environment variable `key` names (`SETSUNA_ENGINE_EXE`, ...),
-/// none in an elevated process ([`process_is_elevated`]).
-pub fn env_path(key: &str) -> Option<PathBuf> {
-    if process_is_elevated() {
-        return None;
-    }
-    std::env::var_os(key).map(PathBuf::from)
-}
-
 /// Whether environment variable `key` may name a file a helper loads or
-/// writes (`SETSUNA_*`, `ORT_*`, which the user's environment may set).
+/// writes (`SETSUNA_*`, which the user's environment may set).
 fn names_files(key: &std::ffi::OsStr) -> bool {
-    let k = key.to_string_lossy().to_ascii_uppercase();
-    k.starts_with("SETSUNA_") || k.starts_with("ORT_")
+    key.to_string_lossy()
+        .to_ascii_uppercase()
+        .starts_with("SETSUNA_")
 }
 
 /// The directories an app names for itself (Android: under its files
@@ -185,8 +148,7 @@ pub fn app_dirs() -> Option<&'static AppDirs> {
 
 /// A helper process's environment: the app's directories where it named
 /// them ([`set_app_dirs`]), and in an elevated process without the
-/// variables that name files it would load or write ([`names_files`]), as
-/// [`env_path`] ignores them.
+/// variables that name files it would load or write ([`names_files`]).
 pub fn scrub_env(cmd: &mut std::process::Command) {
     if let Some(dirs) = app_dirs() {
         cmd.env("XDG_CONFIG_HOME", &dirs.config_home);
@@ -220,13 +182,12 @@ impl Config {
     /// libraries, models, dictionaries; not the user's own data) as
     /// `installed` names them: for an elevated process, `installed` being
     /// the installer's list beside the IME, which only administrators can
-    /// write. The engine's files are always the installed ones (none: found
-    /// beside the IME); an optional feature (the analyzer, mixed input, the
+    /// write. The engine's files are always the installed ones; an optional feature (the analyzer, mixed input, the
     /// dictionaries) stays as this config turns it
     /// on or off, on with the installed file or off when none is installed.
     pub fn with_installed_files(mut self, installed: &Config) -> Config {
         fn on<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>, off: impl Fn(&T) -> bool) {
-            if mine.as_ref().is_some_and(|m| !off(m)) {
+            if !mine.as_ref().is_some_and(off) {
                 *mine = theirs.clone();
             }
         }
@@ -235,7 +196,6 @@ impl Config {
         let no_path = |p: &PathBuf| p.as_os_str().is_empty();
         let (e, i) = (&mut self.engine, &installed.engine);
         e.model_manifest = i.model_manifest.clone();
-        e.model_dir = i.model_dir.clone();
         e.engine_exe = i.engine_exe.clone();
         on(&mut e.analyzer_manifest, &i.analyzer_manifest, no_path);
         on(&mut e.corrector_manifest, &i.corrector_manifest, no_path);
@@ -258,6 +218,34 @@ impl Config {
         on(&mut self.lexicon.file, &installed.lexicon.file, empty);
         self.rewriter.exe = installed.rewriter.exe.clone();
         self
+    }
+
+    pub fn with_install(mut self, installed: &Config) -> Config {
+        fn fill<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>) {
+            if mine.is_none() {
+                *mine = theirs.clone();
+            }
+        }
+        let (e, i) = (&mut self.engine, &installed.engine);
+        fill(&mut e.model_manifest, &i.model_manifest);
+        fill(&mut e.engine_exe, &i.engine_exe);
+        fill(&mut e.analyzer_manifest, &i.analyzer_manifest);
+        fill(&mut e.corrector_manifest, &i.corrector_manifest);
+        let (f, i) = (&mut self.frontend, &installed.frontend);
+        fill(&mut f.mixed_model, &i.mixed_model);
+        fill(&mut f.name_dictionary_file, &i.name_dictionary_file);
+        fill(&mut self.lexicon.file, &installed.lexicon.file);
+        fill(&mut self.rewriter.exe, &installed.rewriter.exe);
+        self
+    }
+
+    pub fn installed_in(dir: &Path) -> Config {
+        Config::load_from_path(&dir.join(INSTALLED_TOML)).unwrap_or_default()
+    }
+
+    pub fn load_with_install() -> Config {
+        let installed = install_dir().map_or_else(Config::default, |d| Config::installed_in(&d));
+        Config::load_default().with_install(&installed)
     }
 
     /// This config as the application `process` uses it: its `[[apps]]`
@@ -294,39 +282,31 @@ impl Config {
     }
 }
 
-/// Engine section. Every decode knob is optional: a knob set here is passed
-/// to the daemon as an explicit value; an unset one falls back to the model
-/// manifest's `decode_defaults`, then to the engine default.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineCfg {
-    /// Model artifact manifest (`*.manifest.json`). Wins over `model_dir`
-    /// and automatic discovery.
     pub model_manifest: Option<PathBuf>,
-    /// Directory holding exactly one `*.manifest.json`.
-    pub model_dir: Option<PathBuf>,
-    /// Optional explicit `setsuna-engine.exe` path. Empty = next to the DLL.
     pub engine_exe: Option<PathBuf>,
     #[serde(default, skip_serializing)]
+    pub model_dir: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
     pub ort_dylib: serde::de::IgnoredAny,
-    /// Prefix-beam width (1 = greedy).
-    pub beam_width: Option<usize>,
-    /// Number of candidates returned per request.
-    pub top_k: Option<usize>,
-    /// Per-step expansion breadth in the prefix-beam loop.
-    pub top_k_per_step: Option<usize>,
-    /// Maximum left-context characters fed to the model.
-    pub max_context: Option<usize>,
+    #[serde(default, skip_serializing)]
+    pub beam_width: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub top_k: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub top_k_per_step: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub max_context: serde::de::IgnoredAny,
     #[serde(default, skip_serializing)]
     pub symbol_split: serde::de::IgnoredAny,
-    /// Read each run of symbols in the reading as one token (models trained
-    /// on rows with symbol tokens); wins over `symbol_split`.
-    pub symbol_token: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub symbol_token: serde::de::IgnoredAny,
     #[serde(default, skip_serializing)]
     pub digit_split: serde::de::IgnoredAny,
-    /// Token IDs to forbid in the proposal output. `[]` clears a manifest's
-    /// blacklist.
-    pub vocab_blacklist: Option<Vec<u32>>,
+    #[serde(default, skip_serializing)]
+    pub vocab_blacklist: serde::de::IgnoredAny,
     #[serde(default, skip_serializing)]
     pub emit_frames: serde::de::IgnoredAny,
     /// Analyzer manifest the engine loads (`--analyzer`): segment editing
@@ -355,6 +335,20 @@ pub struct EngineCfg {
 /// of a set typed right lost).
 pub const DEFAULT_CORRECTOR_THRESHOLD: f32 = 4.0;
 
+pub const PAGE_SIZE: usize = 10;
+
+pub const INSTALLED_TOML: &str = "installed.toml";
+
+pub fn install_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var_os("ProgramFiles").map(|p| PathBuf::from(p).join("setsuna-ime"))
+    } else if cfg!(target_os = "linux") {
+        Some(PathBuf::from("/usr/lib/setsuna-ime"))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiCfg {
@@ -373,8 +367,8 @@ impl Default for UiCfg {
 #[serde(default, deny_unknown_fields)]
 pub struct CandidateWindowCfg {
     /// `auto` (`setsuna` or `setsuna-dark` as Windows' app mode is light or
-    /// dark), `setsuna` (light panel, amber-to-violet accent),
-    /// `setsuna-dark`, or `classic` (flat, in the colors below).
+    /// dark), `setsuna` (light panel, amber-to-violet accent), or
+    /// `setsuna-dark`.
     pub theme: String,
     /// The window's size, in percent (80-200).
     pub size_percent: u32,
@@ -384,37 +378,40 @@ pub struct CandidateWindowCfg {
     pub opacity_percent: u32,
     /// The candidates' font weight (100-900: 400 normal, 700 bold).
     pub font_weight: u32,
-    pub font_face: String,
     /// Candidate text size in pixels at 96 DPI.
     pub font_pt: u32,
-    /// Candidates per page (1-10: the digit keys pick them).
-    pub page_size: u32,
-    /// Foreground / background pairs as 0xRRGGBB hex strings (parsed via
-    /// `parse_color`). Stored as String for human-friendliness in TOML.
-    pub highlight_color: String,
-    pub highlight_text_color: String,
-    pub bg_color: String,
-    pub border_color: String,
-    pub footer_color: String,
+    #[serde(default, skip_serializing)]
+    pub font_face: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub page_size: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub highlight_color: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub highlight_text_color: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub bg_color: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub border_color: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub footer_color: serde::de::IgnoredAny,
 }
 
 impl Default for CandidateWindowCfg {
     fn default() -> Self {
-        // The colors are the `classic` theme's; the others have their own.
         Self {
             theme: "auto".to_string(),
             size_percent: 100,
             corner_radius: 12,
             opacity_percent: 100,
             font_weight: 400,
-            font_face: "Meiryo UI".to_string(),
             font_pt: 16,
-            page_size: 10,
-            highlight_color: "#D77800".to_string(),
-            highlight_text_color: "#FFFFFF".to_string(),
-            bg_color: "#FFFFFF".to_string(),
-            border_color: "#808080".to_string(),
-            footer_color: "#707070".to_string(),
+            font_face: Default::default(),
+            page_size: Default::default(),
+            highlight_color: Default::default(),
+            highlight_text_color: Default::default(),
+            bg_color: Default::default(),
+            border_color: Default::default(),
+            footer_color: Default::default(),
         }
     }
 }
@@ -422,14 +419,10 @@ impl Default for CandidateWindowCfg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FrontendCfg {
-    /// Minimum hiragana length before automatic live conversion dispatch
-    /// while typing. Explicit Space conversion can bypass this via
-    /// `force_convert_on_space`.
-    pub live_min_dispatch_chars: usize,
-    /// When true, Space dispatches conversion even below
-    /// `live_min_dispatch_chars`, so short readings can use dictionary/model
-    /// candidates instead of a single provisional raw-kana candidate.
-    pub force_convert_on_space: bool,
+    #[serde(default, skip_serializing)]
+    pub live_min_dispatch_chars: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub force_convert_on_space: serde::de::IgnoredAny,
     /// Virtual-key symbol outputs keyed by stable names such as
     /// `slash`, `left_bracket`, `shift_8`. Values are inserted into the
     /// composing buffer exactly as written.
@@ -490,51 +483,30 @@ pub struct FrontendCfg {
     /// `$skill`, `@file`, whose completion the app offers). Only where the
     /// text before the caret can be read.
     pub pass_through_commands: bool,
-    /// Space with nothing composed types a full-width space (U+3000), as
-    /// MS-IME and Mozc do in hiragana mode; false leaves it to the app (a
-    /// half-width space). Shift+Space types the other width.
-    pub full_width_space: bool,
+    #[serde(default, skip_serializing)]
+    pub full_width_space: serde::de::IgnoredAny,
     /// Space converts the sentence typed and opens the list of its last
     /// segment (文節) only, the segments before it kept as converted: Space
     /// again steps through that segment's candidates, ← / → move to another.
     /// False: the list of the whole sentence.
     pub space_converts_last_segment: bool,
-    /// Live conversion: what the conversion shown loses in score for ending
-    /// in a noun (a kanji, katakana, digit or letter last; punctuation is
-    /// none), against a candidate of the list that keeps all before its last
-    /// unit and ends in kana: 明日絵 gives way to 明日え within this much,
-    /// so the end of what is being typed does not keep changing. A
-    /// conversion the model is surer of than that stays, and so does one of
-    /// a single unit (東京). Space lists the model's order. 0: off.
-    pub live_noun_end_penalty: f32,
+    #[serde(default, skip_serializing)]
+    pub live_noun_end_penalty: serde::de::IgnoredAny,
     /// While typing, show the conversion in the text (true) or keep the
     /// typed kana there and list the conversions in a suggestion window
     /// (false, as Mozc does). Unset: true on every frontend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_conversion: Option<bool>,
-    /// With live conversion, Backspace on a conversion shown deletes its
-    /// last char and the reading under it, the rest staying as shown (true;
-    /// user 2026-10-28: delete what is seen), or the last kana of the
-    /// reading, the rest converted again (false).
-    pub backspace_deletes_shown: bool,
-    /// Escape steps back as MS-IME's does: on a conversion shown (live or
-    /// in the candidate window) it shows the kana typed, and Escape again
-    /// clears the composition (true); false goes from the candidate window
-    /// back to the live conversion and clears from there.
-    pub escape_to_kana: bool,
+    #[serde(default, skip_serializing)]
+    pub backspace_deletes_shown: serde::de::IgnoredAny,
+    #[serde(default, skip_serializing)]
+    pub escape_to_kana: serde::de::IgnoredAny,
     pub mark_uncertain: bool,
-    /// Keep the preedit caret at the start of the composition (fcitx5-mozc's
-    /// "preedit cursor position at beginning"). Apps put the candidate
-    /// window at the caret, so it then stays put while typing, converting
-    /// and moving between segments; some draw the caret there too. A caret
-    /// moved with ← / → is still shown. fcitx5 only; off by default (user
-    /// 2026-10-20: the caret seemed stuck at the start of the sentence).
-    pub preedit_cursor_at_start: bool,
-    /// Directory of the mixed-input model (`setsuna_core::mixed`; the IME
-    /// ships one, `data/mixed`, which the Windows installer sets here and
-    /// fcitx5 takes when this is unset): English words typed among the
-    /// romaji stay as typed, Shift+letter types into the composition. Unset
-    /// (Windows) or empty: every letter is romaji.
+    #[serde(default, skip_serializing)]
+    pub preedit_cursor_at_start: serde::de::IgnoredAny,
+    /// Directory of the mixed-input model (`setsuna_core::mixed`): English
+    /// words typed among the romaji stay as typed, Shift+letter types into
+    /// the composition. Empty: every letter is romaji.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mixed_model: Option<String>,
     /// With `mixed_model`: names (`<name>\t<weight>[\tcommon]` lines) over
@@ -683,8 +655,8 @@ pub fn default_toggle_keys() -> Vec<String> {
 impl Default for FrontendCfg {
     fn default() -> Self {
         Self {
-            live_min_dispatch_chars: 3,
-            force_convert_on_space: true,
+            live_min_dispatch_chars: Default::default(),
+            force_convert_on_space: Default::default(),
             symbols: default_symbol_map(),
             symbol_width: SymbolWidth::AsTyped,
             punctuation: PunctuationStyle::AsIs,
@@ -701,14 +673,14 @@ impl Default for FrontendCfg {
             romaji_table: "standard".to_string(),
             typo_correction: true,
             pass_through_commands: false,
-            full_width_space: false,
+            full_width_space: Default::default(),
             space_converts_last_segment: false,
-            live_noun_end_penalty: 3.0,
+            live_noun_end_penalty: Default::default(),
             live_conversion: None,
-            backspace_deletes_shown: true,
-            escape_to_kana: true,
+            backspace_deletes_shown: Default::default(),
+            escape_to_kana: Default::default(),
             mark_uncertain: true,
-            preedit_cursor_at_start: false,
+            preedit_cursor_at_start: Default::default(),
             mixed_model: None,
             name_dictionary_file: None,
             name_case: NameCase::Acronyms,
@@ -955,9 +927,8 @@ pub struct RewriterCfg {
     pub reasoning_effort: Option<String>,
     /// Send the text before the caret along as context.
     pub send_context: bool,
-    /// Longest a rewrite may take (ms).
-    pub timeout_ms: u64,
-    /// Optional explicit `setsuna-rewrite.exe`. Empty = next to the module.
+    #[serde(default, skip_serializing)]
+    pub timeout_ms: serde::de::IgnoredAny,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exe: Option<PathBuf>,
 }
@@ -973,7 +944,7 @@ impl Default for RewriterCfg {
             instructions: None,
             reasoning_effort: None,
             send_context: true,
-            timeout_ms: 20_000,
+            timeout_ms: Default::default(),
             exe: None,
         }
     }
@@ -1084,7 +1055,7 @@ impl Config {
     }
 
     /// Write this config to `path`, keeping the comments and layout of the
-    /// file already there (or of the default template when there is none).
+    /// file already there.
     /// Every key this config serializes is written, and a key it leaves out
     /// goes from the file: an option cleared (the rewriter's URL, its
     /// instructions), `[diagnostics]` turned off, a key under an old name.
@@ -1102,7 +1073,7 @@ impl Config {
     pub fn save_to_path_then(&self, path: &Path, prepare: impl FnOnce(&Path)) -> Result<()> {
         let existing = match std::fs::read_to_string(path) {
             Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::emit_default_toml(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e).with_context(|| format!("read config {}", path.display())),
         };
         let mut doc: toml_edit::DocumentMut = existing
@@ -1150,245 +1121,6 @@ impl Config {
             return Err(e).with_context(|| format!("replace {}", path.display()));
         }
         Ok(())
-    }
-
-    /// Emit a fully-commented `config.toml` template. The output is
-    /// hand-formatted; round-tripping `toml::to_string(&Config::default())`
-    /// would lose the comments that document each knob.
-    pub fn emit_default_toml() -> String {
-        let d = Self::default();
-        format!(
-            "# Setsuna TSF IME configuration. Edit and save; the IME picks up\n\
-             # the new values when the next input starts.\n\
-             \n\
-             [engine]\n\
-             # Model artifact manifest written by export. Edit this to switch\n\
-             # models without rebuilding or reinstalling.\n\
-             # model_manifest = \"models/converter/model.manifest.json\"\n\
-             # Alternatively a directory holding exactly one `*.manifest.json`.\n\
-             # model_dir = \"models/converter\"\n\
-             # Optional explicit engine daemon executable.\n\
-             # engine_exe = \"setsuna-engine.exe\"\n\
-             # Decode knobs. An unset knob falls back to the manifest's\n\
-             # `decode_defaults`, then to the engine default.\n\
-             # beam_width = 20\n\
-             # top_k = 20\n\
-             # top_k_per_step = 16\n\
-             # Left-context chars fed to the model.\n\
-             # max_context = 64\n\
-             # symbol_split = true\n\
-             # Each run of symbols read as one token (models trained so).\n\
-             # symbol_token = true\n\
-             # Typed numbers kept as typed, out of the model's reading.\n\
-             # digit_split = true\n\
-             # Token IDs forced to -inf log-prob.\n\
-             # vocab_blacklist = [724, 730, 734, 737, 776, 788]\n\
-             # How much surer of its reading than of the one typed the reading\n\
-             # corrector must be for its reading to be converted first (nats).\n\
-             # Lower corrects more slips, and rewrites more readings typed\n\
-             # right. Unset: the corrector's own.\n\
-             # corrector_threshold = 4.0\n\
-             \n\
-             [ui.candidate_window]\n\
-             # setsuna, setsuna-dark, or classic (flat, in the colors below).\n\
-             theme = \"{theme}\"\n\
-             font_face = \"{font_face}\"\n\
-             font_pt = {font_pt}\n\
-             page_size = {page_size}\n\
-             highlight_color = \"{highlight_color}\"\n\
-             highlight_text_color = \"{highlight_text_color}\"\n\
-             bg_color = \"{bg_color}\"\n\
-             border_color = \"{border_color}\"\n\
-             footer_color = \"{footer_color}\"\n\
-             \n\
-             [frontend]\n\
-             # Live typing waits for this many hiragana chars before asking\n\
-             # the daemon. Space conversion bypasses it when\n\
-             # force_convert_on_space=true.\n\
-             live_min_dispatch_chars = 3\n\
-             force_convert_on_space = true\n\
-             # Width of typed symbols in the candidates: as_typed, full, half,\n\
-             # or auto (digits, letters and symbols as the text before the\n\
-             # caret writes them).\n\
-             symbol_width = \"as_typed\"\n\
-             # Touten / kuten of the candidates: as_is (as converted),\n\
-             # toten_kuten (、。), comma_period (，．), comma_kuten (，。),\n\
-             # toten_period (、．).\n\
-             punctuation = \"as_is\"\n\
-             # Write every middle-dot variant (･ · ‧ ⋅ ∙) as ・.\n\
-             normalize_middle_dot = false\n\
-             # Drop candidates with a symbol (punctuation, brackets, ...) the\n\
-             # reading does not have.\n\
-             drop_untyped_symbols = true\n\
-             # Offer symbols for readings that name them (やじるし -> →).\n\
-             symbol_dictionary = true\n\
-             # A larger symbol dictionary merged into the built-in one (JSON\n\
-             # lines with reading and symbol). Unset: off.\n\
-             # symbol_dictionary_file = \"C:/path/to/symbols.jsonl\"\n\
-             # Local date/time candidates (きょう, いま, 1じかんご, ...).\n\
-             date_time_candidates = true\n\
-             # Number candidates: 1,234 / 千二百三十四 / 12:34, じゅうに -> 12,\n\
-             # 2025ねん -> 令和7年, 1+2= -> 3, U+3042 -> あ.\n\
-             number_candidates = true\n\
-             # Emoji and kaomoji candidates (にこにこ, えもじ, かおもじ).\n\
-             emoji_candidates = true\n\
-             # Prediction from what was committed (the down arrow opens it).\n\
-             prediction = true\n\
-             # The romaji table: \"standard\", \"azik\", \"simplified_azik\", \"shingetsu\",\n\
-             # \"seoto\", \"seoto_plus\", \"kana_jis\" or a Mozc format table's path.\n\
-             romaji_table = \"standard\"\n\
-             # Typo correction where a letter reads as no kana (kaisga: かいしゃ),\n\
-             # and of ず / づ (tuzuku: 続く).\n\
-             typo_correction = true\n\
-             # /command, $skill, @file typed at a line's start or after a space\n\
-             # go to the app as typed.\n\
-             pass_through_commands = false\n\
-             # Space with nothing composed types a full-width space (U+3000);\n\
-             # Shift+Space types the other width.\n\
-             full_width_space = false\n\
-             # Space opens the list of the sentence's last segment only (true),\n\
-             # or of the whole sentence (false).\n\
-             space_converts_last_segment = false\n\
-             # Live conversion: the score a conversion shown loses for ending in a\n\
-             # noun, against a candidate ending in kana (明日絵 -> 明日え); 0: off.\n\
-             live_noun_end_penalty = 3.0\n\
-             # While typing, show the conversion in the text (true) or the\n\
-             # typed kana with the conversions in a suggestion window (false).\n\
-             # Default true.\n\
-             # live_conversion = false\n\
-             # With live conversion, Backspace deletes the last char shown and\n\
-             # the reading under it, the rest staying as shown (true), or the\n\
-             # last kana typed, the rest converted again (false).\n\
-             backspace_deletes_shown = true\n\
-             # Escape on a conversion shown (live or in the candidate window)\n\
-             # shows the kana typed, and Escape again clears (true); false goes\n\
-             # from the candidate window back to the live conversion.\n\
-             escape_to_kana = true\n\
-             # With live conversion, a pause in typing underlines the parts of\n\
-             # the conversion shown that the converters read otherwise; Tab goes\n\
-             # to the first of them with its candidates. Default true.\n\
-             # mark_uncertain = false\n\
-             # fcitx5: keep the preedit caret at the start of the composition,\n\
-             # so the candidate window stays put (the caret is then not seen\n\
-             # to move while typing). Default false.\n\
-             # preedit_cursor_at_start = true\n\
-             # Directory of the mixed Japanese / English input model: English\n\
-             # words typed among the romaji stay as typed. The installer sets\n\
-             # the one it installs; \"\" turns mixed input off.\n\
-             # mixed_model = \"C:/path/to/mixed-model\"\n\
-             # With it, names typed in lowercase take their case (github ->\n\
-             # GitHub, youtube -> YouTube): those Setsuna carries and those\n\
-             # of this file (<name><TAB>1 lines), which come first.\n\
-             # name_dictionary_file = \"C:/path/to/latin-names.tsv\"\n\
-             # What English typed in lowercase takes its case: \"acronyms\"\n\
-             # (proper nouns and acronyms: github -> GitHub, pc -> PC),\n\
-             # \"proper\" (proper nouns only) or \"off\".\n\
-             name_case = \"acronyms\"\n\
-             # An English sentence starts with a capital (hello world -> Hello\n\
-             # world), and . , ! ? after English stay as typed where no\n\
-             # Japanese is in the sentence.\n\
-             sentence_case = true\n\
-             # Keys that turn the IME on and off (Windows): Zenkaku (半角/全角),\n\
-             # Henkan, Muhenkan, Eisu, Kana, Space, `, a letter, F1-F24, ...\n\
-             # after Ctrl+ / Shift+ / Alt+ / Win+. Ctrl+Space is a shortcut of\n\
-             # many apps (VS Code, Excel, Emacs): add it only if you want it.\n\
-             toggle_keys = {toggle_keys}\n\
-             # Keys that only turn it on / off (ImeOn, ImeOff: VK_IME_ON / OFF).\n\
-             on_keys = [\"ImeOn\"]\n\
-             off_keys = [\"ImeOff\"]\n\
-             # Literal replacements applied to every candidate, in order:\n\
-             # [[frontend.replacements]]\n\
-             # from = \"～\"\n\
-             # to = \"〜\"\n\
-             # External dictionaries: UTF-8 TSV files (reading<TAB>word), read\n\
-             # again when they change, up to 32; prefix = true also offers their\n\
-             # longer readings on the down arrow.\n\
-             # [[frontend.external_dictionaries]]\n\
-             # path = \"C:/path/to/products.tsv\"\n\
-             # name = \"製品\"\n\
-             # prefix = false\n\
-             \n\
-             [frontend.symbols]\n\
-             comma = \"、\"\n\
-             period = \"。\"\n\
-             slash = \"・\"\n\
-             question = \"？\"\n\
-             left_bracket = \"「\"\n\
-             right_bracket = \"」\"\n\
-             yen = \"￥\"\n\
-             shift_8 = \"（\"\n\
-             shift_9 = \"）\"\n\
-             \n\
-             [learning]\n\
-             # Rerank candidates by the ones picked before (learning.jsonl).\n\
-             enabled = {learning_enabled}\n\
-             # 1.0: a choice learned for the same reading moves to the top.\n\
-             strength = {learning_strength:?}\n\
-             # Reading similarity (cosine over character bigrams) a choice\n\
-             # learned on another reading needs to apply; 1.0 = same reading.\n\
-             similarity_threshold = {learning_threshold:?}\n\
-             # Also learn the changed words (きしゃ: 記者 -> 貴社) and apply them\n\
-             # wherever their reading recurs next to the same reading chars.\n\
-             words = {learning_words}\n\
-             \n\
-             [lexicon]\n\
-             # Reading lexicon: candidates are scored by the words text uses,\n\
-             # and the model's near-misses (続頭 for ぞくとう) dropped. Off while\n\
-             # no file is set.\n\
-             # file = \"C:/path/to/words.lexicon\"\n\
-             \n\
-             [rewriter]\n\
-             # Rewriting: the conversion key also asks a model to rewrite the\n\
-             # input into natural Japanese and puts the result first. Sign in,\n\
-             # keys and models: the settings GUI.\n\
-             enabled = {rewriter_enabled}\n\
-             # chatgpt (your ChatGPT plan, signed in), openai (an API key) or\n\
-             # compatible (an OpenAI-compatible server at base_url).\n\
-             provider = \"{rewriter_provider}\"\n\
-             # base_url = \"http://127.0.0.1:8080/v1\"\n\
-             # responses or chat_completions (default: responses for OpenAI,\n\
-             # chat_completions for a compatible server).\n\
-             # api = \"chat_completions\"\n\
-             model = \"\"\n\
-             # What the model is told (default: the built-in instructions).\n\
-             # instructions = \"...\"\n\
-             # reasoning_effort = \"low\"\n\
-             # Send the text before the caret along as context.\n\
-             send_context = {rewriter_context}\n\
-             timeout_ms = {rewriter_timeout}\n",
-            theme = d.ui.candidate_window.theme,
-            font_face = d.ui.candidate_window.font_face,
-            font_pt = d.ui.candidate_window.font_pt,
-            page_size = d.ui.candidate_window.page_size,
-            highlight_color = d.ui.candidate_window.highlight_color,
-            highlight_text_color = d.ui.candidate_window.highlight_text_color,
-            bg_color = d.ui.candidate_window.bg_color,
-            border_color = d.ui.candidate_window.border_color,
-            footer_color = d.ui.candidate_window.footer_color,
-            learning_enabled = d.learning.enabled,
-            learning_strength = d.learning.strength,
-            learning_threshold = d.learning.similarity_threshold,
-            learning_words = d.learning.words,
-            rewriter_enabled = d.rewriter.enabled,
-            rewriter_provider = d.rewriter.provider.as_str(),
-            rewriter_context = d.rewriter.send_context,
-            rewriter_timeout = d.rewriter.timeout_ms,
-            // a TOML array of basic strings, as Debug writes these names
-            toggle_keys = format_args!("{:?}", d.frontend.toggle_keys),
-        )
-    }
-
-    /// Parse `#RRGGBB` → COLORREF u32 (0x00BBGGRR). Returns 0 on parse
-    /// failure so a typo in a color string never aborts activation.
-    pub fn parse_color(s: &str) -> u32 {
-        let h = s.trim_start_matches('#');
-        if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return 0;
-        }
-        let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0) as u32;
-        let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(0) as u32;
-        let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(0) as u32;
-        (b << 16) | (g << 8) | r
     }
 }
 
@@ -1517,6 +1249,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_install_fills_what_the_user_left_unset() {
+        let installed = Config::load_from_str(
+            "[engine]\nmodel_manifest = \"/p/m.json\"\nengine_exe = \"/p/e\"\nanalyzer_manifest = \"/p/a.json\"\n\
+             corrector_manifest = \"/p/c.json\"\n[frontend]\nmixed_model = \"/p/mixed\"\n\
+             name_dictionary_file = \"/p/names.tsv\"\n[lexicon]\nfile = \"/p/l.lexicon\"\n\
+             [rewriter]\nexe = \"/p/r\"\n",
+        )
+        .unwrap();
+        let c = Config::default().with_install(&installed);
+        assert_eq!(c.engine.model_manifest, Some(PathBuf::from("/p/m.json")));
+        assert_eq!(c.engine.engine_exe, Some(PathBuf::from("/p/e")));
+        assert_eq!(c.engine.analyzer_manifest, Some(PathBuf::from("/p/a.json")));
+        assert_eq!(
+            c.engine.corrector_manifest,
+            Some(PathBuf::from("/p/c.json"))
+        );
+        assert_eq!(c.frontend.mixed_model.as_deref(), Some("/p/mixed"));
+        assert_eq!(
+            c.frontend.name_dictionary_file.as_deref(),
+            Some("/p/names.tsv")
+        );
+        assert_eq!(c.lexicon.file.as_deref(), Some("/p/l.lexicon"));
+        assert_eq!(c.rewriter.exe, Some(PathBuf::from("/p/r")));
+        let mine = Config::load_from_str(
+            "[engine]\nmodel_manifest = \"/u/m.json\"\nanalyzer_manifest = \"\"\n[frontend]\nmixed_model = \"\"\n",
+        )
+        .unwrap()
+        .with_install(&installed);
+        assert_eq!(mine.engine.model_manifest, Some(PathBuf::from("/u/m.json")));
+        assert_eq!(mine.engine.analyzer_manifest, Some(PathBuf::new()));
+        assert_eq!(mine.frontend.mixed_model.as_deref(), Some(""));
+        assert_eq!(mine.engine.engine_exe, Some(PathBuf::from("/p/e")));
+    }
+
+    #[test]
+    fn an_install_without_its_list_names_nothing() {
+        let dir = std::env::temp_dir().join(format!("setsuna-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(Config::installed_in(&dir).engine.model_manifest.is_none());
+        std::fs::write(
+            dir.join(INSTALLED_TOML),
+            "[engine]\nmodel_manifest = \"/p/m.json\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            Config::installed_in(&dir).engine.model_manifest,
+            Some(PathBuf::from("/p/m.json"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn an_elevated_process_takes_the_installed_files() {
         let mine = Config::load_from_str(
             "[engine]
@@ -1546,8 +1331,10 @@ mixed_model = \"C:/p/mixed\"
             Some(PathBuf::from("C:/p/m.manifest.json"))
         );
         assert_eq!(c.engine.engine_exe, Some(PathBuf::from("C:/p/e.exe")));
-        // the analyzer is off in mine: it stays off
-        assert_eq!(c.engine.analyzer_manifest, None);
+        assert_eq!(
+            c.engine.analyzer_manifest,
+            Some(PathBuf::from("C:/p/a.json"))
+        );
         // mixed input turned off stays off
         assert_eq!(c.frontend.mixed_model.as_deref(), Some(""));
         // on in mine, none installed: off
@@ -1647,11 +1434,11 @@ mixed_model = \"C:/p/mixed\"
         std::fs::write(
             &path,
             "# top comment\n[engine]\n# the model\nmodel_manifest = \"m.json\"\nbeam_width = 30\n\n\
-             [frontend]\n# wait for this many\nlive_min_dispatch_chars = 3 # chars\n",
+             [frontend]\n# predict\nprediction = true # on\nlive_min_dispatch_chars = 3\n",
         )
         .unwrap();
         let mut cfg = Config::load_from_path(&path).unwrap();
-        cfg.frontend.live_min_dispatch_chars = 5;
+        cfg.frontend.prediction = false;
         cfg.frontend.replacements.push(Replacement {
             from: "～".into(),
             to: "〜".into(),
@@ -1670,15 +1457,15 @@ mixed_model = \"C:/p/mixed\"
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("# top comment"), "{text}");
         assert!(
-            text.contains("# wait for this many\nlive_min_dispatch_chars = 5 # chars"),
+            text.contains("# predict\nprediction = false # on"),
             "{text}"
         );
-        // A knob the GUI does not touch is left as written.
         assert!(text.contains("beam_width = 30"), "{text}");
+        assert!(!text.contains("live_min_dispatch_chars"), "{text}");
         let back = Config::load_from_path(&path).unwrap();
         assert_eq!(back.engine.model_manifest, Some(PathBuf::from("m.json")));
         assert_eq!(back.frontend.punctuation, PunctuationStyle::CommaPeriod);
-        assert_eq!(back.frontend.live_min_dispatch_chars, 5);
+        assert!(!back.frontend.prediction);
         assert_eq!(back.frontend.replacements, cfg.frontend.replacements);
         assert_eq!(
             back.frontend.external_dictionaries,
@@ -1736,15 +1523,12 @@ mixed_model = \"C:/p/mixed\"
     }
 
     #[test]
-    fn the_punctuation_styles_the_template_names_are_read() {
-        let template = Config::emit_default_toml();
-        for name in ["toten_kuten", "comma_period", "comma_kuten", "toten_period"] {
-            assert!(template.contains(name), "{name}");
-        }
-        // and the names it gave before
+    fn the_punctuation_styles_are_read_by_their_names_old_and_new() {
         for name in [
             "as_is",
             "toten_kuten",
+            "comma_period",
+            "comma_kuten",
             "toten_period",
             "touten_kuten",
             "touten_period",
@@ -1754,25 +1538,27 @@ mixed_model = \"C:/p/mixed\"
     }
 
     #[test]
-    fn save_without_a_file_starts_from_the_template() {
+    fn save_without_a_file_writes_the_settings_alone() {
         let dir = std::env::temp_dir().join(format!("setsuna-config-new-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("config.toml");
-        Config::default().save_to_path(&path).unwrap();
+        let mut cfg = Config::default();
+        cfg.frontend.prediction = false;
+        cfg.save_to_path(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("# Setsuna TSF IME configuration"), "{text}");
-        Config::load_from_path(&path).unwrap();
+        assert!(
+            !text.lines().any(|l| l.trim_start().starts_with('#')),
+            "{text}"
+        );
+        assert!(!Config::load_from_path(&path).unwrap().frontend.prediction);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// `[engine] corrector_threshold`: unset by default and in the template
-    /// (the corrector's own), read when named, and written under `[engine]`
+    /// `[engine] corrector_threshold`: unset by default (the corrector's own), read when named, and written under `[engine]`
     /// when the settings page sets it.
     #[test]
     fn the_correctors_threshold_is_read_and_saved() {
         assert_eq!(Config::default().engine.corrector_threshold, None);
-        let template = Config::load_from_str(&Config::emit_default_toml()).unwrap();
-        assert_eq!(template.engine.corrector_threshold, None);
         let c = Config::load_from_str("[engine]\ncorrector_threshold = 4.5").unwrap();
         assert_eq!(c.engine.corrector_threshold, Some(4.5));
         let dir =
@@ -1784,43 +1570,19 @@ mixed_model = \"C:/p/mixed\"
         cfg.save_to_path(&path).unwrap();
         let saved = Config::load_from_path(&path).unwrap();
         assert_eq!(saved.engine.corrector_threshold, Some(4.0));
-        assert_eq!(saved.engine.beam_width, None);
         // unset again (the page's 既定に戻す): the line goes from the file,
         // and a knob the page does not edit stays as the file has it
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, text.replace("[engine]", "[engine]\nbeam_width = 30")).unwrap();
         let mut back = Config::load_from_path(&path).unwrap();
-        assert_eq!(back.engine.beam_width, Some(30));
         back.engine.corrector_threshold = None;
-        back.engine.beam_width = None;
         back.save_to_path(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("\ncorrector_threshold"), "{text}");
+        assert!(text.contains("beam_width = 30"), "{text}");
         let reset = Config::load_from_path(&path).unwrap();
         assert_eq!(reset.engine.corrector_threshold, None);
-        assert_eq!(reset.engine.beam_width, Some(30));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn defaults_match_deploy_hardcodes() {
-        let d = Config::default();
-        // candidate_window: must reproduce candidate_window.rs constants.
-        assert_eq!(d.ui.candidate_window.font_face, "Meiryo UI");
-        assert_eq!(d.ui.candidate_window.font_pt, 16);
-        assert_eq!(d.ui.candidate_window.page_size, 10);
-        assert_eq!(d.ui.candidate_window.highlight_color, "#D77800");
-    }
-
-    #[test]
-    fn unset_engine_knobs_stay_unset() {
-        let c = Config::load_from_str("[engine]\nbeam_width = 100").expect("parse");
-        assert_eq!(c.engine.beam_width, Some(100));
-        // Unset knobs are left to the manifest and the engine.
-        assert_eq!(c.engine.top_k, None);
-        assert_eq!(c.engine.symbol_token, None);
-        assert_eq!(c.engine.vocab_blacklist, None);
-        assert_eq!(c.ui.candidate_window.font_face, "Meiryo UI");
     }
 
     #[test]
@@ -1855,35 +1617,58 @@ mixed_model = \"C:/p/mixed\"
     }
 
     #[test]
-    fn retired_engine_keys_still_parse() {
-        let s = r#"
+    fn retired_keys_still_parse_and_are_not_written() {
+        let s = r##"
 [engine]
+model_dir = "m"
+beam_width = 20
+top_k = 20
+top_k_per_step = 16
+max_context = 64
 symbol_split = true
 symbol_token = true
 digit_split = true
+vocab_blacklist = [724]
 emit_frames = 4
-        "#;
+ort_dylib = "o.dll"
+[ui.candidate_window]
+theme = "classic"
+font_face = "Meiryo UI"
+page_size = 7
+highlight_color = "#D77800"
+highlight_text_color = "#FFFFFF"
+bg_color = "#FFFFFF"
+border_color = "#808080"
+footer_color = "#707070"
+[frontend]
+live_min_dispatch_chars = 3
+force_convert_on_space = true
+full_width_space = true
+live_noun_end_penalty = 3.0
+backspace_deletes_shown = true
+escape_to_kana = true
+preedit_cursor_at_start = true
+[rewriter]
+timeout_ms = 20000
+        "##;
         let c = Config::load_from_str(s).expect("parse");
-        assert_eq!(c.engine.symbol_token, Some(true));
         let saved = toml::to_string(&c).unwrap();
-        assert!(
-            !saved.contains("symbol_split") && !saved.contains("emit_frames"),
-            "{saved}"
-        );
-    }
-
-    #[test]
-    fn emit_default_toml_is_parseable() {
-        let s = Config::emit_default_toml();
-        let c = Config::load_from_str(&s).expect("default-emit parses");
-        // Every engine knob is commented out in the template.
-        assert!(c.engine.model_manifest.is_none());
-        assert_eq!(c.engine.beam_width, None);
-        assert_eq!(c.ui.candidate_window.font_pt, 16);
-        assert_eq!(
-            c.frontend.toggle_keys,
-            Config::default().frontend.toggle_keys
-        );
+        for key in [
+            "model_dir",
+            "beam_width",
+            "symbol_token",
+            "vocab_blacklist",
+            "font_face",
+            "page_size",
+            "color",
+            "live_min_dispatch_chars",
+            "full_width_space",
+            "escape_to_kana",
+            "preedit_cursor_at_start",
+            "timeout_ms",
+        ] {
+            assert!(!saved.contains(key), "{key}: {saved}");
+        }
     }
 
     #[test]
@@ -1953,20 +1738,5 @@ slash = "・"
                 SYMBOL_CHARS.iter().map(|(k, _)| &m[*k]).collect();
             assert_eq!(outs.len(), SYMBOL_CHARS.len());
         }
-    }
-
-    #[test]
-    fn parse_color_basic() {
-        // #D77800 = R=0xD7 G=0x78 B=0x00 → COLORREF = 0x00_00_78_D7
-        assert_eq!(Config::parse_color("#D77800"), 0x00_00_78_D7);
-        assert_eq!(Config::parse_color("D77800"), 0x00_00_78_D7);
-        assert_eq!(Config::parse_color("#FFFFFF"), 0x00_FF_FF_FF);
-        assert_eq!(Config::parse_color("#000000"), 0x00_00_00_00);
-        // Bad input → 0 (safe default), not panic
-        assert_eq!(Config::parse_color("nope"), 0);
-        assert_eq!(Config::parse_color("#abc"), 0);
-        assert_eq!(Config::parse_color("aéaaa"), 0);
-        assert_eq!(Config::parse_color("#aéaaa"), 0);
-        assert_eq!(Config::parse_color("#GG0000"), 0);
     }
 }

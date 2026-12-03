@@ -343,21 +343,6 @@ fn enter_commits_the_rewrite() {
 }
 
 #[test]
-fn escape_leaves_the_rewrite_out_of_typing() {
-    let (mut bridge, _mock, rewriter) = rewriting_bridge();
-    bridge.cfg.escape_to_kana = false;
-    bridge.handle_space();
-    rewriter.answer(Ok("傘をさして"));
-    bridge.apply_async_result();
-    // back to typing: Enter commits the engine's conversion
-    bridge.handle_escape();
-    let out = bridge.handle_enter();
-    assert!(out.actions.contains(&Action::Commit {
-        text: "傘の".into()
-    }));
-}
-
-#[test]
 fn the_same_reading_is_rewritten_once() {
     let (mut bridge, _mock, rewriter) = rewriting_bridge();
     bridge.handle_space();
@@ -968,16 +953,13 @@ fn mixed_enter_and_space_convert_the_reading_shown() {
     };
     let (mut b, _mock) = bridge();
     assert_eq!(commits(&b.handle_enter().actions), vec!["Nandina葉"]);
-    for force in [true, false] {
-        let (mut b, mock) = bridge();
-        b.cfg.force_convert_on_space = force;
-        b.handle_space();
-        assert_eq!(b.composing.hiragana(), "Nandinaは");
-        assert_eq!(mock.dispatched_readings().last().unwrap(), "Nandinaは");
-        mock.set_result("Nandinaは", &["Nandina葉"]);
-        b.apply_async_result();
-        assert_eq!(commits(&b.handle_enter().actions), vec!["Nandina葉"]);
-    }
+    let (mut b, mock) = bridge();
+    b.handle_space();
+    assert_eq!(b.composing.hiragana(), "Nandinaは");
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "Nandinaは");
+    mock.set_result("Nandinaは", &["Nandina葉"]);
+    b.apply_async_result();
+    assert_eq!(commits(&b.handle_enter().actions), vec!["Nandina葉"]);
 }
 
 #[test]
@@ -1620,28 +1602,6 @@ fn enter_back_from_the_list_of_a_short_reading_commits_what_is_shown() {
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["とう"]);
 }
 
-/// A shrunk reading shows the chars read within what is left (会し of
-/// かいしゃ less a kana): focus leaving before its conversion came commits
-/// that, not the kana.
-#[test]
-fn a_shrunk_conversion_is_committed_as_shown_before_its_list_comes() {
-    let (mut bridge, mock) = bridge_with_mock();
-    bridge.cfg.live_conversion = true;
-    bridge.cfg.backspace_deletes_shown = false;
-    type_str(&mut bridge, "kaisha");
-    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
-    *mock.state.next.borrow_mut() = Some(EngineResult {
-        req_id,
-        reading,
-        candidates: vec!["会社".into()],
-        reading_pos: vec![vec![0, 2]],
-        ..Default::default()
-    });
-    bridge.apply_async_result();
-    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "会し");
-    assert_eq!(commits(&bridge.flush_shown().actions), vec!["会し"]);
-}
-
 /// The predictions Tab opened stay open when the conversion of the reading
 /// comes in after it.
 #[test]
@@ -1748,39 +1708,6 @@ fn backspace_takes_a_kanji_s_whole_reading_where_the_engine_put_it_late() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// A conversion shown while its reading shrinks keeps the chars read
-/// within what is left and shows the kana after them as typed: a char
-/// kept by counting kana hid the kana left of its reading (会 for かいし).
-#[test]
-fn a_shrunk_reading_shows_its_kana_not_a_char_cut_by_count() {
-    let (mut bridge, mock) = bridge_with_mock();
-    bridge.cfg.live_conversion = true;
-    // a kana deleted, not the char shown
-    bridge.cfg.backspace_deletes_shown = false;
-    type_str(&mut bridge, "kaisha");
-    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
-    *mock.state.next.borrow_mut() = Some(EngineResult {
-        req_id,
-        reading,
-        candidates: vec!["会社".into()],
-        reading_pos: vec![vec![0, 2]],
-        ..Default::default()
-    });
-    bridge.apply_async_result();
-    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "会し");
-    // where the chars' readings are not known: the kana
-    let (mut bridge, mock) = bridge_with_mock();
-    bridge.cfg.live_conversion = true;
-    bridge.cfg.backspace_deletes_shown = false;
-    type_str(&mut bridge, "kaisha");
-    mock.set_result("かいしゃ", &["会社"]);
-    bridge.apply_async_result();
-    assert_eq!(
-        preedit(&bridge.handle_backspace().actions).unwrap(),
-        "かいし"
-    );
-}
-
 /// A letter typed before a kana stays in the reading as it is (`kna` is
 /// kな) and goes back to romaji pending when the kana after it goes:
 /// what Backspace keeps shown leaves it to the pending romaji (含め and
@@ -1862,17 +1789,6 @@ fn backspace_deletes_a_kana_not_converted_yet_or_romaji_as_typed() {
 
 #[test]
 fn enter_does_not_commit_a_deleted_or_edited_reading() {
-    // Backspace deleting the last kana typed: the conversion of the
-    // longer reading is not committed
-    let (mut bridge, _) = converted_kasano();
-    bridge.cfg.backspace_deletes_shown = false;
-    bridge.handle_backspace();
-    assert_eq!(
-        bridge.handle_enter().actions,
-        vec![Action::Commit {
-            text: "かさ".into()
-        }]
-    );
     // deleting the last char shown: what is left of it is
     let (mut bridge, _) = converted_kasano();
     bridge.handle_backspace();
@@ -2608,23 +2524,6 @@ fn live_conversion_holds_a_noun_end_back_for_a_kana_one_close_to_it() {
     // the model surer of its noun than that: it stays
     let (_, actions) = live_ashitae(&[-0.1, -4.0, -5.0]);
     assert_eq!(preedit(&actions).as_deref(), Some("明日絵"));
-    // off
-    let (mut bridge, mock) = bridge_with_mock();
-    bridge.cfg.noun_end_penalty = 0.0;
-    type_str(&mut bridge, "ashitae");
-    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
-    *mock.state.next.borrow_mut() = Some(EngineResult {
-        req_id,
-        reading,
-        candidates: v(&["明日絵", "明日え"]),
-        reading_pos: vec![vec![0, 0, 3]; 2],
-        scores: close[..2].to_vec(),
-        ..Default::default()
-    });
-    assert_eq!(
-        preedit(&bridge.apply_async_result()).as_deref(),
-        Some("明日絵")
-    );
 }
 
 #[test]
@@ -3348,17 +3247,6 @@ fn escape_and_space_leave_a_form_for_the_conversion() {
         Action::ShowCandidates { list, .. } if list[0] == "傘の"
     )));
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の"]);
-    // escape_to_kana off: Escape goes back to the conversion, still what
-    // Enter commits
-    let (mut bridge, mock) = bridge_with_mock();
-    bridge.cfg.escape_to_kana = false;
-    type_str(&mut bridge, "kasano");
-    mock.set_result("かさの", &["傘の", "笠の"]);
-    bridge.apply_async_result();
-    bridge.handle_convert_to(Form::Katakana);
-    let out = bridge.handle_escape();
-    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
-    assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の"]);
 }
 
 #[test]
@@ -3474,13 +3362,6 @@ fn space_widths() {
         commits(&bridge.handle_shift_space().actions),
         vec!["\u{3000}"]
     );
-    let cfg = crate::config::FrontendCfg {
-        full_width_space: true,
-        ..Default::default()
-    };
-    let mut bridge = EngineBridge::with_frontend(None, &cfg);
-    assert_eq!(commits(&bridge.handle_space().actions), vec!["\u{3000}"]);
-    assert!(!bridge.handle_shift_space().consumed);
     // composing: Shift+Space converts like Space
     type_str(&mut bridge, "ka");
     bridge.handle_shift_space();
@@ -3934,7 +3815,6 @@ fn no_client_degrades_to_raw_hiragana() {
 
 #[test]
 fn space_on_digits_lists_their_dates_first_before_the_engine_answers() {
-    // user 2026-11-10: 1001 converts to 10月1日; the digits stay first
     let (mut bridge, _mock) = bridge_with_mock();
     type_str(&mut bridge, "1001");
     let (list, selected) = shown(&bridge.handle_space().actions).unwrap();
@@ -4100,7 +3980,6 @@ fn a_slip_put_right_chosen_once_comes_first_after() {
 
 #[test]
 fn without_a_lexicon_the_candidates_far_below_the_top_go() {
-    // user 2026-11-10, a phone without the dictionaries: 今日 日 今陽 昨日 今ウ 況日 京日
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kyou");
     *mock.state.next.borrow_mut() = Some(EngineResult {

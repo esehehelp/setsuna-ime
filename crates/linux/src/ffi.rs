@@ -98,7 +98,6 @@ impl CList {
 
 pub struct SetsunaSession {
     session: Session,
-    /// Where the engine and models are looked for last (see `with_module_defaults`).
     module_dir: Option<PathBuf>,
     /// What the daemons wake the addon with.
     notify: SetsunaNotify,
@@ -218,7 +217,7 @@ impl SetsunaSession {
             },
             _ => Config::default(),
         };
-        self.base_config = with_module_defaults(loaded, self.module_dir.as_deref());
+        self.base_config = with_install(loaded, self.module_dir.as_deref());
         self.engine_retry_at = None;
         true
     }
@@ -269,11 +268,9 @@ impl SetsunaSession {
             return start;
         }
 
-        let module_dir = self.module_dir.clone();
-        let module_dir = module_dir.as_deref();
         let mut session_made = false;
         if needs_engine {
-            let client = child_daemon::spawn_with_config(&cfg, module_dir, self.wake());
+            let client = child_daemon::spawn_with_config(&cfg, self.wake());
             let ok = client.is_some();
             if ok {
                 setsuna_core::diagnostics::log("fcitx5 engine started");
@@ -303,7 +300,7 @@ impl SetsunaSession {
 
         if session_made || rewriter_due {
             if cfg.rewriter.enabled {
-                let rewriter = rewrite_client::spawn_with_config(&cfg, module_dir, self.wake());
+                let rewriter = rewrite_client::spawn_with_config(&cfg, self.wake());
                 self.rewriter_started = Some((cfg.rewriter.clone(), rewriter.is_some()));
                 self.rewriter_retry_at = Some(now + DAEMON_RETRY_EVERY);
                 self.session
@@ -348,9 +345,7 @@ fn guard<R>(fallback: R, f: impl FnOnce() -> R) -> R {
 }
 
 /// Start a session: load `config.toml` and spawn the daemons it asks for.
-/// `module_dir` (may be null) is where the engine and models are looked for
-/// last, and the mixed input model (`mixed`, installed with the addon) when
-/// `[frontend] mixed_model` is not set. A panic loading `config.toml` or
+/// A panic loading `config.toml` or
 /// starting the daemons leaves the session on its defaults; null only when
 /// not even that session could be made.
 ///
@@ -384,7 +379,7 @@ impl SetsunaSession {
         notify: SetsunaNotify,
         user: *mut c_void,
     ) -> Self {
-        let base_config = with_module_defaults(Config::default(), module_dir.as_deref());
+        let base_config = with_install(Config::default(), module_dir.as_deref());
         Self {
             session: Session::new(&base_config, None),
             module_dir,
@@ -472,54 +467,9 @@ unsafe fn with_outer<R>(
     })
 }
 
-/// `config.toml` over what the addon's install supplies, each where
-/// config.toml sets nothing (the Windows installer writes them into it): the
-/// mixed input model (`<module_dir>/mixed`), the Latin names dictionary
-/// (`<module_dir>/names/latin-names.tsv`), the reading lexicon
-/// (`<module_dir>/lexicon/words.lexicon`), the engine's analyzer (the one
-/// `*manifest.json` of `<module_dir>/analyzer`), the reading corrector (the one
-/// `*manifest.json` of `<module_dir>/corrector`). Every (re)load goes
-/// through here, so a reload on activation or focus keeps them.
-fn with_module_defaults(mut cfg: Config, module_dir: Option<&Path>) -> Config {
-    let Some(dir) = module_dir else {
-        return cfg;
-    };
-    let path = |p: PathBuf| p.to_string_lossy().into_owned();
-    if cfg.frontend.mixed_model.is_none() {
-        let mixed = dir.join("mixed");
-        cfg.frontend.mixed_model = mixed.join("kana.tsv").is_file().then(|| path(mixed));
-    }
-    if cfg.frontend.name_dictionary_file.is_none() {
-        let names = dir.join("names").join("latin-names.tsv");
-        cfg.frontend.name_dictionary_file = names.is_file().then(|| path(names));
-    }
-    if cfg.lexicon.file.is_none() {
-        let lexicon = dir.join("lexicon").join("words.lexicon");
-        cfg.lexicon.file = lexicon.is_file().then(|| path(lexicon));
-    }
-    if cfg.engine.analyzer_manifest.is_none() {
-        cfg.engine.analyzer_manifest = the_manifest_in(&dir.join("analyzer"));
-    }
-    if cfg.engine.corrector_manifest.is_none() {
-        cfg.engine.corrector_manifest = the_manifest_in(&dir.join("corrector"));
-    }
-    cfg
-}
-
-/// The one `*manifest.json` of `dir`: none when there is none or several.
-fn the_manifest_in(dir: &Path) -> Option<PathBuf> {
-    let mut found = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with("manifest.json"))
-        });
-    let first = found.next()?;
-    found.next().is_none().then_some(first)
+fn with_install(cfg: Config, module_dir: Option<&Path>) -> Config {
+    let installed = module_dir.map_or_else(Config::default, Config::installed_in);
+    cfg.with_install(&installed)
 }
 
 /// Apply `config.toml` and `[[apps]]` settings for `program` (empty when
@@ -667,8 +617,7 @@ pub unsafe extern "C" fn setsuna_session_view(s: *const SetsunaSession) -> *cons
     })
 }
 
-/// Candidates per page of the panel (`[ui.candidate_window] page_size`,
-/// 1..=10).
+/// Candidates per page of the panel.
 ///
 /// # Safety
 /// `s` is a live session.
@@ -716,82 +665,43 @@ mod tests {
     }
 
     #[test]
-    fn the_installed_mixed_model_is_the_default_of_every_load() {
-        // A reload on activation or focus once dropped it: mixed input then
-        // worked only until the first app switch (commit read as cおっみっと).
+    fn the_installed_files_are_the_defaults_of_every_load() {
         let dir = std::env::temp_dir().join(format!("setsuna-ffi-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("mixed")).unwrap();
-        std::fs::write(dir.join("mixed/kana.tsv"), "").unwrap();
-        let mixed = dir.join("mixed").to_string_lossy().into_owned();
-        let cfg = with_module_defaults(Config::default(), Some(&dir));
-        assert_eq!(cfg.frontend.mixed_model.as_deref(), Some(mixed.as_str()));
-        let (cfg, _) = with_module_defaults(Config::default(), Some(&dir)).for_app("code");
-        assert_eq!(cfg.frontend.mixed_model.as_deref(), Some(mixed.as_str()));
-        // config.toml's own value (mixed_model = "" turns it off) wins
-        let mut off = Config::default();
-        off.frontend.mixed_model = Some(String::new());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(setsuna_core::config::INSTALLED_TOML),
+            "[engine]\nanalyzer_manifest = \"/m/a.json\"\ncorrector_manifest = \"/m/c.json\"\n\
+             [frontend]\nmixed_model = \"/m/mixed\"\nname_dictionary_file = \"/m/names.tsv\"\n\
+             [lexicon]\nfile = \"/m/words.lexicon\"\n",
+        )
+        .unwrap();
+        let cfg = with_install(Config::default(), Some(&dir));
+        assert_eq!(cfg.frontend.mixed_model.as_deref(), Some("/m/mixed"));
         assert_eq!(
-            with_module_defaults(off, Some(&dir))
-                .frontend
-                .mixed_model
-                .as_deref(),
-            Some("")
+            cfg.frontend.name_dictionary_file.as_deref(),
+            Some("/m/names.tsv")
         );
-        // no model installed: none
-        std::fs::remove_file(dir.join("mixed/kana.tsv")).unwrap();
-        assert!(with_module_defaults(Config::default(), Some(&dir))
-            .frontend
-            .mixed_model
-            .is_none());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_installed_names_dictionary_lexicon_analyzer_and_corrector_are_defaults() {
-        let dir = std::env::temp_dir().join(format!("setsuna-ffi-rr-{}", std::process::id()));
-        let analyzer = dir.join("analyzer");
-        std::fs::create_dir_all(&analyzer).unwrap();
-        std::fs::write(analyzer.join("analyzer.manifest.json"), "{}").unwrap();
-        std::fs::write(analyzer.join("system.dic.zst"), "").unwrap();
-        std::fs::create_dir_all(dir.join("names")).unwrap();
-        std::fs::create_dir_all(dir.join("lexicon")).unwrap();
-        std::fs::write(dir.join("names/latin-names.tsv"), "GitHub\t1\n").unwrap();
-        std::fs::write(dir.join("lexicon/words.lexicon"), "LEXICON1").unwrap();
-        let corrector = dir.join("corrector");
-        std::fs::create_dir_all(&corrector).unwrap();
-        std::fs::write(corrector.join("c.manifest.json"), "{}").unwrap();
-        std::fs::write(corrector.join("c.encoder.safetensors"), "").unwrap();
-        let cfg = with_module_defaults(Config::default(), Some(&dir));
-        let names = dir
-            .join("names")
-            .join("latin-names.tsv")
-            .to_string_lossy()
-            .into_owned();
-        assert_eq!(cfg.frontend.name_dictionary_file, Some(names));
-        let lexicon = dir.join("lexicon").join("words.lexicon");
-        assert_eq!(
-            cfg.lexicon.file,
-            Some(lexicon.to_string_lossy().into_owned())
-        );
+        assert_eq!(cfg.lexicon.file.as_deref(), Some("/m/words.lexicon"));
         assert_eq!(
             cfg.engine.analyzer_manifest,
-            Some(analyzer.join("analyzer.manifest.json"))
+            Some(PathBuf::from("/m/a.json"))
         );
         assert_eq!(
             cfg.engine.corrector_manifest,
-            Some(corrector.join("c.manifest.json"))
+            Some(PathBuf::from("/m/c.json"))
         );
-        // config.toml's own wins (analyzer_manifest = "" turns it off)
-        let mut own = Config::default();
-        own.engine.analyzer_manifest = Some(PathBuf::new());
-        own.engine.corrector_manifest = Some(PathBuf::new());
-        let cfg = with_module_defaults(own, Some(&dir));
+        let (cfg, _) = cfg.for_app("code");
+        assert_eq!(cfg.frontend.mixed_model.as_deref(), Some("/m/mixed"));
+        let mut off = Config::default();
+        off.frontend.mixed_model = Some(String::new());
+        off.engine.analyzer_manifest = Some(PathBuf::new());
+        let cfg = with_install(off, Some(&dir));
+        assert_eq!(cfg.frontend.mixed_model.as_deref(), Some(""));
         assert_eq!(cfg.engine.analyzer_manifest, Some(PathBuf::new()));
-        assert_eq!(cfg.engine.corrector_manifest, Some(PathBuf::new()));
-        // two models: which one is not guessed
-        std::fs::write(analyzer.join("other.manifest.json"), "{}").unwrap();
-        let cfg = with_module_defaults(Config::default(), Some(&dir));
-        assert!(cfg.engine.analyzer_manifest.is_none());
+        assert!(with_install(Config::default(), None)
+            .frontend
+            .mixed_model
+            .is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -829,7 +739,7 @@ mod tests {
         let cfg_path = dir.join("config.toml");
         std::fs::write(
             &cfg_path,
-            "[ui.candidate_window]\npage_size = 7\n\n[[apps]]\nprocess = \"konsole\"\nstart = \"off\"\n",
+            "[[apps]]\nprocess = \"konsole\"\nstart = \"off\"\n",
         )
         .unwrap();
 
@@ -842,7 +752,10 @@ mod tests {
         let firefox = CString::new("firefox").unwrap();
         let dolphin = CString::new("dolphin").unwrap();
         unsafe {
-            assert_eq!(setsuna_session_page_size(p), 7);
+            assert_eq!(
+                setsuna_session_page_size(p),
+                setsuna_core::config::PAGE_SIZE
+            );
             assert!(setsuna_session_enabled(p));
             // konsole returns OFF without clobbering enabled itself
             assert_eq!(
@@ -878,14 +791,13 @@ mod tests {
             // Editing config.toml (different length -> new stamp) reloads settings
             std::fs::write(
                 &cfg_path,
-                "[ui.candidate_window]\npage_size = 5\n\n[[apps]]\nprocess = \"konsole\"\nstart = \"on\"\n",
+                "[frontend]\nprediction = false\n\n[[apps]]\nprocess = \"konsole\"\nstart = \"on\"\n",
             )
             .unwrap();
             assert_eq!(
                 setsuna_session_configure_app(p, konsole.as_ptr()),
                 SETSUNA_APP_START_ON
             );
-            assert_eq!(setsuna_session_page_size(p), 5);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -896,14 +808,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cfg_path = dir.join("config.toml");
-        std::fs::write(&cfg_path, "[engine]\nbeam_width = 10\n").unwrap();
+        std::fs::write(&cfg_path, "[engine]\ncorrector_threshold = 1.0\n").unwrap();
 
         let mut s =
             SetsunaSession::empty(None, Some(cfg_path.clone()), no_wake, std::ptr::null_mut());
         s.sync_config("", true);
         let first_engine_key = s.engine_started.clone().unwrap().0;
-        // Changing [engine] beam_width updates engine_started key (triggers restart path)
-        std::fs::write(&cfg_path, "[engine]\nbeam_width = 25\n").unwrap();
+        std::fs::write(&cfg_path, "[engine]\ncorrector_threshold = 2.0\n").unwrap();
         s.sync_config("", true);
         let second_engine_key = s.engine_started.clone().unwrap().0;
         assert_ne!(first_engine_key, second_engine_key);

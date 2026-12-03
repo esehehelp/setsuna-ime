@@ -53,51 +53,45 @@ pub fn export_files(files: &Path) {
 /// `config.toml` over what the app supplies, each where config.toml sets
 /// nothing: the engine in the native library directory,
 /// the analyzer, the reading lexicon and the Latin names dictionary under
-/// `data/models`, and the mixed input model in `files/mixed`. The model
-/// itself is found by the engine client in `data/models/converter`.
-pub fn with_app_defaults(mut cfg: Config, dirs: &Dirs) -> Config {
+/// `data/models`, and the mixed input model in `files/mixed`.
+pub fn with_app_defaults(cfg: Config, dirs: &Dirs) -> Config {
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let models = dirs.data.join("models");
     let (old, converter) = (models.join("onnx"), models.join("converter"));
     if old.is_dir() && !converter.exists() {
         let _ = std::fs::rename(&old, &converter);
     }
-    let e = &mut cfg.engine;
-    if e.engine_exe.is_none() {
-        e.engine_exe = Some(dirs.native_lib.join(ENGINE_LIB));
+    let mut installed = Config::default();
+    let e = &mut installed.engine;
+    e.model_manifest = the_one(&converter, |p| {
+        (p.is_file()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("manifest.json")))
+        .then(|| p.to_path_buf())
+    });
+    e.engine_exe = Some(dirs.native_lib.join(ENGINE_LIB));
+    e.analyzer_manifest = the_one(&models.join("analyzer"), |p| {
+        let m = p.join("analyzer.manifest.json");
+        m.is_file().then_some(m)
+    });
+    e.corrector_manifest = the_one(&models.join("corrector"), |p| {
+        let name = p.file_name()?.to_str()?;
+        let m = p.join(format!("{name}.manifest.json"));
+        m.is_file().then_some(m)
+    });
+    let lexicon = the_one(&models.join("lexicon"), |p| {
+        (p.is_file() && p.extension().is_some_and(|x| x == "lexicon")).then(|| p.to_path_buf())
+    });
+    if let Some(p) = &lexicon {
+        read_only(p);
     }
-    if e.analyzer_manifest.is_none() {
-        e.analyzer_manifest = the_one(&models.join("analyzer"), |p| {
-            let m = p.join("analyzer.manifest.json");
-            m.is_file().then_some(m)
-        });
-    }
-    // the reading corrector the app downloads with the model: models/corrector/<name>/<name>.manifest.json
-    if e.corrector_manifest.is_none() {
-        e.corrector_manifest = the_one(&models.join("corrector"), |p| {
-            let name = p.file_name()?.to_str()?;
-            let m = p.join(format!("{name}.manifest.json"));
-            m.is_file().then_some(m)
-        });
-    }
-    if cfg.lexicon.file.is_none() {
-        let lexicon = the_one(&models.join("lexicon"), |p| {
-            (p.is_file() && p.extension().is_some_and(|x| x == "lexicon")).then(|| p.to_path_buf())
-        });
-        if let Some(p) = &lexicon {
-            read_only(p);
-        }
-        cfg.lexicon.file = lexicon.map(path);
-    }
-    if cfg.frontend.mixed_model.is_none() {
-        let mixed = dirs.files.join("mixed");
-        cfg.frontend.mixed_model = mixed.join("kana.tsv").is_file().then(|| path(mixed));
-    }
-    if cfg.frontend.name_dictionary_file.is_none() {
-        let names = models.join("names").join("latin-names.tsv");
-        cfg.frontend.name_dictionary_file = names.is_file().then(|| path(names));
-    }
-    cfg
+    installed.lexicon.file = lexicon.map(path);
+    let mixed = dirs.files.join("mixed");
+    installed.frontend.mixed_model = mixed.join("kana.tsv").is_file().then(|| path(mixed));
+    let names = models.join("names").join("latin-names.tsv");
+    installed.frontend.name_dictionary_file = names.is_file().then(|| path(names));
+    cfg.with_install(&installed)
 }
 
 fn read_only(p: &Path) {
@@ -224,11 +218,7 @@ impl Host {
                         // the files' key before the daemon reads them: a model published while it
                         // starts makes the next field start another, never pass for the new one
                         let key = engine_key(&cfg, &warm.data);
-                        *state = match child_daemon::spawn_child_with_config(
-                            &cfg,
-                            Some(&warm.data),
-                            notify,
-                        ) {
+                        *state = match child_daemon::spawn_child_with_config(&cfg, notify) {
                             Some(c) => Started::Ready(c, key),
                             None => Started::Taken,
                         };
@@ -271,7 +261,7 @@ impl Host {
             );
             match ahead {
                 Started::Ready(c, k) if k == key => Some(Box::new(c) as Box<dyn EngineClient>),
-                _ => child_daemon::spawn_with_config(&cfg, Some(&self.dirs.data), self.notify()),
+                _ => child_daemon::spawn_with_config(&cfg, self.notify()),
             }
         };
         if client.is_some() {
@@ -373,6 +363,10 @@ mod tests {
 
         let cfg = with_app_defaults(Config::default(), &dirs);
         assert!(models.join("converter/M.manifest.json").is_file());
+        assert_eq!(
+            cfg.engine.model_manifest,
+            Some(models.join("converter/M.manifest.json"))
+        );
         assert!(std::fs::metadata(models.join("lexicon/words.lexicon"))
             .unwrap()
             .permissions()

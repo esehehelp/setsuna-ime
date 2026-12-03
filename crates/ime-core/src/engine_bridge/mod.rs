@@ -163,8 +163,7 @@ pub enum KeyKind {
     /// Tab / Shift+Tab: open the candidates, then step through them.
     Tab,
     ShiftTab,
-    /// Shift+Space: Space, but a full-width space when nothing is composed
-    /// (the other width than `full_width_space` gives).
+    /// Shift+Space: Space, but a full-width space when nothing is composed.
     ShiftSpace,
     /// Ctrl+Delete while converting: forget or hide the candidate selected.
     ForgetCandidate,
@@ -341,8 +340,7 @@ impl EngineBridge {
     /// The conversions of what is typed, for a suggestion window beside a
     /// kana preedit: the typing phase's candidates when they are for the
     /// whole reading. Empty otherwise, and with live conversion on: no
-    /// window comes up while typing, the predictions open with Tab only
-    /// (user 2026-10-23).
+    /// window comes up while typing, the predictions open with Tab only.
     pub fn suggestions(&self) -> Vec<String> {
         match &self.phase {
             Phase::Composing { candidates }
@@ -665,8 +663,8 @@ impl EngineBridge {
             | KeyKind::Exclaim
             | KeyKind::Question
             | KeyKind::Punctuation(_) => true,
-            KeyKind::Space => self.is_active() || self.cfg.full_width_space,
-            KeyKind::ShiftSpace => self.is_active() || !self.cfg.full_width_space,
+            KeyKind::Space => self.is_active(),
+            KeyKind::ShiftSpace => true,
             KeyKind::Backspace
             | KeyKind::Enter
             | KeyKind::Escape

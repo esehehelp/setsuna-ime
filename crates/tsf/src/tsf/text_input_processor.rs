@@ -547,14 +547,9 @@ fn config_path() -> Option<PathBuf> {
 
 /// The installer's list of the files the IME runs or loads
 /// (`installed.toml` beside the IME DLL, in its directory under Program
-/// Files, which only administrators can write); none when there is none
-/// (the files beside the DLL are found as before).
+/// Files, which only administrators can write).
 fn installed_files() -> Config {
-    dll_dir()
-        .map(|d| d.join("installed.toml"))
-        .filter(|p| p.is_file())
-        .and_then(|p| Config::load_from_path(&p).ok())
-        .unwrap_or_default()
+    dll_dir().map_or_else(Config::default, |d| Config::installed_in(&d))
 }
 
 /// The file's modification time and size: a save changes them.
@@ -580,6 +575,9 @@ fn config_for_process(cfg: &Config, secure: bool) -> (Config, Option<AppCfg>) {
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
     let (mut cfg, app) = cfg.for_app(&process);
+    if !setsuna_core::config::process_is_elevated() {
+        cfg = cfg.with_install(&installed_files());
+    }
     // elevated, the files the IME runs and loads come from the installer's
     // list only: config.toml is the user's to change, from any process.
     // Nor does what is typed there go where that file says or into the
@@ -779,9 +777,8 @@ impl SetsunaTextService_Impl {
         setsuna_core::diagnostics::set_log_typed_text(cfg.diagnostics.log_typed_text);
         let notify_hwnd = self.inner.borrow().notify_hwnd;
 
-        // The candidate window, made (hidden) through `ui::default_ui` so a
-        // swap is a one-line change; a click in it picks through the notify
-        // HWND, on the UI thread like a key.
+        // The candidate window, made hidden; a click in it picks through the
+        // notify HWND, on the UI thread like a key.
         let window_key = format!("{:?}", cfg.ui);
         let window = {
             let inner = self.inner.borrow();
@@ -819,7 +816,7 @@ impl SetsunaTextService_Impl {
             !inner.engine.has_client() || inner.engine_started.as_ref() != Some(&engine_key)
         };
         let client: Option<Box<dyn EngineClient>> = if needs_client {
-            child_daemon::spawn_with_config(&cfg, dll_dir().as_deref(), poster(notify_hwnd))
+            child_daemon::spawn_with_config(&cfg, poster(notify_hwnd))
         } else {
             None
         };
@@ -883,7 +880,7 @@ impl SetsunaTextService_Impl {
             // the GDI window shows 10 per page, labelled 1–9, 0
             inner
                 .engine
-                .set_candidate_paging(crate::tsf::candidate_window::page_size(&cfg), true);
+                .set_candidate_paging(setsuna_core::config::PAGE_SIZE, true);
             if let Some(w) = window {
                 gone.1 = inner.candidate_window.replace(w);
                 inner.window_made = Some(window_key);
@@ -904,13 +901,7 @@ impl SetsunaTextService_Impl {
         };
         if needs_rewriter || !cfg.rewriter.enabled {
             let rewriter = needs_rewriter
-                .then(|| {
-                    rewrite_client::spawn_with_config(
-                        &cfg,
-                        dll_dir().as_deref(),
-                        poster(notify_hwnd),
-                    )
-                })
+                .then(|| rewrite_client::spawn_with_config(&cfg, poster(notify_hwnd)))
                 .flatten();
             let mut inner = self.inner.borrow_mut();
             inner.rewriter_started = rewriter.as_ref().map(|_| cfg.rewriter.clone());

@@ -62,7 +62,9 @@ impl ModePopup {
             .unwrap_or_default()
         };
         if hwnd.0 as usize != 0 {
-            let mut face: Vec<u16> = cfg.font_face.encode_utf16().collect();
+            let mut face: Vec<u16> = crate::tsf::candidate_window::FONT_FACE
+                .encode_utf16()
+                .collect();
             face.push(0);
             let data = Box::new(PopupData {
                 glyph: String::new(),
@@ -126,11 +128,7 @@ impl ModePopup {
             let _ = DeleteObject(big);
             let _ = DeleteObject(small);
             ReleaseDC(hwnd, hdc);
-            let accent = if d.palette.accent.is_some() {
-                sc(ACCENT, s)
-            } else {
-                0
-            };
+            let accent = sc(ACCENT, s);
             d.width = sc(PAD_X, s) * 2 + gw + sc(GAP, s) + lw;
             d.height = accent + sc(PAD_Y, s) * 2 + tm.tmHeight;
         }
@@ -268,7 +266,8 @@ unsafe fn paint(hwnd: HWND) {
                 p.panel_bottom,
                 true,
             );
-            let accent = if let Some([a, b, c]) = p.accent {
+            let accent = {
+                let [a, b, c] = p.accent;
                 let ah = sc(ACCENT, s);
                 let mid = w / 2;
                 gradient(
@@ -296,8 +295,6 @@ unsafe fn paint(hwnd: HWND) {
                     false,
                 );
                 ah
-            } else {
-                0
             };
             let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, sc(RADIUS * 2, s), sc(RADIUS * 2, s));
             let border = CreateSolidBrush(p.border);
@@ -313,11 +310,7 @@ unsafe fn paint(hwnd: HWND) {
             let _ = GetTextMetricsW(mem, &mut tm);
             let top = accent + sc(PAD_Y, s);
             // the glyph in the highlight's color, as the selected candidate
-            let glyph_color = if p.accent.is_some() {
-                p.hl_bottom
-            } else {
-                p.text
-            };
+            let glyph_color = p.hl_bottom;
             draw_text(mem, &d.glyph, sc(PAD_X, s), top, glyph_color);
             let gw = text_width(mem, &d.glyph);
             SelectObject(mem, small);

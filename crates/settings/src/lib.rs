@@ -213,8 +213,10 @@ impl Settings {
             return json!({"type": "lookup", "rows": [], "status": "読みとして読めません。"});
         };
         let mut rows = Vec::new();
-        let lexicon = self
-            .cfg
+        let installed = setsuna_core::config::install_dir()
+            .map_or_else(Config::default, |d| Config::installed_in(&d));
+        let effective = self.cfg.clone().with_install(&installed);
+        let lexicon = effective
             .lexicon
             .file
             .as_deref()

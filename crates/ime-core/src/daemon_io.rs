@@ -6,7 +6,7 @@ pub(crate) mod pipe;
 
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -73,20 +73,6 @@ pub(crate) fn is_ready(line: &str) -> bool {
 /// panic over another's.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Locate a helper executable via `env_var` first, then next to `module_dir`.
-pub(crate) fn find_exe(
-    env_var: &str,
-    module_dir: Option<&Path>,
-    exe_name: &str,
-) -> Option<PathBuf> {
-    if let Some(p) = crate::config::env_path(env_var) {
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    module_dir.map(|d| d.join(exe_name)).filter(|p| p.is_file())
 }
 
 /// A spawned helper daemon with its piped stdin/stdout extracted.

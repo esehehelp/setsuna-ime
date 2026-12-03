@@ -493,7 +493,35 @@ fi
 # (licenses/onnxruntime after 0.2, by this install or an earlier one): no
 # install has an empty one
 find "$root$module" -mindepth 1 -type d -empty -delete 2>/dev/null || true
-printf '%s\n' "${installed[@]}" "$module/installed-files" >"$root$module/installed-files"
+installed_manifest() {
+    local found=("$root$1"/*manifest.json)
+    [[ ${#found[@]} -eq 1 && -f ${found[0]} ]] && printf '%s' "${found[0]#"$root"}"
+}
+{
+    echo '[engine]'
+    echo "model_manifest = \"$module/models/converter/$manifest\""
+    echo "engine_exe = \"$module/setsuna-engine\""
+    if found=$(installed_manifest "$module/analyzer"); then
+        echo "analyzer_manifest = \"$found\""
+    fi
+    if found=$(installed_manifest "$module/corrector"); then
+        echo "corrector_manifest = \"$found\""
+    fi
+    echo '[frontend]'
+    if [[ -f $root$module/mixed/kana.tsv ]]; then
+        echo "mixed_model = \"$module/mixed\""
+    fi
+    if [[ -f $root$module/names/latin-names.tsv ]]; then
+        echo "name_dictionary_file = \"$module/names/latin-names.tsv\""
+    fi
+    if [[ -f $root$module/lexicon/words.lexicon ]]; then
+        printf '[lexicon]\nfile = "%s"\n' "$module/lexicon/words.lexicon"
+    fi
+    if [[ -x $root$module/setsuna-rewrite ]]; then
+        printf '[rewriter]\nexe = "%s"\n' "$module/setsuna-rewrite"
+    fi
+} >"$root$module/installed.toml"
+printf '%s\n' "${installed[@]}" "$module/installed.toml" "$module/installed-files" >"$root$module/installed-files"
 # The download cache: what this install needed is installed (one copy each),
 # and what earlier installs left there (other revisions, other models) no
 # install uses.

@@ -9,7 +9,7 @@
 //! click on a candidate calls the window's `on_select`.
 
 use crate::placement::Rect;
-use setsuna_core::config::{CandidateWindowCfg, Config};
+use setsuna_core::config::CandidateWindowCfg;
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -31,11 +31,7 @@ const LABEL_GAP: i32 = 6;
 const NOTE_GAP: i32 = 16;
 const MIN_WIDTH: i32 = 180;
 
-/// Candidates per page (`[ui.candidate_window] page_size`, 1-10: the digit
-/// keys pick them).
-pub(crate) fn page_size(cfg: &Config) -> usize {
-    (cfg.ui.candidate_window.page_size as usize).clamp(1, 10)
-}
+pub(crate) const FONT_FACE: &str = "Meiryo UI";
 
 /// The colors a theme draws with.
 #[derive(Clone, Copy)]
@@ -49,8 +45,8 @@ pub(crate) struct Palette {
     pub hl_bottom: COLORREF,
     pub hl_border: COLORREF,
     pub hl_text: COLORREF,
-    /// The strip along the top, left to right; none for `classic`.
-    pub accent: Option<[COLORREF; 3]>,
+    /// The strip along the top, left to right.
+    pub accent: [COLORREF; 3],
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -79,7 +75,7 @@ pub(crate) fn dark_apps() -> bool {
 
 pub(crate) fn palette(cfg: &CandidateWindowCfg) -> Palette {
     // amber (the old highlight) through coral to violet, as fcitx5's themes
-    let accent = Some([rgb(255, 176, 59), rgb(255, 112, 102), rgb(171, 120, 255)]);
+    let accent = [rgb(255, 176, 59), rgb(255, 112, 102), rgb(171, 120, 255)];
     let theme = match cfg.theme.as_str() {
         "auto" if dark_apps() => "setsuna-dark",
         "auto" => "setsuna",
@@ -98,21 +94,6 @@ pub(crate) fn palette(cfg: &CandidateWindowCfg) -> Palette {
             hl_text: rgb(255, 255, 255),
             accent,
         },
-        "classic" => {
-            let c = |s: &str| COLORREF(Config::parse_color(s));
-            Palette {
-                panel_top: c(&cfg.bg_color),
-                panel_bottom: c(&cfg.bg_color),
-                border: c(&cfg.border_color),
-                text: rgb(0, 0, 0),
-                muted: c(&cfg.footer_color),
-                hl_top: c(&cfg.highlight_color),
-                hl_bottom: c(&cfg.highlight_color),
-                hl_border: c(&cfg.highlight_color),
-                hl_text: c(&cfg.highlight_text_color),
-                accent: None,
-            }
-        }
         _ => Palette {
             panel_top: rgb(255, 255, 255),
             panel_bottom: rgb(246, 243, 255),
@@ -175,7 +156,7 @@ impl CandidateWindow {
         register_class();
         let hwnd = create_window();
         if hwnd.0 as usize != 0 {
-            let mut face: Vec<u16> = cfg.font_face.encode_utf16().collect();
+            let mut face: Vec<u16> = FONT_FACE.encode_utf16().collect();
             face.push(0);
             let data = Box::new(RenderData {
                 candidates: Vec::new(),
@@ -533,11 +514,7 @@ unsafe fn layout(hwnd: HWND, d: &RenderData) -> Layout {
         let width = (note_x + note_w + pad_x)
             .max(pad_x + heading_w + pad_x)
             .max(sc(MIN_WIDTH, s));
-        let accent = if d.palette.accent.is_some() {
-            sc(ACCENT, s)
-        } else {
-            0
-        };
+        let accent = sc(ACCENT, s);
         let rows_top = accent + sc(PAD_TOP, s) + stm.tmHeight + sc(4, s);
         let height = rows_top + d.page_size as i32 * row_h + sc(PAD_BOTTOM, s);
         Layout {
@@ -693,34 +670,33 @@ unsafe fn render(hdc: HDC, d: &RenderData) {
             p.panel_bottom,
             true,
         );
-        if let Some([a, b, c]) = p.accent {
-            let h = sc(ACCENT, s);
-            let mid = l.width / 2;
-            gradient(
-                hdc,
-                RECT {
-                    left: 0,
-                    top: 0,
-                    right: mid,
-                    bottom: h,
-                },
-                a,
-                b,
-                false,
-            );
-            gradient(
-                hdc,
-                RECT {
-                    left: mid,
-                    top: 0,
-                    right: l.width,
-                    bottom: h,
-                },
-                b,
-                c,
-                false,
-            );
-        }
+        let [a, b, c] = p.accent;
+        let h = sc(ACCENT, s);
+        let mid = l.width / 2;
+        gradient(
+            hdc,
+            RECT {
+                left: 0,
+                top: 0,
+                right: mid,
+                bottom: h,
+            },
+            a,
+            b,
+            false,
+        );
+        gradient(
+            hdc,
+            RECT {
+                left: mid,
+                top: 0,
+                right: l.width,
+                bottom: h,
+            },
+            b,
+            c,
+            false,
+        );
         SelectClipRgn(hdc, HRGN::default());
         let border = CreateSolidBrush(p.border);
         let _ = FrameRgn(hdc, panel, border, 1, 1);
@@ -730,7 +706,7 @@ unsafe fn render(hdc: HDC, d: &RenderData) {
         let _ = SetBkMode(hdc, TRANSPARENT);
         let (big, small) = fonts(d, s);
         let pad_x = sc(PAD_X, s);
-        let accent = if p.accent.is_some() { sc(ACCENT, s) } else { 0 };
+        let accent = sc(ACCENT, s);
 
         // where the selection is, as fcitx5's aux line
         let old = SelectObject(hdc, small);
@@ -852,7 +828,7 @@ mod tests {
     fn render_preview() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../local");
         std::fs::create_dir_all(&out).unwrap();
-        for theme in ["setsuna", "setsuna-dark", "classic"] {
+        for theme in ["setsuna", "setsuna-dark"] {
             let cfg = CandidateWindowCfg {
                 theme: theme.into(),
                 ..Default::default()
