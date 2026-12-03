@@ -53,9 +53,7 @@ enum Cmd {
         carry: bool,
         #[arg(long)]
         manifest: Option<PathBuf>,
-        /// Settings from this file instead of the user's config.toml, each
-        /// ${KAIRO_*} in it replaced by that variable: a run under Kairo
-        /// (kairo.toml) names the directories it is handed.
+        /// Settings from this file instead of the user's config.toml
         #[arg(long)]
         config: Option<PathBuf>,
         /// Keys this far apart; 0: one after another without waiting.

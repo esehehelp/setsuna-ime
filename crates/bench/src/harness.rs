@@ -108,57 +108,8 @@ fn view_key(s: &Session) -> String {
     )
 }
 
-/// Settings from `path`, every `${KAIRO_*}` in it replaced by that
-/// environment variable (`expand_kairo`): a run under Kairo names the
-/// directories it is handed (kairo.toml).
 pub fn load_config(path: &std::path::Path) -> Result<Config> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| anyhow::anyhow!("read {}: {e}", path.display()))?;
-    let text = expand_kairo(&text, |name| std::env::var(name).ok())?;
-    Config::load_from_str(&text).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
-}
-
-/// `text` with each `${NAME}` replaced by `var(NAME)`, backslashes made
-/// forward slashes (the value goes into a TOML string). Only the
-/// directories Kairo hands a task (`KAIRO_INPUT_*`, `KAIRO_DATA_*`,
-/// `KAIRO_OUTPUT_DIR`, `KAIRO_SCRATCH`, `KAIRO_CACHE_DIR`): no other
-/// variable (a token Kairo or the shell holds) goes into a config, whose
-/// values may end up in a log; and each must be set: a path left as written
-/// would be read as a relative one.
-pub fn expand_kairo(text: &str, var: impl Fn(&str) -> Option<String>) -> Result<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("${") {
-        out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let end = after
-            .find('}')
-            .ok_or_else(|| anyhow::anyhow!("unclosed ${{ in the config"))?;
-        let name = &after[..end];
-        let suffix = |prefix: &str| {
-            name.strip_prefix(prefix).is_some_and(|s| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-            })
-        };
-        ensure!(
-            suffix("KAIRO_INPUT_")
-                || suffix("KAIRO_DATA_")
-                || matches!(
-                    name,
-                    "KAIRO_OUTPUT_DIR" | "KAIRO_SCRATCH" | "KAIRO_CACHE_DIR"
-                ),
-            "only Kairo's directories (${{KAIRO_INPUT_*}}, ${{KAIRO_DATA_*}}, \
-             ${{KAIRO_OUTPUT_DIR}}, ${{KAIRO_SCRATCH}}, ${{KAIRO_CACHE_DIR}}) are expanded, \
-             not ${{{name}}}"
-        );
-        let value = var(name).ok_or_else(|| anyhow::anyhow!("{name} is not set"))?;
-        out.push_str(&value.replace('\\', "/"));
-        rest = &after[end + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
+    Config::load_from_path(path).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
 }
 
 impl Harness {
@@ -401,42 +352,25 @@ impl Harness {
 
 #[cfg(test)]
 mod tests {
-    use super::expand_kairo;
+    use super::load_config;
 
     #[test]
-    fn a_config_names_the_directories_kairo_hands_the_run() {
-        let var = |name: &str| {
-            (name == "KAIRO_INPUT_BUILD").then(|| r"C:\store\outputs\exe_1".to_string())
-        };
+    fn a_config_is_read_as_written() {
+        let path =
+            std::env::temp_dir().join(format!("setsuna-bench-config-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[engine]
+engine_exe = \"${KAIRO_INPUT_BUILD}/bin/e\"
+",
+        )
+        .unwrap();
+        let cfg = load_config(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(
-            expand_kairo(r#"engine_exe = "${KAIRO_INPUT_BUILD}/bin/e.exe""#, var).unwrap(),
-            r#"engine_exe = "C:/store/outputs/exe_1/bin/e.exe""#
+            cfg.unwrap().engine.engine_exe.unwrap(),
+            std::path::Path::new("${KAIRO_INPUT_BUILD}/bin/e")
         );
-        // unset, not KAIRO_*, unclosed: refused rather than read as a path
-        assert!(expand_kairo("${KAIRO_INPUT_MODEL}", var).is_err());
-        assert!(expand_kairo("${HOME}", var).is_err());
-        // Kairo's other variables (a token) are no directory
-        let token = |_: &str| Some("secret".to_string());
-        assert!(expand_kairo("${KAIRO_TOKEN}", token).is_err());
-        assert!(expand_kairo("${KAIRO_INPUT_}", token).is_err());
-        assert!(expand_kairo("${KAIRO_OUTPUT_DIR}", token).is_ok());
-        assert!(expand_kairo("${KAIRO_INPUT_BUILD", var).is_err());
-        assert_eq!(expand_kairo("no variables", var).unwrap(), "no variables");
-    }
-
-    #[test]
-    fn the_kairo_bench_config_is_a_config() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../kairo/bench/harness.toml"
-        );
-        // the Kairo glue is the checkout's own, not in git: a checkout without it has none to check
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return;
-        };
-        let text = expand_kairo(&text, |name| Some(format!("C:/inputs/{name}"))).unwrap();
-        let cfg = setsuna_core::config::Config::load_from_str(&text).unwrap();
-        assert!(cfg.engine.engine_exe.is_some() && cfg.engine.model_manifest.is_some());
-        assert!(!cfg.learning.enabled && !cfg.rewriter.enabled);
+        assert!(load_config(&path).is_err());
     }
 }
