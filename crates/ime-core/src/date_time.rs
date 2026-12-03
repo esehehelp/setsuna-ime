@@ -34,6 +34,7 @@ enum Request {
     Month(i32),
     Year(i32),
     Weekday(Weekday, Option<i64>),
+    TodayWeekday,
     Now,
     Relative(u32, Unit, bool),
 }
@@ -68,6 +69,7 @@ fn parse(reading: &str) -> Option<Request> {
         "らいねん" | "来年" => Request::Year(1),
         "さらいねん" | "再来年" => Request::Year(2),
         "きょねん" | "去年" => Request::Year(-1),
+        "ようび" | "曜日" => Request::TodayWeekday,
         "いま" | "今" | "じこく" | "時刻" | "げんざいじこく" | "現在時刻" | "にちじ" | "日時" => {
             Request::Now
         }
@@ -287,6 +289,10 @@ where
             });
             shift(today, days).map(date_candidates).unwrap_or_default()
         }
+        Request::TodayWeekday => {
+            let name = WEEKDAYS[today.weekday().num_days_from_monday() as usize];
+            vec![format!("{name}曜日"), format!("{name}曜"), name.to_string()]
+        }
         Request::Now => time_candidates(now, false),
         Request::Relative(n, unit, past) => {
             let signed = if past { -i64::from(n) } else { i64::from(n) };
@@ -338,16 +344,45 @@ fn shift_month(date: NaiveDate, months: i32) -> Option<NaiveDate> {
     }
 }
 
+const WEEKDAYS: [&str; 7] = ["月", "火", "水", "木", "金", "土", "日"];
+
+const ERAS: &[(&str, i32, (i32, u32, u32))] = &[
+    ("令和", 2019, (2019, 5, 1)),
+    ("平成", 1989, (1989, 1, 8)),
+    ("昭和", 1926, (1926, 12, 25)),
+    ("大正", 1912, (1912, 7, 30)),
+    ("明治", 1868, (1873, 1, 1)),
+];
+
+fn era_date(date: NaiveDate) -> Option<String> {
+    let (name, first, _) = ERAS.iter().find(|(_, _, (y, m, d))| {
+        NaiveDate::from_ymd_opt(*y, *m, *d).is_some_and(|start| date >= start)
+    })?;
+    let year = match date.year() - first + 1 {
+        1 => "元".to_string(),
+        k => k.to_string(),
+    };
+    Some(format!("{name}{year}年{}月{}日", date.month(), date.day()))
+}
+
 fn date_candidates(date: NaiveDate) -> Vec<String> {
-    let weekday =
-        ["月", "火", "水", "木", "金", "土", "日"][date.weekday().num_days_from_monday() as usize];
-    vec![
-        date.format("%Y/%m/%d").to_string(),
+    let weekday = WEEKDAYS[date.weekday().num_days_from_monday() as usize];
+    let slashed = date.format("%Y/%m/%d").to_string();
+    let written = format!("{}年{}月{}日", date.year(), date.month(), date.day());
+    let month_day = format!("{}月{}日", date.month(), date.day());
+    let mut out = vec![
+        slashed.clone(),
+        format!("{slashed}({weekday})"),
+        format!("{slashed}（{weekday}）"),
         date.format("%Y-%m-%d").to_string(),
-        format!("{}年{}月{}日", date.year(), date.month(), date.day()),
-        format!("{}月{}日", date.month(), date.day()),
-        format!("{}月{}日（{weekday}）", date.month(), date.day()),
-    ]
+        written.clone(),
+        format!("{written}（{weekday}）"),
+        month_day.clone(),
+        format!("{month_day}（{weekday}）"),
+    ];
+    out.extend(era_date(date).map(|era| format!("{era}（{weekday}）")));
+    out.push(format!("{weekday}曜日"));
+    out
 }
 
 fn range_candidates(start: NaiveDate, end: NaiveDate) -> Vec<String> {
@@ -455,7 +490,33 @@ mod tests {
         ] {
             assert_eq!(candidates(reading, &now())[0], date);
         }
+        assert_eq!(
+            candidates("きょう", &now()),
+            [
+                "2026/10/06",
+                "2026/10/06(火)",
+                "2026/10/06（火）",
+                "2026-10-06",
+                "2026年10月6日",
+                "2026年10月6日（火）",
+                "10月6日",
+                "10月6日（火）",
+                "令和8年10月6日（火）",
+                "火曜日",
+            ]
+        );
         assert!(candidates("今日", &now()).contains(&"10月6日（火）".into()));
+        assert_eq!(candidates("ひづけ", &now()), candidates("きょう", &now()));
+        assert_eq!(candidates("ようび", &now()), ["火曜日", "火曜", "火"]);
+        let first = now()
+            .with_year(2019)
+            .unwrap()
+            .with_month(5)
+            .unwrap()
+            .with_day(1)
+            .unwrap();
+        assert!(candidates("きょう", &first).contains(&"令和元年5月1日（水）".into()));
+        assert!(candidates("きのう", &first).contains(&"平成31年4月30日（火）".into()));
         assert_eq!(candidates("キョウ", &now()), candidates("きょう", &now()));
     }
 

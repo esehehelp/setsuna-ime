@@ -67,4 +67,12 @@ impl CandidateUi for GdiCandidateUi {
     fn set_status(&mut self, status: &str) {
         self.inner.set_status(status);
     }
+
+    fn set_on_pin(&mut self, on_pin: Box<dyn Fn(usize)>) {
+        self.inner.set_on_pin(on_pin);
+    }
+
+    fn set_marks(&mut self, marks: &[usize]) {
+        self.inner.set_marks(marks);
+    }
 }

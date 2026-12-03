@@ -334,6 +334,7 @@ pub(super) struct BridgeConfig {
     /// `[frontend] escape_to_kana` (`handle_escape`).
     pub(super) escape_to_kana: bool,
     pub(super) mark_uncertain: bool,
+    pub(super) external: Vec<crate::config::ExternalDictCfg>,
     pub(super) rerank_cfg: crate::config::RerankCfg,
     /// Rewrite mode: the conversion key also asks for a rewrite.
     pub(super) rewrite_mode: bool,
@@ -363,6 +364,7 @@ impl BridgeConfig {
             backspace_deletes_shown: frontend.backspace_deletes_shown,
             escape_to_kana: frontend.escape_to_kana,
             mark_uncertain: frontend.mark_uncertain,
+            external: frontend.external_dictionaries.clone(),
             rerank_cfg: crate::config::RerankCfg::default(),
             rewrite_mode: false,
         }

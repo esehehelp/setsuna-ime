@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::globals::{
     dll_dir, GUID_PRESERVED_KEY_OFF, GUID_PRESERVED_KEY_ON, GUID_PRESERVED_KEY_ONOFF,
-    WM_APP_CANDIDATE_CLICK, WM_APP_CONVERT_DONE, WM_APP_FIELD, WM_APP_TOGGLE,
+    WM_APP_CANDIDATE_CLICK, WM_APP_CANDIDATE_PIN, WM_APP_CONVERT_DONE, WM_APP_FIELD, WM_APP_TOGGLE,
 };
 use crate::keymap::{OnOff, OnOffKeys};
 use crate::tsf::mode::{self, ModeItem, ModeState};
@@ -309,7 +309,11 @@ unsafe extern "system" fn notify_wnd_proc(
 ) -> LRESULT {
     let ours = matches!(
         msg,
-        WM_APP_CONVERT_DONE | WM_APP_TOGGLE | WM_APP_CANDIDATE_CLICK | WM_APP_FIELD
+        WM_APP_CONVERT_DONE
+            | WM_APP_TOGGLE
+            | WM_APP_CANDIDATE_CLICK
+            | WM_APP_CANDIDATE_PIN
+            | WM_APP_FIELD
     ) || (msg == WM_TIMER && wparam.0 == TIMER_DEFERRED);
     if !ours {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -340,6 +344,7 @@ unsafe extern "system" fn notify_wnd_proc(
             let _ = svc.toggle_enabled(None);
         }
         WM_APP_CANDIDATE_CLICK => on_candidate_click(svc, wparam.0),
+        WM_APP_CANDIDATE_PIN => on_candidate_pin(svc, wparam.0),
         WM_APP_FIELD => svc.on_field(wparam.0 & 1 != 0, wparam.0 & 2 != 0),
         _ => {}
     });
@@ -403,6 +408,24 @@ fn on_candidate_click(svc: &SetsunaTextService_Impl, index: usize) {
     if let Some(context) = focused_context(svc) {
         if let Err(e) = crate::tsf::key_event_sink::apply_actions(svc, &context, actions) {
             setsuna_core::diagnostics::log(format!("candidate click apply failed: {e:?}"));
+        }
+    }
+}
+
+fn on_candidate_pin(svc: &SetsunaTextService_Impl, index: usize) {
+    let actions = {
+        let Ok(mut inner) = svc.inner.try_borrow_mut() else {
+            return;
+        };
+        let out = inner.engine.handle_pin_candidate(index);
+        if !out.consumed {
+            return;
+        }
+        out.actions
+    };
+    if let Some(context) = focused_context(svc) {
+        if let Err(e) = crate::tsf::key_event_sink::apply_actions(svc, &context, actions) {
+            setsuna_core::diagnostics::log(format!("candidate pin apply failed: {e:?}"));
         }
     }
 }
@@ -782,6 +805,15 @@ impl SetsunaTextService_Impl {
                                 LPARAM(0),
                             );
                         }));
+                    w.borrow_mut()
+                        .set_on_pin(Box::new(move |index: usize| unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd_raw as *mut core::ffi::c_void),
+                                WM_APP_CANDIDATE_PIN,
+                                WPARAM(index),
+                                LPARAM(0),
+                            );
+                        }));
                     w
                 })
         };
@@ -869,6 +901,12 @@ impl SetsunaTextService_Impl {
                     .then(setsuna_core::hidden::Hidden::open)
                     .flatten(),
             );
+            inner.engine.set_pinned(
+                keeps_history
+                    .then(setsuna_core::pinned::Pinned::open)
+                    .flatten(),
+            );
+            inner.engine.set_saves_settings(keeps_history);
             inner.engine.use_user_dictionary_file();
             inner.engine.open_predictor(&cfg.frontend);
             // the GDI window shows 10 per page, labelled 1–9, 0

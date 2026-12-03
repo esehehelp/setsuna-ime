@@ -98,7 +98,7 @@ ja-punct	2026nen10gatsu	2026ねん10がつ
 # the names dictionary).
 en-word	google	Google
 en-word	github	GitHub
-en-word	youtube	youtube
+en-word	youtube	YouTube
 en-word	twitter	Twitter
 en-word	slack	Slack
 en-word	discord	Discord
@@ -128,7 +128,7 @@ en-word	merge	merge
 en-word	deploy	deploy
 en-word	branch	branch
 en-word	apple	Apple
-en-word	amazon	amazon
+en-word	amazon	Amazon
 en-word	netflix	Netflix
 en-word	react	React
 en-word	excel	Excel
@@ -150,7 +150,7 @@ en-in-ja	pythondekaita	Pythonでかいた
 en-in-ja	dockerwotsukatte	Dockerをつかって
 en-in-ja	windowsnoupdategaowaranai	Windowsのupdateがおわらない
 en-in-ja	chromenotabwotojiru	Chromeのtabをとじる
-en-in-ja	youtubedemita	youtubeでみた
+en-in-ja	youtubedemita	YouTubeでみた
 en-in-ja	netflixnodorama	Netflixのどらま
 en-in-ja	discordnisankasuru	Discordにさんかする
 en-in-ja	linuxdeugokanai	Linuxでうごかない
@@ -162,7 +162,7 @@ en-in-ja	servergaochita	serverがおちた
 en-in-ja	cloudnihozon	cloudにほぞん
 en-in-ja	excelnoshiryou	Excelのしりょう
 en-in-ja	iphonewokaikaeta	iPhoneをかいかえた
-en-in-ja	amazondekatta	amazonでかった
+en-in-ja	amazondekatta	Amazonでかった
 en-in-ja	applenoshinseihin	Appleのしんせいひん
 en-in-ja	kinoutwitterdemita	きのうTwitterでみた
 en-in-ja	ashitanomeetingnitsuite	あしたのmeetingについて
@@ -292,5 +292,5 @@ new-word	ripgrepdekensaku	ripgrepでけんさく
 new-word	fcitx5noaddon	fcitx5のaddon
 new-word	llama.cppwobirudo	llama.cppをびるど
 new-word	kubectldedepuroi	kubectlででぷろい
-new-word	wezterm	wezterm
+new-word	wezterm	WezTerm
 new-word	neovimnosettei	Neovimのせってい

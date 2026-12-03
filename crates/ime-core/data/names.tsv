@@ -1,0 +1,466 @@
+Acer	1
+Node.js	1
+Next.js	1
+Vue.js	1
+Nuxt.js	1
+Three.js	1
+DLsite	1
+AirPods	1
+AirTag	1
+AlmaLinux	1
+Amazon	1
+AMD	1
+Android	1
+Angular	1
+Ansible	1
+Anthropic	1
+Anthy	1
+Apache	1
+Apple	1
+Arm	1	common
+Astro	1	common
+ASUS	1
+ATOK	1
+Atom	1	common
+AutoHotkey	1
+AWS	1
+Azure	1
+Babel	1
+Bash	1
+BigQuery	1
+Bitbucket	1
+Blender	1
+Brave	1	common
+Bluesky	1
+BuildKit	1
+Caddy	1	common
+Canva	1
+Cassandra	1
+CentOS	1
+ChatGPT	1
+Chef	1	common
+Chrome	1
+ChromeOS	1
+Chromium	1
+Claude	1
+ClickHouse	1
+Clojure	1
+Cloudflare	1
+CockroachDB	1
+Codeberg	1
+Codex	1
+Consul	1	common
+CouchDB	1
+Cursor	1	common
+Cypress	1
+Dart	1
+Debian	1
+DeepL	1
+DeepMind	1
+DeepSeek	1
+Dell	1
+DevOps	1
+DigitalOcean	1
+Discord	1
+Docker	1
+Drizzle	1	common
+DuckDB	1
+DynamoDB	1
+Edge	1	common
+Electron	1
+Elixir	1
+Emacs	1
+Envoy	1	common
+Erlang	1
+ESLint	1
+Expo	1	common
+Fedora	1
+Figma	1
+Firebase	1
+Firefox	1
+Firestore	1
+Floorp	1
+Flutter	1
+Forgejo	1
+FreeBSD	1
+Gboard	1
+GCP	1
+Gemini	1
+Git	1
+Gitea	1
+GitHub	1
+GitLab	1
+Godot	1
+GoLand	1
+Gravatar	1
+Groovy	1
+HAProxy	1
+Haskell	1
+Helm	1	common
+Heroku	1
+Hetzner	1
+HomePod	1
+HuggingFace	1
+IBus	1
+iMac	1
+InDesign	1
+InfluxDB	1
+Intel	1
+IntelliJ	1
+iOS	1
+iPad	1
+iPadOS	1
+iPhone	1
+Istio	1
+Java	1
+JavaScript	1
+Jest	1
+jQuery	1
+Julia	1
+Keyboardio	1
+Kotlin	1
+Kubernetes	1
+Kustomize	1
+LangChain	1
+Lenovo	1
+Lightroom	1
+Linkerd	1
+Linode	1
+Linux	1
+LiteLLM	1
+Llama	1
+LlamaIndex	1
+Logitech	1
+MacBook	1
+macOS	1
+Manjaro	1
+MariaDB	1
+MarkText	1
+MeCab	1
+Memcached	1
+Mercurial	1
+Meta	1	common
+Microsoft	1
+Mistral	1
+MongoDB	1
+Mozc	1
+Mozilla	1
+Mozkey	1
+Neon	1	common
+Neovim	1
+NetBSD	1
+Netflix	1
+Netlify	1
+NGINX	1
+Nomad	1	common
+NoSQL	1
+Nuxt	1
+NVIDIA	1
+OCaml	1
+Ollama	1
+OpenAI	1
+OpenBSD	1
+openSUSE	1
+OpenTofu	1
+Packer	1	common
+Perl	1
+Photoshop	1
+Playwright	1
+Podman	1
+PostgreSQL	1
+PowerShell	1
+PowerToys	1
+Prettier	1	common
+Prisma	1
+Prometheus	1
+Puppet	1	common
+PyCharm	1
+Python	1
+Qualcomm	1
+Qwen	1
+Razer	1
+React	1
+Reddit	1
+Redis	1
+Remix	1	common
+Ruby	1
+Rust	1
+Safari	1
+Samsung	1
+Scala	1
+Sequelize	1
+Shell	1	common
+Sketch	1	common
+Slack	1
+Snowflake	1	common
+Sony	1
+SourceForge	1
+SQLAlchemy	1
+SQLite	1
+StackExchange	1
+StackOverflow	1
+Sudachi	1
+Supabase	1
+Svelte	1
+Swift	1
+SwiftKey	1
+Tauri	1
+Terraform	1
+Thunderbird	1
+TimescaleDB	1
+Traefik	1
+tvOS	1
+TypeScript	1
+Typora	1
+Ubuntu	1
+UniDic	1
+Vagrant	1
+Valkey	1
+Vault	1	common
+Vercel	1
+Vial	1	common
+Vim	1
+Vite	1
+Vitest	1
+Vivaldi	1
+vLLM	1
+Vue	1
+Vultr	1
+watchOS	1
+Webpack	1
+WebRTC	1
+WebSocket	1
+WebStorm	1
+Windows	1
+WordPress	1
+Xcode	1
+Zed	1
+Zenz	1
+Zoom	1
+Zsh	1
+Google	1
+Gmail	1
+YouTube	1
+Twitter	1
+Instagram	1
+Facebook	1
+TikTok	1
+LinkedIn	1
+PayPal	1
+Spotify	1
+Pixiv	1
+Qiita	1
+Wikipedia	1
+Wikidata	1
+Mastodon	1
+Misskey	1
+Notion	1
+Obsidian	1
+Evernote	1
+Trello	1
+Jira	1
+Confluence	1
+Asana	1
+Skype	1
+Dropbox	1
+OneDrive	1
+OneNote	1
+SharePoint	1
+PowerPoint	1
+Excel	1
+Outlook	1	common
+Word	1	common
+Access	1	common
+Teams	1	common
+Copilot	1
+Midjourney	1
+ComfyUI	1
+Whisper	1	common
+Kindle	1
+Audible	1
+Steam	1	common
+Minecraft	1
+Roblox	1
+Fortnite	1
+PlayStation	1
+Xbox	1
+Nintendo	1
+Switch	1	common
+Panasonic	1
+Toshiba	1
+Fujitsu	1
+Corsair	1
+Keychron	1
+HHKB	1
+Realforce	1
+ThinkPad	1
+Surface	1	common
+iCloud	1
+iTunes	1
+FaceTime	1
+AppleScript	1
+CoffeeScript	1
+ActionScript	1
+WebAssembly	1
+WebGPU	1
+WebGL	1
+GraphQL	1
+OAuth	1
+OpenSSL	1
+OpenSSH	1
+OpenStreetMap	1
+LaTeX	1
+BibTeX	1
+NumPy	1
+SciPy	1
+PyTorch	1
+TensorFlow	1
+Keras	1
+Jupyter	1
+JupyterLab	1
+Matplotlib	1
+Anaconda	1
+VSCode	1
+CLion	1
+RubyMine	1
+PhpStorm	1
+DataGrip	1
+Unity	1	common
+Unreal	1	common
+Deno	1
+Bun	1	common
+Yarn	1	common
+Rollup	1	common
+Turbopack	1
+SvelteKit	1
+SolidJS	1
+Gatsby	1
+Hugo	1
+Jekyll	1
+Tailwind	1
+Bootstrap	1	common
+Django	1
+Flask	1	common
+FastAPI	1
+Laravel	1
+Symfony	1
+Spring	1	common
+SwiftUI	1
+UIKit	1
+AppKit	1
+Fortran	1
+COBOL	1
+Lisp	1
+Zig	1
+Nim	1
+Lua	1
+MATLAB	1
+Kafka	1
+Elasticsearch	1
+Kibana	1
+Grafana	1
+Jenkins	1
+CircleCI	1
+Travis	1
+Sentry	1	common
+Datadog	1
+Postman	1	common
+Homebrew	1
+Chocolatey	1
+Scoop	1	common
+WinGet	1
+Pacman	1	common
+Flatpak	1
+Snapcraft	1
+AppImage	1
+Wayland	1
+Xorg	1
+GNOME	1
+KDE	1
+Plasma	1	common
+Hyprland	1
+Sway	1	common
+Termux	1
+iTerm	1
+WezTerm	1
+Alacritty	1
+Kitty	1	common
+GitKraken	1
+SourceTree	1
+Wireshark	1
+VirtualBox	1
+VMware	1
+Proxmox	1
+QEMU	1
+Arduino	1
+ESP32	1
+OpenWrt	1
+pfSense	1
+TrueNAS	1
+Synology	1
+Tailscale	1
+WireGuard	1
+OpenVPN	1
+Nextcloud	1
+Bitwarden	1
+KeePass	1
+KeePassXC	1
+Vaultwarden	1
+LastPass	1
+Signal	1	common
+Telegram	1
+WhatsApp	1
+Messenger	1	common
+Threads	1	common
+Snapchat	1
+Pinterest	1
+Tumblr	1
+Medium	1	common
+Substack	1
+Patreon	1
+Twitch	1
+SoundCloud	1
+Bandcamp	1
+Shopify	1
+Stripe	1	common
+Square	1	common
+Uber	1
+Airbnb	1
+Tesla	1
+SpaceX	1
+OpenRouter	1
+Groq	1
+Perplexity	1	common
+Gemma	1
+Cohere	1	common
+Replicate	1	common
+Kaggle	1
+Colab	1
+Ruff	1
+Poetry	1	common
+Pipenv	1
+Pydantic	1
+Polars	1
+Streamlit	1
+Gradio	1
+Jinja	1
+Pillow	1	common
+OpenCV	1
+Selenium	1
+Puppeteer	1
+Axios	1
+Express	1	common
+NestJS	1
+Hono	1
+Zod	1
+Redux	1
+Zustand	1
+Recoil	1	common
+Vuex	1
+Pinia	1
+Vuetify	1
+Quasar	1
+Ionic	1	common
+Capacitor	1	common
+Cordova	1
+Wails	1	common

@@ -146,6 +146,8 @@ struct RenderData {
     /// The window's settings: `auto` resolves its palette at each show.
     cfg: CandidateWindowCfg,
     on_select: Option<Box<dyn Fn(usize)>>,
+    on_pin: Option<Box<dyn Fn(usize)>>,
+    marks: Vec<usize>,
     /// Laid out by `show` (device pixels).
     layout: Layout,
 }
@@ -188,6 +190,8 @@ impl CandidateWindow {
                 palette: palette(cfg),
                 cfg: cfg.clone(),
                 on_select: None,
+                on_pin: None,
+                marks: Vec::new(),
                 layout: Layout::default(),
             });
             unsafe {
@@ -224,6 +228,18 @@ impl CandidateWindow {
         }
     }
 
+    pub fn set_on_pin(&mut self, f: Box<dyn Fn(usize)>) {
+        if let Some(d) = self.data() {
+            d.on_pin = Some(f);
+        }
+    }
+
+    pub fn set_marks(&mut self, marks: &[usize]) {
+        if let Some(d) = self.data() {
+            d.marks = marks.to_vec();
+        }
+    }
+
     pub fn show(&mut self, candidates: &[String], selected: usize) {
         if let Some(d) = self.data() {
             d.suggest = false;
@@ -255,12 +271,17 @@ impl CandidateWindow {
         }
         let radius = d.cfg.corner_radius.min(24) as i32;
         d.candidates = candidates.to_vec();
+        let marks = std::mem::take(&mut d.marks);
         d.notes = candidates
             .iter()
-            .map(|c| {
-                setsuna_core::char_forms::annotation(c)
-                    .unwrap_or_default()
-                    .to_string()
+            .enumerate()
+            .map(|(i, c)| {
+                let note = setsuna_core::char_forms::annotation(c).unwrap_or_default();
+                match (marks.contains(&i), note.is_empty()) {
+                    (true, true) => "固".to_string(),
+                    (true, false) => format!("固 {note}"),
+                    (false, _) => note.to_string(),
+                }
             })
             .collect();
         d.selected = selected.min(candidates.len().saturating_sub(1));
@@ -551,7 +572,7 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
         WM_ERASEBKGND => LRESULT(1),
         // a click picks a candidate without taking the focus from the app
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
             let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const RenderData;
             if let Some(d) = unsafe { ptr.as_ref() } {
@@ -560,7 +581,12 @@ unsafe fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                     let row = ((y - l.rows_top) / l.row_h) as usize;
                     let index = d.selected / d.page_size * d.page_size + row;
                     if row < d.page_size && index < d.candidates.len() {
-                        if let Some(f) = &d.on_select {
+                        let f = if msg == WM_LBUTTONDOWN {
+                            &d.on_select
+                        } else {
+                            &d.on_pin
+                        };
+                        if let Some(f) = f {
                             f(index);
                         }
                     }

@@ -252,6 +252,7 @@ impl Config {
         // "" is mixed input turned off
         on(&mut f.mixed_model, &i.mixed_model, empty);
         on(&mut f.name_dictionary_file, &i.name_dictionary_file, empty);
+        f.external_dictionaries = i.external_dictionaries.clone();
         on(
             &mut self.rerank.manifest,
             &installed.rerank.manifest,
@@ -267,10 +268,17 @@ impl Config {
     /// This config as the application `process` uses it: its `[[apps]]`
     /// entry's settings over the rest, and the entry itself.
     pub fn for_app(&self, process: &str) -> (Config, Option<AppCfg>) {
-        let Some(app) = self.apps.iter().find(|a| a.matches(process)).cloned() else {
-            return (self.clone(), None);
-        };
         let mut cfg = self.clone();
+        let settings = AppCfg {
+            process: "setsuna-settings".to_string(),
+            ..AppCfg::default()
+        };
+        if settings.matches(process) {
+            cfg.frontend.live_conversion = Some(false);
+        }
+        let Some(app) = self.apps.iter().find(|a| a.matches(process)).cloned() else {
+            return (cfg, None);
+        };
         if let Some(v) = app.live_conversion {
             cfg.frontend.live_conversion = Some(v);
         }
@@ -451,6 +459,8 @@ pub struct FrontendCfg {
     /// Literal replacements applied to every candidate, in order, after the
     /// rules above.
     pub replacements: Vec<Replacement>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub external_dictionaries: Vec<ExternalDictCfg>,
     /// Drop candidates with a symbol (punctuation, brackets, …) the reading
     /// does not have (`postprocess::drop_untyped_symbols`).
     pub drop_untyped_symbols: bool,
@@ -471,12 +481,12 @@ pub struct FrontendCfg {
     /// Emoji and kaomoji candidates (`emoji`): にこにこ -> 😊 …, えもじ /
     /// かおもじ list them all.
     pub emoji_candidates: bool,
-    /// Prediction from what was committed (`predict`): Tab while typing a
+    /// Prediction from what was committed (`predict`): ↓ while typing a
     /// reading's start opens the longer conversions committed for it (no
     /// window comes up by itself).
     pub prediction: bool,
-    /// The romaji table: "standard" (built in), "azik", "kana_jis" (kana
-    /// input on the JIS layout) or the path of a table in Mozc's format.
+    /// The romaji table: "standard" (built in), a preset of `romaji_table`
+    /// (azik, shingetsu, kana_jis...) or the path of a Mozc format table.
     pub romaji_table: String,
     /// Typo correction (`typo`): where a letter reads as no kana, the
     /// reading one edit away (a neighbouring key, a key too many, two keys
@@ -538,11 +548,11 @@ pub struct FrontendCfg {
     /// (Windows) or empty: every letter is romaji.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mixed_model: Option<String>,
-    /// With `mixed_model`: the Latin names dictionary (the distributed
-    /// `latin-names.tsv`, `<name as written>\t<weight>[\tcommon]` lines).
-    /// Its names count as English words, and one typed in lowercase takes
-    /// its case as `name_case` says (github -> GitHub). Unset: the model's
-    /// words only.
+    /// With `mixed_model`: names (`<name>\t<weight>[\tcommon]` lines) over
+    /// those Setsuna carries (`data/names.tsv`), a name of this file first.
+    /// Their names count as English words, and one typed in lowercase takes
+    /// its case as `name_case` says (github -> GitHub). Unset: the carried
+    /// names only.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_dictionary_file: Option<String>,
     /// What English typed in lowercase takes its case: the names of the
@@ -648,6 +658,18 @@ pub struct Replacement {
     pub enabled: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalDictCfg {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub prefix: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -679,6 +701,7 @@ impl Default for FrontendCfg {
             punctuation: PunctuationStyle::AsIs,
             normalize_middle_dot: false,
             replacements: Vec::new(),
+            external_dictionaries: Vec::new(),
             drop_untyped_symbols: true,
             symbol_dictionary: true,
             symbol_dictionary_file: None,
@@ -1126,6 +1149,10 @@ impl Config {
         config_dir().map(|d| d.join("hidden.jsonl"))
     }
 
+    pub fn pinned_path() -> Option<PathBuf> {
+        config_dir().map(|d| d.join("pinned.jsonl"))
+    }
+
     /// What prediction learns from: the conversions committed.
     pub fn prediction_path() -> Option<PathBuf> {
         config_dir().map(|d| d.join("prediction.jsonl"))
@@ -1278,10 +1305,10 @@ impl Config {
              number_candidates = true\n\
              # Emoji and kaomoji candidates (にこにこ, えもじ, かおもじ).\n\
              emoji_candidates = true\n\
-             # Prediction from what was committed (Tab opens it).\n\
+             # Prediction from what was committed (the down arrow opens it).\n\
              prediction = true\n\
-             # The romaji table: \"standard\", \"azik\", \"kana_jis\" (kana input on the\n\
-             # JIS layout) or the path of a table in Mozc's format.\n\
+             # The romaji table: \"standard\", \"azik\", \"simplified_azik\", \"shingetsu\",\n\
+             # \"seoto\", \"seoto_plus\", \"kana_jis\" or a Mozc format table's path.\n\
              romaji_table = \"standard\"\n\
              # Typo correction where a letter reads as no kana (kaisga: かいしゃ),\n\
              # and of ず / づ (tuzuku: 続く).\n\
@@ -1322,8 +1349,9 @@ impl Config {
              # words typed among the romaji stay as typed. The installer sets\n\
              # the one it installs; \"\" turns mixed input off.\n\
              # mixed_model = \"C:/path/to/mixed-model\"\n\
-             # With it, the Latin names dictionary: names typed in lowercase\n\
-             # take their case (github -> GitHub). Unset: off.\n\
+             # With it, names typed in lowercase take their case (github ->\n\
+             # GitHub, youtube -> YouTube): those Setsuna carries and those\n\
+             # of this file (<name><TAB>1 lines), which come first.\n\
              # name_dictionary_file = \"C:/path/to/latin-names.tsv\"\n\
              # What English typed in lowercase takes its case: \"acronyms\"\n\
              # (proper nouns and acronyms: github -> GitHub, pc -> PC),\n\
@@ -1345,6 +1373,13 @@ impl Config {
              # [[frontend.replacements]]\n\
              # from = \"～\"\n\
              # to = \"〜\"\n\
+             # External dictionaries: UTF-8 TSV files (reading<TAB>word), read\n\
+             # again when they change, up to 32; prefix = true also offers their\n\
+             # longer readings on the down arrow.\n\
+             # [[frontend.external_dictionaries]]\n\
+             # path = \"C:/path/to/products.tsv\"\n\
+             # name = \"製品\"\n\
+             # prefix = false\n\
              \n\
              [frontend.symbols]\n\
              comma = \"、\"\n\
@@ -1660,6 +1695,9 @@ mixed_model = \"C:/p/mixed\"
         assert_eq!(c.frontend.mixed_model.as_deref(), Some(""));
         let (c, app) = cfg.for_app("notepad.exe");
         assert!(app.is_none() && c.frontend.prediction);
+        assert_eq!(c.frontend.live_conversion, None);
+        let (c, _) = cfg.for_app("C:\\Program Files\\setsuna-ime\\setsuna-settings.exe");
+        assert_eq!(c.frontend.live_conversion, Some(false));
         // saved and read back; none left removes them
         let path = std::env::temp_dir().join(format!("setsuna-apps-{}.toml", std::process::id()));
         cfg.save_to_path(&path).unwrap();
@@ -1690,6 +1728,12 @@ mixed_model = \"C:/p/mixed\"
             to: "〜".into(),
             enabled: true,
         });
+        cfg.frontend.external_dictionaries.push(ExternalDictCfg {
+            path: "C:/d/words.tsv".into(),
+            name: "製品".into(),
+            prefix: true,
+            enabled: true,
+        });
         cfg.frontend.punctuation = PunctuationStyle::CommaPeriod;
         cfg.learning.strength = 0.5;
         cfg.save_to_path(&path).unwrap();
@@ -1707,6 +1751,10 @@ mixed_model = \"C:/p/mixed\"
         assert_eq!(back.frontend.punctuation, PunctuationStyle::CommaPeriod);
         assert_eq!(back.frontend.live_min_dispatch_chars, 5);
         assert_eq!(back.frontend.replacements, cfg.frontend.replacements);
+        assert_eq!(
+            back.frontend.external_dictionaries,
+            cfg.frontend.external_dictionaries
+        );
         assert_eq!(back.learning.strength, 0.5);
         let _ = std::fs::remove_dir_all(&dir);
     }

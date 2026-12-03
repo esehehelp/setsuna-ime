@@ -181,6 +181,8 @@ impl Session {
         bridge.set_ngram(&cfg.ngram);
         bridge.set_lexicon(&cfg.lexicon);
         bridge.set_hidden(crate::hidden::Hidden::open());
+        bridge.set_pinned(crate::pinned::Pinned::open());
+        bridge.set_saves_settings(true);
         bridge.use_user_dictionary_file();
         bridge.open_predictor(&cfg.frontend);
         bridge.set_candidate_paging(page_size(cfg), true);
@@ -217,6 +219,8 @@ impl Session {
         self.bridge.set_ngram(&cfg.ngram);
         self.bridge.set_lexicon(&cfg.lexicon);
         self.bridge.set_hidden(crate::hidden::Hidden::open());
+        self.bridge.set_pinned(crate::pinned::Pinned::open());
+        self.bridge.set_saves_settings(true);
         self.bridge.use_user_dictionary_file();
         self.bridge.open_predictor(&cfg.frontend);
         self.page_size = page_size(cfg);

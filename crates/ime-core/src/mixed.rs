@@ -308,6 +308,7 @@ pub fn shared(dir: &str, names: Option<&str>) -> Option<Arc<MixedModel>> {
                         Err(e) => crate::diagnostics::log(format!("names {path}: {e}")),
                     }
                 }
+                model.add_bundled_names();
                 Some(Arc::new(model))
             }
             Err(e) => {
@@ -317,6 +318,8 @@ pub fn shared(dir: &str, names: Option<&str>) -> Option<Arc<MixedModel>> {
         })
         .clone()
 }
+
+const BUNDLED_NAMES: &str = include_str!("../data/names.tsv");
 
 /// Longest English span considered, in chars.
 const MAX_EN: usize = 40;
@@ -414,7 +417,19 @@ impl MixedModel {
     /// name that reads as romaji all through (`sushi`, `toyota`) is left
     /// out: typed in lowercase it is Japanese.
     pub fn add_names(&mut self, tsv: &str) {
-        for line in tsv.lines().filter(|l| !l.starts_with('#')) {
+        self.put_names(tsv, false);
+    }
+
+    pub fn add_bundled_names(&mut self) {
+        self.put_names(BUNDLED_NAMES, true);
+    }
+
+    fn put_names(&mut self, tsv: &str, below: bool) {
+        for line in tsv
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .filter(|l| !l.starts_with('#'))
+        {
             let mut cols = line.split('\t');
             let Some(name) = cols.next().filter(|n| {
                 n.chars().any(|c| c.is_ascii_alphabetic())
@@ -428,13 +443,17 @@ impl MixedModel {
                 .all(|u| matches!(u.kind, UnitKind::Kana(_)));
             let weight: f64 = cols.next().and_then(|w| w.parse().ok()).unwrap_or(1.0);
             let common = cols.next() == Some("common");
+            let key = name.to_ascii_lowercase();
+            if below && (self.names.contains_key(&key) || self.romaji_names.contains_key(&key)) {
+                continue;
+            }
             let names = if romaji {
                 &mut self.romaji_names
             } else {
                 &mut self.names
             };
             let entry = names
-                .entry(name.to_ascii_lowercase())
+                .entry(key)
                 .or_insert_with(|| (name.to_string(), 0.0, common));
             if weight > entry.1 {
                 *entry = (name.to_string(), weight, common);
@@ -1514,7 +1533,10 @@ impl MixedModel {
     /// known than the name) or a common one (an acronym, a word too: OK,
     /// Word), which no dictionary decides (`acronym` does the acronyms).
     fn name_case(&self, word: &str, names: NameCase) -> Option<&str> {
-        let (name, _, common) = self.names.get(word)?;
+        let (name, _, common) = self
+            .names
+            .get(word)
+            .or_else(|| self.romaji_names.get(word))?;
         (names != NameCase::Off && !common && name != word).then_some(name.as_str())
     }
 
@@ -1611,7 +1633,11 @@ impl MixedModel {
                 }
             } else if casing.names == NameCase::Acronyms
                 // a name the dictionary writes in lowercase is one (npm, tmux)
-                && self.names.get(&lower).is_none_or(|(name, _, _)| name != &lower)
+                && self
+                    .names
+                    .get(&lower)
+                    .or_else(|| self.romaji_names.get(&lower))
+                    .is_none_or(|(name, _, _)| name != &lower)
                 && acronym(word, k < sentence)
             {
                 word.iter_mut().for_each(|c| c.make_ascii_uppercase());
@@ -2735,6 +2761,21 @@ pub(crate) mod tests {
         assert_eq!(shown(&m, "zl", None), "→");
         assert_eq!(shown(&m, "zhou", None), "zhou");
         assert_eq!(shown(&m, "zhaosan", None), "zhaoさん");
+    }
+
+    #[test]
+    fn the_bundled_names_case_what_reads_as_english_and_a_file_comes_first() {
+        let mut m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        m.add_names("Github\t1\r\nLinux\t1\tcommon\r\n");
+        m.add_bundled_names();
+        assert_eq!(cased(&m, "linuxdeugoku", None), "linuxでうごく");
+        assert_eq!(cased(&m, "chatgptnikiku", None), "ChatGPTにきく");
+        assert_eq!(cased(&m, "youtubedemiru", None), "YouTubeでみる");
+        assert_eq!(cased(&m, "node.jsdeugokasu", None), "Node.jsでうごかす");
+        assert_eq!(cased(&m, "githubnipush", None), "Githubにpush");
+        assert_eq!(cased(&m, "sushitabetai", None), "すしたべたい");
+        assert_eq!(cased(&m, "shellnoscript", None), "shellのscript");
     }
 
     #[test]

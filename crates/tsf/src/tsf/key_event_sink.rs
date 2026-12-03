@@ -558,9 +558,13 @@ pub(crate) fn apply_actions(
     // window or an F6–F10 form) is one focused segment, set apart from
     // typing; while typing with the caret moved off the end, the caret is
     // shown where it is (and a move alone is not a no-op).
-    let (converting, caret) = {
+    let (converting, caret, marks) = {
         let inner = service.inner.borrow();
-        (inner.engine.is_converting(), inner.engine.caret())
+        (
+            inner.engine.is_converting(),
+            inner.engine.caret(),
+            inner.engine.pinned_indices(),
+        )
     };
     let preedit_key = |text: &str| match caret {
         Some(c) => format!("{text}\u{1}{c}"),
@@ -744,11 +748,13 @@ pub(crate) fn apply_actions(
                     // `None` keeps the previous position: only when the
                     // caret query actually returned a rect
                     let at = anchor(0);
+                    cw.borrow_mut().set_marks(&marks);
                     cw.borrow_mut().show(&list, selected, at);
                 }
                 Action::ShowSegmentCandidates { list, selected, at } => {
                     // under the focused segment
                     let at = anchor(at as i32);
+                    cw.borrow_mut().set_marks(&marks);
                     cw.borrow_mut().show(&list, selected, at);
                 }
                 Action::HideCandidates => {

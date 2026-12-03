@@ -88,6 +88,9 @@ pub const WM_APP_CONVERT_DONE: u32 = 0x8000 + 1;
 #[cfg(target_os = "windows")]
 pub const WM_APP_CANDIDATE_CLICK: u32 = 0x8000 + 2;
 
+#[cfg(target_os = "windows")]
+pub const WM_APP_CANDIDATE_PIN: u32 = 0x8000 + 9;
+
 /// Posted to the same window when the taskbar's mode item is clicked: turn
 /// the IME on or off.
 #[cfg(target_os = "windows")]

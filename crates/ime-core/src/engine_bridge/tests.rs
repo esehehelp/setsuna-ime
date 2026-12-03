@@ -477,6 +477,110 @@ fn user_words_come_first_and_inside_longer_readings() {
 }
 
 #[test]
+fn the_command_reading_offers_switches_that_commit_nothing() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    bridge.cfg.mark_uncertain = true;
+    let convert = |bridge: &mut EngineBridge| {
+        type_str(bridge, "komando");
+        mock.set_result("こまんど", &["コマンド", "こまんど"]);
+        bridge.apply_async_result();
+        bridge.handle_space()
+    };
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(
+        &list[..4],
+        [
+            "コマンド",
+            "【ライブ変換をオフ】",
+            "【紛らわしい箇所の下線をオフ】",
+            "【予測変換をオン】"
+        ]
+    );
+    bridge.handle_down();
+    let out = bridge.handle_enter();
+    assert!(commits(&out.actions).is_empty());
+    assert_eq!(
+        status(&out.actions),
+        Some("ライブ変換をオフにしました（設定ファイルには保存していません）")
+    );
+    assert!(!bridge.cfg.live_conversion && !bridge.is_active());
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[1], "【ライブ変換をオン】");
+    type_str(&mut bridge, "x");
+    assert!(bridge.is_active());
+}
+
+#[test]
+fn a_pinned_candidate_comes_first_until_it_is_unpinned() {
+    let dir = std::env::temp_dir().join(format!("setsuna-bridge-pin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    bridge.set_pinned(Some(crate::pinned::Pinned::at(dir.join("pinned.jsonl"))));
+    let convert = |bridge: &mut EngineBridge| {
+        type_str(bridge, "kami");
+        mock.set_result("かみ", &["紙", "神", "髪"]);
+        bridge.apply_async_result();
+        bridge.handle_space()
+    };
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    let at = list.iter().position(|c| c == "髪").unwrap();
+    let out = bridge.handle_pin_candidate(at);
+    assert_eq!(status(&out.actions), Some("先頭に固定しました"));
+    let (pinned, selected) = shown(&out.actions).unwrap();
+    assert_eq!(
+        (&pinned[..3], selected),
+        (&["髪".to_string(), "紙".into(), "神".into()][..], 0)
+    );
+    assert_eq!(bridge.pinned_indices(), [0]);
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["髪"]);
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[0], "髪");
+    let out = bridge.handle_pin_candidate(0);
+    assert_eq!(status(&out.actions), Some("固定を解除しました"));
+    assert!(bridge.pinned_indices().is_empty());
+    bridge.handle_escape();
+    bridge.handle_escape();
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[0], "紙");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn external_words_follow_the_first_candidate_and_are_not_learned() {
+    let dir = std::env::temp_dir().join(format!("setsuna-bridge-external-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut bridge, mock) = bridge_with_mock();
+    let cfg = crate::config::LearningCfg::default();
+    bridge.set_learning(Some(Learning::at(dir.join("learning.jsonl"), &cfg)));
+    let exact = crate::external_dict::parse("せいひん\tABC-1234\nせいひん\tDEF-5678\n");
+    let prefix = crate::external_dict::parse("せいかつひ\t月10万円\n");
+    bridge.set_external_dict(Some(crate::external_dict::ExternalDicts::new([
+        (exact.as_slice(), false),
+        (prefix.as_slice(), true),
+    ])));
+    let convert = |bridge: &mut EngineBridge| {
+        type_str(bridge, "seihin");
+        mock.set_result("せいひん", &["製品", "精品"]);
+        bridge.apply_async_result();
+        bridge.handle_space()
+    };
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(&list[..4], ["製品", "ABC-1234", "DEF-5678", "精品"]);
+    bridge.handle_down();
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["ABC-1234"]);
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[0], "製品");
+    bridge.handle_escape();
+    bridge.handle_escape();
+    type_str(&mut bridge, "seika");
+    let out = bridge.handle_down();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("月10万円"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn ctrl_delete_forgets_a_learned_candidate_or_hides_it() {
     let dir = std::env::temp_dir().join(format!("setsuna-bridge-forget-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -496,11 +496,23 @@ impl EngineBridge {
         if let Some(dict) = self.user_dict() {
             list = dict.apply(reading, list);
         }
+        if let Some(dict) = self.external_dict() {
+            list = dict.insert(reading, list);
+        }
         if rerank {
             list = self.rerank_learned(reading, list);
         }
         if let Some(hidden) = self.hidden.as_mut() {
             list = hidden.filter(reading, list);
+        }
+        if let Some(pinned) = self.pinned.as_mut() {
+            list = pinned.apply(reading, list);
+        }
+        let commands = self.command_candidates(reading);
+        if !commands.is_empty() {
+            list.retain(|c| !commands.contains(c));
+            let at = list.len().min(1);
+            list.splice(at..at, commands);
         }
         // what Backspace left of the conversion shown stays first
         if let Some((_, text, _)) = self.comp.kept.as_ref().filter(|(r, _, _)| r == reading) {

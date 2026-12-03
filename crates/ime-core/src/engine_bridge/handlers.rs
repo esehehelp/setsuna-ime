@@ -109,6 +109,79 @@ impl EngineBridge {
         consumed(actions)
     }
 
+    pub fn handle_pin_candidate(&mut self, index: usize) -> KeyOutcome {
+        self.finish_list_now(true);
+        let Some(reading) = self.shown_reading() else {
+            return not_consumed();
+        };
+        let status = |text: &str| Action::Status {
+            text: text.to_string(),
+        };
+        if self.form_shown().is_some() || self.comp.prediction.is_some() {
+            return consumed(vec![status("この候補は固定できません")]);
+        }
+        if self.ctx.private_field {
+            return consumed(vec![status("この欄では候補を固定できません")]);
+        }
+        let cand = match &self.phase {
+            Phase::Converting { seg: Some(s), .. } => s.segs[s.focus].cands.get(index).cloned(),
+            Phase::Converting { candidates, .. } => candidates.get(index).cloned(),
+            _ => return not_consumed(),
+        };
+        let (Some(cand), Some(pinned)) = (cand, self.pinned.as_mut()) else {
+            return consumed(Vec::new());
+        };
+        let was = pinned.first_of(&reading) == Some(cand.as_str());
+        let done = if was {
+            pinned.unpin(&reading, &cand)
+        } else {
+            pinned.pin(&reading, &cand)
+        };
+        if let Err(e) = done {
+            tracing::warn!("pin failed: {e}");
+            return consumed(Vec::new());
+        }
+        let mut actions = match &mut self.phase {
+            Phase::Converting { seg: Some(s), .. } => {
+                let f = &mut s.segs[s.focus];
+                if !was {
+                    f.cands.retain(|c| c != &cand);
+                    f.cands.insert(0, cand.clone());
+                    f.selected = 0;
+                }
+                self.segment_actions()
+            }
+            Phase::Converting {
+                candidates,
+                selected,
+                ..
+            } => {
+                if !was {
+                    candidates.retain(|c| c != &cand);
+                    candidates.insert(0, cand.clone());
+                    *selected = 0;
+                }
+                let (list, sel) = (candidates.clone(), *selected);
+                vec![
+                    Action::UpdatePreedit {
+                        text: self.with_pending(list[sel].clone()),
+                    },
+                    Action::ShowCandidates {
+                        list,
+                        selected: sel,
+                    },
+                ]
+            }
+            _ => Vec::new(),
+        };
+        actions.push(status(if was {
+            "固定を解除しました"
+        } else {
+            "先頭に固定しました"
+        }));
+        consumed(actions)
+    }
+
     /// Ctrl+Delete on a prediction open: its commits are forgotten
     /// (`Predictor::forget`), so it is predicted no more, and it leaves the
     /// list; with none left, typing goes on. The learning and the hidden
@@ -1528,6 +1601,9 @@ impl EngineBridge {
     }
 
     fn commit_converting(&mut self) -> Vec<Action> {
+        if let Some(actions) = self.run_command() {
+            return actions;
+        }
         let Phase::Converting {
             candidates,
             selected,
@@ -1566,9 +1642,19 @@ impl EngineBridge {
             (reading, text.clone())
         });
         // nor a date or a time the reading generated, another one each day
+        let external = match seg {
+            Some(s) => (0..s.segs.len()).any(|k| {
+                let g = &s.segs[k];
+                g.cands
+                    .get(g.selected)
+                    .is_some_and(|c| self.from_external(&s.reading_of(k), c))
+            }),
+            None => self.from_external(&self.comp.list_reading, &text),
+        };
         let learn = learn.filter(|(reading, _)| {
             !self.ctx.private_field
                 && prediction.is_none()
+                && !external
                 && !self.date_time_candidates(reading).contains(&text)
         });
         if let (Some((reading, rejected)), Some(learning)) = (learn, self.learning.as_mut()) {
@@ -1591,7 +1677,11 @@ impl EngineBridge {
             self.composing.reset();
             String::new()
         };
-        self.record_commit(&reading, &text);
+        if external {
+            self.ctx.last_commit = text.clone();
+        } else {
+            self.record_commit(&reading, &text);
+        }
         let text = format!("{text}{tail}");
         self.invalidate_engine_results();
         self.clear_composition();

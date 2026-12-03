@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use setsuna_core::config::Config;
 use setsuna_core::hidden::Hidden;
 use setsuna_core::learning::Learning;
+use setsuna_core::pinned::Pinned;
 use setsuna_core::user_dict::{self, Entry};
 
 /// The version the page shows: the crate's and the commit built (build.rs).
@@ -42,9 +43,10 @@ impl Page {
                 self.settings = Settings::load();
                 Some(self.settings.handle(action, message))
             }
-            "save" | "clear_learning" | "show_hidden" => {
+            "save" | "clear_learning" | "show_hidden" | "unpin" => {
                 Some(self.settings.handle(action, message))
             }
+            "lookup" => Some(self.settings.lookup(message)),
             _ if action.starts_with("dict_") => Some(dictionary(action, message)),
             _ => None,
         }
@@ -195,6 +197,69 @@ impl Settings {
         Hidden::open().map(|mut h| h.list()).unwrap_or_default()
     }
 
+    fn lookup(&self, message: &Value) -> Value {
+        let typed = message["reading"].as_str().unwrap_or_default();
+        let limit = message["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+        let Some(reading) = user_dict::normalize_reading(typed) else {
+            return json!({"type": "lookup", "rows": [], "status": "読みとして読めません。"});
+        };
+        let mut rows = Vec::new();
+        let lexicon = self
+            .cfg
+            .lexicon
+            .file
+            .as_deref()
+            .filter(|f| !f.is_empty())
+            .map(|f| setsuna_core::lexicon::Lexicon::open(std::path::Path::new(f)));
+        let mut status = None;
+        match lexicon {
+            Some(Ok(lex)) => {
+                for (surface, cost) in lex.words(&reading, limit) {
+                    let entry = lex
+                        .get(&surface)
+                        .into_iter()
+                        .filter(|e| e.reading == reading)
+                        .min_by(|a, b| a.cost.total_cmp(&b.cost));
+                    rows.push(json!({
+                        "source": "読み辞書",
+                        "surface": surface,
+                        "cost": (cost * 100.0).round() / 100.0,
+                        "lid": entry.as_ref().map(|e| e.lid),
+                        "rid": entry.as_ref().map(|e| e.rid),
+                        "class": entry.as_ref().map(|e| e.class),
+                    }));
+                }
+            }
+            Some(Err(e)) => status = Some(format!("読み辞書を開けません: {e:#}")),
+            None => status = Some("読み辞書は使われていません。".to_string()),
+        }
+        if let Some(path) = user_dict::path() {
+            for e in user_dict::load(&path)
+                .into_iter()
+                .filter(|e| e.reading == reading)
+            {
+                rows.push(json!({"source": "ユーザー辞書", "surface": e.word, "pos": e.pos}));
+            }
+        }
+        for d in &self.cfg.frontend.external_dictionaries {
+            if let Ok(entries) = setsuna_core::external_dict::read(d.path.trim()) {
+                let name = if d.name.is_empty() {
+                    "外部辞書"
+                } else {
+                    d.name.as_str()
+                };
+                for (_, word) in entries.into_iter().filter(|(r, _)| *r == reading) {
+                    rows.push(json!({"source": name, "surface": word}));
+                }
+            }
+        }
+        json!({"type": "lookup", "reading": reading, "rows": rows, "status": status})
+    }
+
+    fn pinned(&self) -> Vec<(String, String)> {
+        Pinned::open().map(|mut p| p.list()).unwrap_or_default()
+    }
+
     /// The reply to one of the config's messages from the page.
     fn handle(&mut self, action: &str, message: &Value) -> Value {
         let (ok, status) = match action {
@@ -217,6 +282,16 @@ impl Settings {
                     _ => (false, Some("非表示を解除できませんでした。".to_string())),
                 }
             }
+            "unpin" => {
+                let (reading, surface) = (
+                    message["reading"].as_str().unwrap_or_default(),
+                    message["surface"].as_str().unwrap_or_default(),
+                );
+                match Pinned::open().map(|mut p| p.unpin(reading, surface)) {
+                    Some(Ok(())) => (true, Some(format!("「{surface}」の固定を解除しました。"))),
+                    _ => (false, Some("固定を解除できませんでした。".to_string())),
+                }
+            }
             _ => (false, Some(format!("不明な操作です: {action}"))),
         };
         json!({
@@ -231,6 +306,7 @@ impl Settings {
             "config": self.cfg,
             "learned": self.learned(),
             "hidden": self.hidden(),
+            "pinned": self.pinned(),
             "symbol_keys": symbol_keys(),
         })
     }

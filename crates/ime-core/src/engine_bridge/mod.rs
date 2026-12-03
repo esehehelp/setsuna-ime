@@ -27,6 +27,7 @@
 //! Japanese; the rewrite comes first in the open list once it is in.
 
 mod async_jobs;
+mod commands;
 mod handlers;
 mod live_cache;
 mod ranking;
@@ -206,10 +207,13 @@ pub struct EngineBridge {
     symbol_dict: Option<Arc<crate::symbol_dict::SymbolDict>>,
     /// The user dictionary.
     user_dict: UserDictSource,
+    external_fixed: Option<Arc<crate::external_dict::ExternalDicts>>,
     /// Learned candidate choices; `None` when learning is off.
     learning: Option<Learning>,
     /// Candidates hidden with Ctrl+Delete.
     hidden: Option<crate::hidden::Hidden>,
+    pinned: Option<crate::pinned::Pinned>,
+    saves_settings: bool,
     /// Prediction from the commits (`predict`).
     predictor: Option<std::cell::RefCell<crate::predict::Predictor>>,
 }
@@ -241,8 +245,11 @@ impl EngineBridge {
                 .symbol_dictionary
                 .then(|| crate::symbol_dict::shared(frontend.symbol_dictionary_file.as_deref())),
             user_dict: UserDictSource::None,
+            external_fixed: None,
             learning: None,
             hidden: None,
+            pinned: None,
+            saves_settings: false,
             predictor: None,
         };
         if let Err(e) = crate::romaji_table::configure(&frontend.romaji_table) {
@@ -444,6 +451,28 @@ impl EngineBridge {
         self.hidden = hidden;
     }
 
+    pub fn set_pinned(&mut self, pinned: Option<crate::pinned::Pinned>) {
+        self.pinned = pinned;
+    }
+
+    pub fn pinned_indices(&self) -> Vec<usize> {
+        let (Some(pinned), Some(reading)) = (self.pinned.as_ref(), self.shown_reading()) else {
+            return Vec::new();
+        };
+        if self.comp.prediction.is_some() {
+            return Vec::new();
+        }
+        let Some(first) = pinned.first_of(&reading) else {
+            return Vec::new();
+        };
+        let list = match &self.phase {
+            Phase::Converting { seg: Some(s), .. } => &s.segs[s.focus].cands,
+            Phase::Converting { candidates, .. } => candidates,
+            _ => return Vec::new(),
+        };
+        list.iter().position(|c| c == first).into_iter().collect()
+    }
+
     pub fn is_active(&self) -> bool {
         !matches!(self.phase, Phase::Empty)
     }
@@ -516,6 +545,23 @@ impl EngineBridge {
             UserDictSource::Fixed(d) => Some(d.clone()),
             UserDictSource::File => crate::user_dict::shared(),
         }
+    }
+
+    fn external_dict(&self) -> Option<Arc<crate::external_dict::ExternalDicts>> {
+        if self.ctx.private_field {
+            return None;
+        }
+        self.external_fixed
+            .clone()
+            .or_else(|| crate::external_dict::shared(&self.cfg.external))
+    }
+
+    fn from_external(&self, reading: &str, text: &str) -> bool {
+        self.external_dict().is_some_and(|d| d.has(reading, text))
+    }
+
+    pub fn set_external_dict(&mut self, dict: Option<crate::external_dict::ExternalDicts>) {
+        self.external_fixed = dict.map(Arc::new);
     }
 
     /// Use the user dictionary file of the config directory
@@ -675,20 +721,28 @@ impl EngineBridge {
     /// Predictions for what is typed: commits whose reading starts with it
     /// (`predict`), up to `PREDICTIONS`.
     pub fn predictions(&self) -> Vec<crate::predict::Prediction> {
-        let Some(p) = self.predictor.as_ref() else {
-            return Vec::new();
-        };
         if !matches!(self.phase, Phase::Composing { .. })
             || !self.composing.cursor_at_end()
             || self.ctx.private_field
         {
             return Vec::new();
         }
-        p.borrow_mut().complete(
-            &self.composing.live_reading(),
-            &self.ctx.last_commit,
-            PREDICTIONS,
-        )
+        let reading = self.composing.live_reading();
+        let mut out = self.predictor.as_ref().map_or_else(Vec::new, |p| {
+            p.borrow_mut()
+                .complete(&reading, &self.ctx.last_commit, PREDICTIONS)
+        });
+        if let Some(d) = self.external_dict() {
+            for (reading, surface) in d.completions(&reading, PREDICTIONS) {
+                if out.len() >= PREDICTIONS {
+                    break;
+                }
+                if !out.iter().any(|p| p.surface == surface) {
+                    out.push(crate::predict::Prediction { reading, surface });
+                }
+            }
+        }
+        out
     }
 
     /// Predict from the commits of the config directory when `[frontend]

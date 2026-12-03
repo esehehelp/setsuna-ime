@@ -324,9 +324,9 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="row">
     <div class="text">
       <div class="title">ローマ字・かな入力</div>
-      <div class="desc">AZIK は木村清氏考案の拡張ローマ字入力、JIS かなは JIS 配列のかな入力です。Mozc 形式（入力・出力・保留のタブ区切り）のカスタム表ファイルも指定できます。</div>
+      <div class="desc">AZIK は木村清氏考案の拡張ローマ字入力、Simplified-AZIK はその簡略版、新月配列・せおと配列は 1 打鍵で多くのかなを入力する配列（せおと配列 Plus は「する」「して」などの略記つき）、JIS かなは JIS 配列のかな入力です。Mozc 形式（入力・出力・保留のタブ区切り）のカスタム表ファイルも指定できます。</div>
     </div>
-    <div class="control"><div class="segmented" id="romaji_table"></div></div>
+    <div class="control"><select id="romaji_table"></select></div>
   </div>
   <div class="row" data-desktop>
     <div class="text">
@@ -543,6 +543,42 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
 </div>
 
+<section data-desktop>
+<h2>辞書の検索</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">読みで辞書を引く</div>
+      <div class="desc">読み辞書・ユーザー辞書・外部辞書に登録されている語を、読みを指定して表示します（読み取り専用）。コストは読み辞書に格納された単語コスト（小さいほど使われやすい）で、前後の語との接続や学習を含めた実際の候補順位とは一致しません。列の見出しをクリックすると並べ替えます。</div>
+    </div>
+    <div class="control">
+      <input type="text" id="lookup_reading" placeholder="きしゃ">
+      <select id="lookup_limit">
+        <option value="50">50 件</option>
+        <option value="200" selected>200 件</option>
+        <option value="1000">1000 件</option>
+      </select>
+      <button id="lookup_go">検索</button>
+    </div>
+  </div>
+  <div class="reps" id="lookup_rows"></div>
+</div>
+</section>
+
+<section data-desktop>
+<h2>外部辞書</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">TSV ファイルを変換候補にする</div>
+      <div class="desc">UTF-8 の TSV ファイル（1 行に「読み&lt;タブ&gt;語」、# で始まる行は無視）の語を、読み全体に一致したときに変換候補の 2 番目以降へ追加します。ファイルを書き換えると約 1 秒以内に反映され、読めなかった場合は最後に読めた内容を使います。最大 32 ファイル・合計 20 万語、1 つの読みにつき 64 語までです。「前方一致も」を選ぶと、入力中の読みで始まる語を ↓ キーの予測候補にも出します。外部辞書の語は学習・予測の記録に使いません。</div>
+    </div>
+    <div class="control"><button id="add_ext">追加</button></div>
+  </div>
+  <div class="reps" id="exts"></div>
+</div>
+</section>
+
 <h2>学習・予測</h2>
 <div class="card">
   <div class="row">
@@ -598,6 +634,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
       <div class="title">非表示にした候補</div>
       <div class="desc">変換中に Ctrl+Delete で非表示にした候補の一覧です（学習によって上位に来ていた候補の場合は、学習の取り消しのみが行われます）。</div>
       <div id="hidden_list"></div>
+    </div>
+  </div>
+  <div class="row" data-windows>
+    <div class="text">
+      <div class="title">先頭に固定した候補</div>
+      <div class="desc">変換中に候補を右クリックすると、その読みの第 1 候補として固定されます（候補ウィンドウに「固」と表示されます。もう一度右クリックすると解除します）。学習履歴やユーザー辞書とは別に保存されます。</div>
+      <div id="pinned_list"></div>
     </div>
   </div>
 </div>
@@ -743,7 +786,11 @@ function renderWindow() {
   }
 }
 
-const ROMAJI_TABLES = [["standard", "標準"], ["azik", "AZIK"], ["kana_jis", "JIS かな"], ["file", "ファイル"]];
+const ROMAJI_TABLES = [
+  ["standard", "標準"], ["azik", "AZIK"], ["simplified_azik", "Simplified-AZIK"],
+  ["shingetsu", "新月配列"], ["seoto", "せおと配列"], ["seoto_plus", "せおと配列 Plus"],
+  ["kana_jis", "JIS かな"], ["file", "ファイル"],
+];
 const PUNCTUATION = [
   ["as_is", "変換結果のまま"], ["toten_kuten", "、。"], ["comma_period", "，．"],
   ["comma_kuten", "，。"], ["toten_period", "、．"],
@@ -756,6 +803,7 @@ let learned = null;
 let dict = [];
 const DICT_POS = ["名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "抑制単語"];
 let hidden = [];
+let pinned = [];
 let confirmClear = false;
 
 const $ = (id) => document.getElementById(id);
@@ -836,20 +884,16 @@ function renderRomaji() {
   const path = $("romaji_path");
   if (mode === "file") path.value = current;
   path.disabled = mode !== "file";
-  const seg = $("romaji_table");
-  seg.replaceChildren(...ROMAJI_TABLES.map(([value, label]) => {
-    const b = el("button", { textContent: label });
-    b.setAttribute("aria-pressed", value === mode);
-    b.addEventListener("click", () => {
-      cfg.frontend.romaji_table = value === "file" ? path.value.trim() : value;
-      if (value === "file") path.disabled = false;
-      for (const o of seg.children) o.setAttribute("aria-pressed", o === b);
-      path.disabled = value !== "file";
-      changed();
-    });
-    return b;
-  }));
+  options($("romaji_table"), ROMAJI_TABLES, mode);
 }
+
+$("romaji_table").addEventListener("change", (e) => {
+  const value = e.target.value;
+  const path = $("romaji_path");
+  cfg.frontend.romaji_table = value === "file" ? path.value.trim() : value;
+  path.disabled = value !== "file";
+  changed();
+});
 
 $("romaji_path").addEventListener("input", () => {
   cfg.frontend.romaji_table = $("romaji_path").value.trim();
@@ -930,6 +974,7 @@ function render() {
   // unset (the IME's default, config::DEFAULT_CORRECTOR_THRESHOLD): the thumb there, "既定" beside it
   $("corrector_threshold").value = cfg.engine.corrector_threshold ?? $("corrector_threshold").dataset.default;
   renderReplacements();
+  renderExternal();
   renderRewriter();
   renderKeyboard();
   changed();
@@ -997,6 +1042,113 @@ function renderApps() {
   }));
 }
 
+let lookup = { rows: [], key: null, desc: false, status: null };
+const LOOKUP_COLUMNS = [
+  ["source", "辞書"], ["surface", "表記"], ["cost", "コスト"],
+  ["lid", "左ID"], ["rid", "右ID"], ["pos", "品詞"],
+];
+
+function renderLookup() {
+  const box = $("lookup_rows");
+  if (lookup.status || !lookup.rows.length) {
+    const text = lookup.status ?? (lookup.searched ? "見つかりませんでした" : "");
+    box.replaceChildren(...(text ? [el("div", { className: "empty", textContent: text })] : []));
+    if (!lookup.rows.length) return;
+  } else {
+    box.replaceChildren();
+  }
+  const rows = [...lookup.rows];
+  if (lookup.key) {
+    const k = lookup.key;
+    rows.sort((a, b) => {
+      const x = a[k] ?? "", y = b[k] ?? "";
+      const c = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ja");
+      return lookup.desc ? -c : c;
+    });
+  }
+  const cell = (text, head) => {
+    const c = el(head ? "th" : "td", { textContent: text });
+    c.style.textAlign = "left";
+    c.style.padding = "3px 12px 3px 0";
+    c.style.fontWeight = head ? "600" : "400";
+    return c;
+  };
+  const head = el("tr", {}, ...LOOKUP_COLUMNS.map(([key, label]) => {
+    const th = cell(label + (lookup.key === key ? (lookup.desc ? " ▼" : " ▲") : ""), true);
+    th.style.cursor = "pointer";
+    th.addEventListener("click", () => {
+      lookup.desc = lookup.key === key ? !lookup.desc : false;
+      lookup.key = key;
+      renderLookup();
+    });
+    return th;
+  }));
+  const table = el("table", {}, head, ...rows.map((r) =>
+    el("tr", {}, ...LOOKUP_COLUMNS.map(([key]) => cell(r[key] ?? "", false)))));
+  table.style.borderCollapse = "collapse";
+  box.append(table);
+}
+
+function runLookup() {
+  const reading = $("lookup_reading").value.trim();
+  if (!reading) return;
+  send({ type: "lookup", reading, limit: Number($("lookup_limit").value) });
+}
+
+$("lookup_go").addEventListener("click", runLookup);
+$("lookup_reading").addEventListener("keydown", (e) => { if (e.key === "Enter") runLookup(); });
+
+function renderExternal() {
+  const list = cfg.frontend.external_dictionaries = cfg.frontend.external_dictionaries ?? [];
+  const box = $("exts");
+  if (list.length === 0) {
+    box.replaceChildren(el("div", { className: "empty", textContent: "外部辞書は登録されていません" }));
+    return;
+  }
+  const move = (i, j) => {
+    if (j < 0 || j >= list.length) return;
+    [list[i], list[j]] = [list[j], list[i]];
+    renderExternal();
+    changed();
+  };
+  box.replaceChildren(...list.map((d, i) => {
+    const name = el("input", { type: "text", value: d.name ?? "", placeholder: "辞書名" });
+    name.style.flex = "0 1 9em";
+    const path = el("input", { type: "text", value: d.path, placeholder: "C:/path/to/words.tsv" });
+    name.addEventListener("input", () => {
+      if (name.value) d.name = name.value; else delete d.name;
+      changed();
+    });
+    path.addEventListener("input", () => { d.path = path.value.trim(); changed(); });
+    const match = el("select", {},
+      el("option", { value: "exact", textContent: "完全一致" }),
+      el("option", { value: "prefix", textContent: "前方一致も" }));
+    match.value = d.prefix ? "prefix" : "exact";
+    match.addEventListener("change", () => { d.prefix = match.value === "prefix"; changed(); });
+    const up = el("button", { textContent: "↑", title: "上へ" });
+    up.disabled = i === 0;
+    up.addEventListener("click", () => move(i, i - 1));
+    const down = el("button", { textContent: "↓", title: "下へ" });
+    down.disabled = i === list.length - 1;
+    down.addEventListener("click", () => move(i, i + 1));
+    const del = el("button", { textContent: "削除", className: "danger" });
+    del.addEventListener("click", () => { list.splice(i, 1); renderExternal(); changed(); });
+    return el("div", { className: "rep" },
+      toggle(d.enabled !== false, (v) => { d.enabled = v; changed(); }),
+      name, path, match, up, down, del);
+  }));
+}
+
+$("add_ext").addEventListener("click", () => {
+  const list = cfg.frontend.external_dictionaries = cfg.frontend.external_dictionaries ?? [];
+  if (list.length >= 32) return;
+  list.push({ path: "", prefix: false, enabled: true });
+  renderExternal();
+  changed();
+  const inputs = $("exts").querySelectorAll("input[type=text]");
+  inputs[inputs.length - 1]?.focus();
+});
+
 $("add_app").addEventListener("click", () => {
   cfg.apps = cfg.apps ?? [];
   cfg.apps.push({ process: "", start: "keep" });
@@ -1062,6 +1214,21 @@ function renderHidden() {
     return el("div", { className: "rep" },
       el("span", { textContent: reading }), el("span", { className: "arrow", textContent: "→" }),
       el("span", { textContent: surface }), back);
+  }));
+}
+
+function renderPinned() {
+  const box = $("pinned_list");
+  if (!pinned.length) {
+    box.replaceChildren(el("div", { className: "desc", textContent: "固定した候補はありません" }));
+    return;
+  }
+  box.replaceChildren(...pinned.map(([reading, surface]) => {
+    const off = el("button", { textContent: "固定を解除" });
+    off.addEventListener("click", () => send({ type: "unpin", reading, surface }));
+    return el("div", { className: "rep" },
+      el("span", { textContent: reading }), el("span", { className: "arrow", textContent: "→" }),
+      el("span", { textContent: surface }), off);
   }));
 }
 
@@ -1377,6 +1544,11 @@ window.setsuna = {
       changed();
       return;
     }
+    if (msg.type === "lookup") {
+      lookup = { rows: msg.rows ?? [], key: lookup.key, desc: lookup.desc, status: msg.status ?? null, searched: true };
+      renderLookup();
+      return;
+    }
     if (msg.type === "dict") {
       if (msg.imported) {
         const key = (e) => `${e.reading}\t${e.word}\t${e.pos}`;
@@ -1396,6 +1568,8 @@ window.setsuna = {
     renderLearned();
     hidden = msg.hidden ?? [];
     renderHidden();
+    pinned = msg.pinned ?? [];
+    renderPinned();
     // Keep unsaved edits unless the file is (re)loaded or they were saved.
     if (msg.action === "init" || (msg.action === "save" && msg.ok)) {
       cfg = msg.config;

@@ -20,6 +20,13 @@ use crate::composing_text::{RomajiUnit, UnitKind};
 pub const PRESETS: &[(&str, &str)] = &[
     ("azik", include_str!("../data/romaji/azik.tsv")),
     ("kana_jis", include_str!("../data/romaji/kana_jis.tsv")),
+    (
+        "simplified_azik",
+        include_str!("../data/romaji/simplified_azik.tsv"),
+    ),
+    ("shingetsu", include_str!("../data/romaji/shingetsu.tsv")),
+    ("seoto", include_str!("../data/romaji/seoto.tsv")),
+    ("seoto_plus", include_str!("../data/romaji/seoto_plus.tsv")),
 ];
 
 pub struct RomajiTable {
@@ -32,6 +39,7 @@ pub struct RomajiTable {
     /// The chars inputs use (a punctuation key typed into the composition
     /// when one does: AZIK's `;`).
     chars: HashSet<char>,
+    shown_while_pending: HashSet<String>,
     /// Kana input: every printable key goes into the composition.
     pub kana_keys: bool,
 }
@@ -45,6 +53,7 @@ impl RomajiTable {
             max_len: 0,
             case_sensitive: false,
             chars: HashSet::new(),
+            shown_while_pending: HashSet::new(),
             kana_keys: false,
         };
         let mut errors = Vec::new();
@@ -77,6 +86,12 @@ impl RomajiTable {
                     continue;
                 };
             let output = cols[1].to_string();
+            if cols
+                .get(3)
+                .is_some_and(|a| a.split_whitespace().any(|a| a == "DisplayAmbiguousResult"))
+            {
+                t.shown_while_pending.insert(input.clone());
+            }
             t.case_sensitive |= input.chars().any(|c| c.is_ascii_uppercase());
             t.chars.extend(input.chars());
             let chars: Vec<char> = input.chars().collect();
@@ -142,7 +157,8 @@ impl RomajiTable {
             let rest = key(i, n);
             if i + reach == n
                 && self.prefixes.contains(&rest)
-                && !(flush && self.rules.contains_key(&rest))
+                && !((flush || self.shown_while_pending.contains(&rest))
+                    && self.rules.contains_key(&rest))
             {
                 units.push(RomajiUnit {
                     start: i,
@@ -306,6 +322,32 @@ mod tests {
         // か may still take a ゛
         assert_eq!(read(&t, "t", false), "[t]");
         assert_eq!(read(&t, "t", true), "か");
+    }
+
+    #[test]
+    fn every_preset_reads() {
+        for (name, text) in PRESETS {
+            assert!(RomajiTable::parse(text).is_ok(), "{name}");
+        }
+        let preset = |name: &str| {
+            RomajiTable::parse(PRESETS.iter().find(|(n, _)| *n == name).unwrap().1).unwrap()
+        };
+        assert_eq!(read(&preset("simplified_azik"), "kzds", true), "かんです");
+        assert_eq!(read(&preset("shingetsu"), "kd", true), "ら");
+        assert_eq!(read(&preset("seoto"), "kka", true), "っか");
+        let plus = preset("seoto_plus");
+        assert_eq!(read(&plus, "sr", false), "する");
+        assert_eq!(read(&plus, "srl", false), "すると");
+    }
+
+    #[test]
+    fn an_ambiguous_input_shows_its_output_while_it_may_still_grow() {
+        let t =
+            RomajiTable::parse("sr\tする\t\tDisplayAmbiguousResult\nsrl\tすると\nk\tか\nky\tき\n")
+                .unwrap();
+        assert_eq!(read(&t, "sr", false), "する");
+        assert_eq!(read(&t, "srl", false), "すると");
+        assert_eq!(read(&t, "k", false), "[k]");
     }
 
     #[test]

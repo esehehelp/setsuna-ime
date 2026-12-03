@@ -44,6 +44,10 @@ pub trait CandidateUi {
     /// Called with a candidate's index in the list when the user clicks it.
     fn set_on_select(&mut self, _on_select: Box<dyn Fn(usize)>) {}
 
+    fn set_on_pin(&mut self, _on_pin: Box<dyn Fn(usize)>) {}
+
+    fn set_marks(&mut self, _marks: &[usize]) {}
+
     /// A line about the list beside its position (empty: none). `hide`
     /// clears it.
     fn set_status(&mut self, _status: &str) {}
