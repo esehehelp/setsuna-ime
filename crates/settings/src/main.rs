@@ -152,7 +152,7 @@ fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let window = WindowBuilder::new()
         .with_title(TITLE)
-        .with_inner_size(tao::dpi::LogicalSize::new(720.0, 820.0))
+        .with_inner_size(tao::dpi::LogicalSize::new(980.0, 780.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(480.0, 420.0))
         .build(&event_loop)
         .expect("window");

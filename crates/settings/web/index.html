@@ -50,13 +50,36 @@ body {
   line-height: 1.5;
   /* Japanese line breaking: no line starting with a small kana or a closing mark (きし / ゃ) */
   line-break: strict;
-  padding: 28px 32px 96px;
-  max-width: 880px;
-  margin: 0 auto;
+  --side-w: 232px;
 }
 h1 { font-size: 28px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
 .path { font-family: var(--mono); font-size: 12px; color: var(--ink-3); word-break: break-all; }
 h2 { font-size: 15px; font-weight: 600; margin: 28px 0 8px; }
+
+/* ---- side menu and pages ------------------------------------------------ */
+.layout { display: grid; grid-template-columns: var(--side-w) minmax(0, 1fr); min-height: 100vh; }
+.side {
+  position: sticky; top: 0; height: 100vh; overflow-y: auto;
+  display: flex; flex-direction: column; padding: 24px 12px 20px 16px;
+}
+.side h1 { font-size: 20px; margin: 0 10px 18px; }
+.nav { display: flex; flex-direction: column; gap: 2px; }
+.nav button {
+  position: relative; display: block; width: 100%; text-align: left;
+  border: 0; border-radius: 4px; background: transparent; padding: 7px 12px 7px 16px; min-height: 36px;
+}
+.nav button:hover:not(:disabled) { background: var(--card-hover); }
+.nav button[aria-current=page] { background: var(--card); font-weight: 600; }
+.nav button[aria-current=page]::before {
+  content: ""; position: absolute; left: 4px; top: 10px; bottom: 10px; width: 3px;
+  border-radius: 2px; background: var(--accent);
+}
+.side .meta { margin-top: auto; padding: 16px 12px 0; }
+main { padding: 28px 32px 96px; max-width: 880px; width: 100%; }
+#page_title { margin-bottom: 18px; }
+.page:not(.shown) { display: none; }
+.page > .card:first-child, .page > .group:first-child > h2 { margin-top: 0; }
+.meta.foot { display: none; margin-top: 28px; }
 .banner {
   margin-top: 16px; padding: 12px 16px; border-radius: 6px;
   border: 1px solid var(--danger); color: var(--danger);
@@ -150,7 +173,7 @@ input[type=range] { width: 180px; accent-color: var(--accent); }
 
 /* ---- action bar --------------------------------------------------------- */
 .bar {
-  position: fixed; left: 0; right: 0; bottom: 0;
+  position: fixed; left: var(--side-w); right: 0; bottom: 0;
   background: var(--bar); backdrop-filter: blur(12px);
   border-top: 1px solid var(--line);
 }
@@ -209,8 +232,21 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 
 /* ---- a phone's width (the Android app) -------------------------------------- */
+@media (max-width: 720px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .side {
+    position: sticky; top: 0; z-index: 5; height: auto; overflow: visible; padding: 0;
+    background: var(--bar); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line);
+  }
+  .side h1, .side .meta { display: none; }
+  .nav { flex-direction: row; overflow-x: auto; padding: 6px 8px; scrollbar-width: none; }
+  .nav button { width: auto; flex: none; white-space: nowrap; padding: 6px 12px; }
+  .nav button[aria-current=page]::before { left: 12px; right: 12px; top: auto; bottom: 1px; width: auto; height: 3px; }
+  .meta.foot { display: block; }
+  .bar { left: 0; }
+}
 @media (max-width: 640px) {
-  body { padding: 16px 12px 88px; }
+  main { padding: 16px 12px 88px; }
   h1 { font-size: 24px; }
   .row { flex-wrap: wrap; gap: 8px 16px; padding: 12px 14px; }
   .row .text { flex: 1 1 200px; }
@@ -226,13 +262,31 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 </style>
 </head>
 <body>
+<div class="layout">
+<nav class="side">
 <h1>Setsuna 設定</h1>
-<div class="path" id="version"></div>
-<div class="path" id="path"></div>
+<div class="nav">
+  <button type="button" data-page="setup" data-android hidden>セットアップ</button>
+  <button type="button" data-page="input">入力</button>
+  <button type="button" data-page="convert">変換</button>
+  <button type="button" data-page="symbols">記号・句読点</button>
+  <button type="button" data-page="window" data-windows>候補ウィンドウ</button>
+  <button type="button" data-page="dict">辞書</button>
+  <button type="button" data-page="learning">学習・予測</button>
+  <button type="button" data-page="apps">アプリ別設定</button>
+  <button type="button" data-page="rewrite" data-desktop>書き直し</button>
+</div>
+<div class="meta">
+  <div class="path" data-version></div>
+  <div class="path" data-config-path></div>
+</div>
+</nav>
+
+<main>
+<h1 id="page_title"></h1>
 <div class="banner" id="error" hidden></div>
 
-<section data-android hidden>
-<h2>セットアップ</h2>
+<section class="page" data-page="setup" data-android hidden>
 <div class="card">
   <div class="row">
     <div class="text"><div class="title">入力方法</div><div class="desc" id="app_ime"></div></div>
@@ -249,9 +303,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="note" id="app_download" hidden></div>
   <div class="row stack"><textarea id="app_try" placeholder="ここで入力を試せます"></textarea></div>
 </div>
-</section>
-
-<section data-android hidden>
+<div class="group">
 <h2>キーボード</h2>
 <div class="card">
   <div class="row">
@@ -280,46 +332,10 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
   </div>
 </div>
-</section>
-
-<section data-desktop>
-<h2 data-linux-text="候補の表示">候補ウィンドウ</h2>
-<div class="card">
-  <div data-windows>
-    <div class="row">
-      <div class="text">
-        <div class="title">テーマ</div>
-        <div class="desc">「自動」を選ぶと、Windows のアプリモード（ライト／ダーク）に合わせます。</div>
-      </div>
-      <div class="control"><div class="segmented" id="window_theme"></div></div>
-    </div>
-    <div class="row" data-window-range="size_percent" data-min="80" data-max="200" data-step="10" data-unit="%">
-      <div class="text"><div class="title">ウィンドウサイズ</div></div>
-    </div>
-    <div class="row" data-window-range="font_pt" data-min="10" data-max="32" data-step="1" data-unit="px">
-      <div class="text"><div class="title">フォントサイズ</div></div>
-    </div>
-    <div class="row" data-window-range="font_weight" data-min="300" data-max="700" data-step="100" data-unit="">
-      <div class="text"><div class="title">フォントの太さ</div><div class="desc">400 が標準、700 が太字です。</div></div>
-    </div>
-    <div class="row" data-window-range="corner_radius" data-min="0" data-max="24" data-step="1" data-unit="px">
-      <div class="text"><div class="title">角の丸み</div></div>
-    </div>
-    <div class="row" data-window-range="opacity_percent" data-min="20" data-max="100" data-step="5" data-unit="%">
-      <div class="text"><div class="title">不透明度</div></div>
-    </div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">リランク完了までライブ変換の更新を待つ</div>
-      <div class="desc">LM リランカーの使用時、入力が止まってから並べ替えが完了するまで（最長 0.25 秒）変換表示の更新を待ち、先頭候補が 2 度切り替わるちらつきを抑えます。</div>
-    </div>
-    <div class="control" id="defer_switch"></div>
-  </div>
 </div>
 </section>
 
-<h2>入力方式</h2>
+<section class="page" data-page="input">
 <div class="card">
   <div class="row">
     <div class="text">
@@ -337,32 +353,15 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
-      <div class="title">入力ミスの補正</div>
-      <div class="desc">ローマ字として解釈できない入力に対し、隣接キー・余分なキー・文字の入れ替えを補正した候補を提示します（例: kaisga → 会社）。「ず／づ」の取り違えも補正します（例: tuzuku → 続く）。</div>
-    </div>
-    <div class="control" data-switch="frontend.typo_correction"></div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">スペースで末尾の文節だけを変換</div>
-      <div class="desc">スペースを押すと文全体を変換し、最後の文節の候補だけを表示します。前の文節は変換したまま残ります。もう一度スペースでその文節の次の候補、← / → でほかの文節に移ります。オフのときは文全体の候補を表示します。</div>
-    </div>
-    <div class="control" data-switch="frontend.space_converts_last_segment"></div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">紛らわしい箇所に下線を引く</div>
-      <div class="desc">ライブ変換中に入力の手を止めると、別の変換候補と読みが競っている箇所（同音異義語など）に波線を引きます（例: 記者／汽車）。Tab キーでその文節に移って候補を選べます。</div>
-    </div>
-    <div class="control" data-switch="frontend.mark_uncertain"></div>
-  </div>
-  <div class="row">
-    <div class="text">
       <div class="title">/コマンド・@ファイルを直接入力</div>
       <div class="desc">行頭や空白の直後に続く /・$・@ で始まる文字列を変換せずそのままアプリへ送ります（AI エージェントの補完機能などに便利です）。カーソル前のテキストを取得できるアプリでのみ動作します。</div>
     </div>
     <div class="control" data-switch="frontend.pass_through_commands"></div>
   </div>
+</div>
+<div class="group" data-desktop>
+<h2>オン／オフのキー</h2>
+<div class="card">
   <div class="row" data-desktop>
     <div class="text">
       <div class="title">IME のオン／オフ切替キー</div>
@@ -385,8 +384,104 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     <div class="control"><input type="text" class="wide" data-keys="off_keys" placeholder="ImeOff"></div>
   </div>
 </div>
+</div>
+<div class="group">
+<h2>英日混在入力</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">小文字入力時の自動大文字化</div>
+      <div class="desc">英日混在入力モデルの使用時、小文字で入力した英単語の表記を自動調整します。「固有名詞」は辞書に基づき変換し（例: github → GitHub、iphone → iPhone）、「略語」は英単語として読めないつづり（pc → PC、sns → SNS、usb → USB）や ok・api・id などを大文字にします。word や apple など一般名詞としても使われる語はそのまま残します。</div>
+    </div>
+    <div class="control"><div class="segmented" id="name_case"></div></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">英文の文頭を大文字にする</div>
+      <div class="desc">2 語以上の英文では文頭および . ! ? の直後を大文字にし、単独の i を I に変換します。また、文中の . や , を句読点に変換せずそのまま保持します。</div>
+    </div>
+    <div class="control" data-switch="frontend.sentence_case"></div>
+  </div>
+</div>
+</div>
+</section>
 
-<h2>記号・句読点</h2>
+<section class="page" data-page="convert">
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">入力ミスの補正</div>
+      <div class="desc">ローマ字として解釈できない入力に対し、隣接キー・余分なキー・文字の入れ替えを補正した候補を提示します（例: kaisga → 会社）。「ず／づ」の取り違えも補正します（例: tuzuku → 続く）。</div>
+    </div>
+    <div class="control" data-switch="frontend.typo_correction"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">スペースで末尾の文節だけを変換</div>
+      <div class="desc">スペースを押すと文全体を変換し、最後の文節の候補だけを表示します。前の文節は変換したまま残ります。もう一度スペースでその文節の次の候補、← / → でほかの文節に移ります。オフのときは文全体の候補を表示します。</div>
+    </div>
+    <div class="control" data-switch="frontend.space_converts_last_segment"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">紛らわしい箇所に下線を引く</div>
+      <div class="desc">ライブ変換中に入力の手を止めると、別の変換候補と読みが競っている箇所（同音異義語など）に波線を引きます（例: 記者／汽車）。Tab キーでその文節に移って候補を選べます。</div>
+    </div>
+    <div class="control" data-switch="frontend.mark_uncertain"></div>
+  </div>
+  <div class="row" data-desktop>
+    <div class="text">
+      <div class="title">リランク完了までライブ変換の更新を待つ</div>
+      <div class="desc">LM リランカーの使用時、入力が止まってから並べ替えが完了するまで（最長 0.25 秒）変換表示の更新を待ち、先頭候補が 2 度切り替わるちらつきを抑えます。</div>
+    </div>
+    <div class="control" id="defer_switch"></div>
+  </div>
+</div>
+<div class="group">
+<h2>読み補正モデル</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">補正候補を先頭に表示するしきい値</div>
+      <div class="desc">読み補正モデルが「元の読みより補正後の読みのほうが確かだ」と判断する基準値です。この値を超えたら補正後の変換を先頭に、この値以下なら 2 番目に表示します。値を下げるほど誤入力が自動補正されやすくなりますが、正しい読みが意図せず書き換わる場合も増えます（目安: 4〜5）。「既定」の値は 4 です。</div>
+    </div>
+    <div class="control">
+      <input type="range" id="corrector_threshold" min="0" max="15" step="0.5" data-default="4">
+      <span class="value" id="corrector_threshold_value"></span>
+      <button id="corrector_threshold_reset">既定に戻す</button>
+    </div>
+  </div>
+</div>
+</div>
+<div class="group">
+<h2>日付・時刻・数字・絵文字</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">日付・時刻の変換候補</div>
+      <div class="desc">「きょう」「いま」「1じかんご」などの読みから日付・時刻の候補を生成します。端末のローカル時刻を使用し、曜日は今日以降の直近の日付、週は月曜始まりとして計算します。</div>
+    </div>
+    <div class="control" data-switch="frontend.date_time_candidates"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">数字・計算の変換候補</div>
+      <div class="desc">数値・和暦・簡易計算・文字コードの変換候補を生成します（例: 1234 → 1,234／千二百三十四／壱阡弐百参拾四／12:34、じゅうに → 12、2025ねん → 令和7年、れいわ7ねん → 2025年、1+2= → 3、U+3042 → あ）。</div>
+    </div>
+    <div class="control" data-switch="frontend.number_candidates"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">絵文字・顔文字の変換候補</div>
+      <div class="desc">「にこにこ」→「😊」「＼(^o^)／」などの候補を表示します。「えもじ」「かおもじ」と入力すると一覧から選べます。</div>
+    </div>
+    <div class="control" data-switch="frontend.emoji_candidates"></div>
+  </div>
+</div>
+</div>
+</section>
+
+<section class="page" data-page="symbols">
 <div class="card">
   <div class="row">
     <div class="text">
@@ -435,65 +530,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     <div class="control" data-switch="frontend.symbol_dictionary"></div>
   </div>
 </div>
-
-<h2>日付・時刻・数字・絵文字</h2>
-<div class="card">
-  <div class="row">
-    <div class="text">
-      <div class="title">日付・時刻の変換候補</div>
-      <div class="desc">「きょう」「いま」「1じかんご」などの読みから日付・時刻の候補を生成します。端末のローカル時刻を使用し、曜日は今日以降の直近の日付、週は月曜始まりとして計算します。</div>
-    </div>
-    <div class="control" data-switch="frontend.date_time_candidates"></div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">数字・計算の変換候補</div>
-      <div class="desc">数値・和暦・簡易計算・文字コードの変換候補を生成します（例: 1234 → 1,234／千二百三十四／壱阡弐百参拾四／12:34、じゅうに → 12、2025ねん → 令和7年、れいわ7ねん → 2025年、1+2= → 3、U+3042 → あ）。</div>
-    </div>
-    <div class="control" data-switch="frontend.number_candidates"></div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">絵文字・顔文字の変換候補</div>
-      <div class="desc">「にこにこ」→「😊」「＼(^o^)／」などの候補を表示します。「えもじ」「かおもじ」と入力すると一覧から選べます。</div>
-    </div>
-    <div class="control" data-switch="frontend.emoji_candidates"></div>
-  </div>
-</div>
-
-<h2>英日混在入力</h2>
-<div class="card">
-  <div class="row">
-    <div class="text">
-      <div class="title">小文字入力時の自動大文字化</div>
-      <div class="desc">英日混在入力モデルの使用時、小文字で入力した英単語の表記を自動調整します。「固有名詞」は辞書に基づき変換し（例: github → GitHub、iphone → iPhone）、「略語」は英単語として読めないつづり（pc → PC、sns → SNS、usb → USB）や ok・api・id などを大文字にします。word や apple など一般名詞としても使われる語はそのまま残します。</div>
-    </div>
-    <div class="control"><div class="segmented" id="name_case"></div></div>
-  </div>
-  <div class="row">
-    <div class="text">
-      <div class="title">英文の文頭を大文字にする</div>
-      <div class="desc">2 語以上の英文では文頭および . ! ? の直後を大文字にし、単独の i を I に変換します。また、文中の . や , を句読点に変換せずそのまま保持します。</div>
-    </div>
-    <div class="control" data-switch="frontend.sentence_case"></div>
-  </div>
-</div>
-
-<h2>読み補正モデル</h2>
-<div class="card">
-  <div class="row">
-    <div class="text">
-      <div class="title">補正候補を先頭に表示するしきい値</div>
-      <div class="desc">読み補正モデルが「元の読みより補正後の読みのほうが確かだ」と判断する基準値です。この値を超えたら補正後の変換を先頭に、この値以下なら 2 番目に表示します。値を下げるほど誤入力が自動補正されやすくなりますが、正しい読みが意図せず書き換わる場合も増えます（目安: 4〜5）。「既定」の値は 4 です。</div>
-    </div>
-    <div class="control">
-      <input type="range" id="corrector_threshold" min="0" max="15" step="0.5" data-default="4">
-      <span class="value" id="corrector_threshold_value"></span>
-      <button id="corrector_threshold_reset">既定に戻す</button>
-    </div>
-  </div>
-</div>
-
+<div class="group">
 <h2>文字列の置換</h2>
 <div class="card">
   <div class="row">
@@ -505,19 +542,38 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="reps" id="reps"></div>
 </div>
+</div>
+</section>
 
-<h2>アプリ別設定</h2>
+<section class="page" data-page="window" data-windows>
 <div class="card">
   <div class="row">
     <div class="text">
-      <div class="title">アプリごとの個別設定</div>
-      <div class="desc" data-android-text="パッケージ名（例: com.android.chrome）ごとに、開始時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。" data-linux-text="プログラム名（例: firefox、konsole）ごとに、起動時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。">実行ファイル名（例: code.exe）ごとに、起動時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。</div>
+      <div class="title">テーマ</div>
+      <div class="desc">「自動」を選ぶと、Windows のアプリモード（ライト／ダーク）に合わせます。</div>
     </div>
-    <div class="control"><button id="add_app">追加</button></div>
+    <div class="control"><div class="segmented" id="window_theme"></div></div>
   </div>
-  <div class="reps" id="apps"></div>
+  <div class="row" data-window-range="size_percent" data-min="80" data-max="200" data-step="10" data-unit="%">
+    <div class="text"><div class="title">ウィンドウサイズ</div></div>
+  </div>
+  <div class="row" data-window-range="font_pt" data-min="10" data-max="32" data-step="1" data-unit="px">
+    <div class="text"><div class="title">フォントサイズ</div></div>
+  </div>
+  <div class="row" data-window-range="font_weight" data-min="300" data-max="700" data-step="100" data-unit="">
+    <div class="text"><div class="title">フォントの太さ</div><div class="desc">400 が標準、700 が太字です。</div></div>
+  </div>
+  <div class="row" data-window-range="corner_radius" data-min="0" data-max="24" data-step="1" data-unit="px">
+    <div class="text"><div class="title">角の丸み</div></div>
+  </div>
+  <div class="row" data-window-range="opacity_percent" data-min="20" data-max="100" data-step="5" data-unit="%">
+    <div class="text"><div class="title">不透明度</div></div>
+  </div>
 </div>
+</section>
 
+<section class="page" data-page="dict">
+<div class="group">
 <h2>ユーザー辞書</h2>
 <div class="card">
   <div class="row">
@@ -542,8 +598,21 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
   </div>
 </div>
-
-<section data-desktop>
+</div>
+<div class="group" data-desktop>
+<h2>外部辞書</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">TSV ファイルを変換候補にする</div>
+      <div class="desc">UTF-8 の TSV ファイル（1 行に「読み&lt;タブ&gt;語」、# で始まる行は無視）の語を、読み全体に一致したときに変換候補の 2 番目以降へ追加します。ファイルを書き換えると約 1 秒以内に反映され、読めなかった場合は最後に読めた内容を使います。最大 32 ファイル・合計 20 万語、1 つの読みにつき 64 語までです。「前方一致も」を選ぶと、入力中の読みで始まる語を ↓ キーの予測候補にも出します。外部辞書の語は学習・予測の記録に使いません。</div>
+    </div>
+    <div class="control"><button id="add_ext">追加</button></div>
+  </div>
+  <div class="reps" id="exts"></div>
+</div>
+</div>
+<div class="group" data-desktop>
 <h2>辞書の検索</h2>
 <div class="card">
   <div class="row">
@@ -563,23 +632,10 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="reps" id="lookup_rows"></div>
 </div>
-</section>
-
-<section data-desktop>
-<h2>外部辞書</h2>
-<div class="card">
-  <div class="row">
-    <div class="text">
-      <div class="title">TSV ファイルを変換候補にする</div>
-      <div class="desc">UTF-8 の TSV ファイル（1 行に「読み&lt;タブ&gt;語」、# で始まる行は無視）の語を、読み全体に一致したときに変換候補の 2 番目以降へ追加します。ファイルを書き換えると約 1 秒以内に反映され、読めなかった場合は最後に読めた内容を使います。最大 32 ファイル・合計 20 万語、1 つの読みにつき 64 語までです。「前方一致も」を選ぶと、入力中の読みで始まる語を ↓ キーの予測候補にも出します。外部辞書の語は学習・予測の記録に使いません。</div>
-    </div>
-    <div class="control"><button id="add_ext">追加</button></div>
-  </div>
-  <div class="reps" id="exts"></div>
 </div>
 </section>
 
-<h2>学習・予測</h2>
+<section class="page" data-page="learning">
 <div class="card">
   <div class="row">
     <div class="text">
@@ -644,9 +700,22 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
   </div>
 </div>
+</section>
 
-<section data-desktop>
-<h2>書き直し</h2>
+<section class="page" data-page="apps">
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">アプリごとの個別設定</div>
+      <div class="desc" data-android-text="パッケージ名（例: com.android.chrome）ごとに、開始時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。" data-linux-text="プログラム名（例: firefox、konsole）ごとに、起動時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。">実行ファイル名（例: code.exe）ごとに、起動時の IME オン／オフや各機能の有効・無効を設定できます。「既定」を選ぶと全体設定に従います。なお、URL・メール・数値・パスワードなどの入力欄ではすべてのアプリで直接入力になります。</div>
+    </div>
+    <div class="control"><button id="add_app">追加</button></div>
+  </div>
+  <div class="reps" id="apps"></div>
+</div>
+</section>
+
+<section class="page" data-page="rewrite" data-desktop>
 <div class="card">
   <div class="row">
     <div class="text">
@@ -728,6 +797,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="note">書き直しモードでの変換時は、読み・変換結果（および有効時はカーソル前の文章）が選択した接続先へ送信されます。</div>
 </div>
 </section>
+
+<div class="meta foot">
+  <div class="path" data-version></div>
+  <div class="path" data-config-path></div>
+</div>
+</main>
+</div>
 
 <div class="modal" id="plan_notice" hidden>
   <div class="box">
@@ -821,12 +897,34 @@ for (const e of document.querySelectorAll("[data-android]")) e.hidden = !ANDROID
 for (const e of document.querySelectorAll("[data-android-text]")) {
   if (ANDROID) e.textContent = e.dataset.androidText;
 }
+const NAV = [...document.querySelectorAll(".nav button")];
+let currentPage = null;
+
+function showPage(id) {
+  const shown = NAV.filter((b) => !b.hidden);
+  const btn = shown.find((b) => b.dataset.page === id) ?? shown[0];
+  if (!btn) return;
+  const changed = currentPage !== btn.dataset.page;
+  currentPage = btn.dataset.page;
+  for (const b of NAV) b.setAttribute("aria-current", b === btn ? "page" : "false");
+  for (const p of document.querySelectorAll(".page")) {
+    p.classList.toggle("shown", p.dataset.page === currentPage);
+  }
+  $("page_title").textContent = btn.textContent;
+  try { history.replaceState(null, "", `#${currentPage}`); } catch (_) { }
+  if (changed) window.scrollTo(0, 0);
+}
+
+for (const b of NAV) b.addEventListener("click", () => showPage(b.dataset.page));
+showPage(location.hash.slice(1) || (ANDROID ? "setup" : "input"));
+
 function applyPlatform(p) {
   if (!p) return;
   platform = p;
   for (const e of document.querySelectorAll("[data-windows]")) {
     e.hidden = platform !== "windows";
   }
+  showPage(currentPage);
   if (!ANDROID && platform !== "windows") {
     $("romaji_path").placeholder = "/path/to/romaji.tsv";
     document.querySelector('[data-keys="toggle_keys"]').placeholder = "Zenkaku, Alt+Zenkaku, `, Alt+`";
@@ -1562,7 +1660,9 @@ window.setsuna = {
     }
     if (msg.type !== "state") return;
     applyPlatform(msg.platform);
-    $("version").textContent = msg.version ? `バージョン ${msg.version}` : "";
+    for (const e of document.querySelectorAll("[data-version]")) {
+      e.textContent = msg.version ? `バージョン ${msg.version}` : "";
+    }
     symbolKeys = msg.symbol_keys ?? [];
     learned = msg.learned;
     renderLearned();
@@ -1575,7 +1675,9 @@ window.setsuna = {
       cfg = msg.config;
       saved = JSON.stringify(cfg);
       canSave = !msg.load_error && msg.path !== null;
-      $("path").textContent = msg.path ? `設定ファイル: ${msg.path}` : "";
+      for (const e of document.querySelectorAll("[data-config-path]")) {
+        e.textContent = msg.path ? `設定ファイル: ${msg.path}` : "";
+      }
       const error = $("error");
       error.hidden = !msg.load_error;
       error.textContent = msg.load_error ? `設定ファイルを読み込めないため保存できません: ${msg.load_error}` : "";
