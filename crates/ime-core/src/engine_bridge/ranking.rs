@@ -7,23 +7,17 @@ use crate::engine_client::EngineResult;
 use super::state::{AltList, ALT_EARLY, ALT_MAX, NO_LEXICON_MARGIN};
 use super::EngineBridge;
 
-/// The IME's order of the engine's candidates (`lexicon` and `ngram` as
-/// the bridge has them; public for evaluations): those that spell the
-/// reading out first, by their scores with the character n-gram terms
-/// added (`[ngram]`: those sums become their scores, which the LM reranker
-/// then adds to) and, below the first of them, their lexicon costs taken
+/// The IME's order of the engine's candidates (`lexicon` as the bridge
+/// has it; public for evaluations): those that spell the
+/// reading out first, by their scores
+/// and, below the first of them, their lexicon costs taken
 /// off (`[lexicon]`, which also adds its own conversions and drops those far
 /// above the cheapest), then those that do not, in the
 /// engine's order and scored no higher than the others. A candidate that
 /// does not has lost a char or put a kana out of place (ゼロプラモデル for
-/// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE,
-/// and one the n-gram would favour, with fewer pairs to lose points on.
-pub fn order_candidates(
-    lexicon: Option<&crate::lexicon::Lexicon>,
-    ngram: Option<(&crate::char_ngram::CharNgram, f32, f32)>,
-    result: &mut EngineResult,
-) {
-    order_candidates_with(lexicon, ngram, result, true);
+/// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE.
+pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut EngineResult) {
+    order_candidates_with(lexicon, result, true);
 }
 
 /// `order_candidates`, with the lexicon's costs and conversions
@@ -35,7 +29,6 @@ pub fn order_candidates(
 /// need not wait for.
 pub(super) fn order_candidates_with(
     lexicon: Option<&crate::lexicon::Lexicon>,
-    ngram: Option<(&crate::char_ngram::CharNgram, f32, f32)>,
     result: &mut EngineResult,
     lexicon_costs: bool,
 ) {
@@ -75,7 +68,7 @@ pub(super) fn order_candidates_with(
         .map(|c| scored && crate::postprocess::mixes_numerals(c))
         .collect();
     let any_mixed = mixed.iter().any(|&m| m);
-    if rest.is_empty() && !any_mixed && !(scored && (ngram.is_some() || ranking.is_some())) {
+    if rest.is_empty() && !any_mixed && !(scored && ranking.is_some()) {
         return;
     }
     let mut scores = result.scores.clone();
@@ -86,18 +79,6 @@ pub(super) fn order_candidates_with(
     }
     if any_mixed {
         order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-    }
-    if let (Some((table, w2, w3)), true) = (ngram, scored && order.len() >= 2) {
-        let cands: Vec<String> = order
-            .iter()
-            .map(|&i| result.candidates[i].clone())
-            .collect();
-        let own: Vec<f32> = order.iter().map(|&i| scores[i]).collect();
-        let (by, total) = table.rescore(&result.context, &cands, &own, w2, w3);
-        for (k, &i) in order.iter().enumerate() {
-            scores[i] = total[k];
-        }
-        order = by.iter().map(|&k| order[k]).collect();
     }
     if let (Some(lex), true) = (ranking.filter(|_| lexicon_costs), scored) {
         // the model's top as ordered so far stays first: the lexicon's costs
@@ -229,7 +210,7 @@ fn drop_far_below_top(result: &mut EngineResult) {
 
 impl EngineBridge {
     /// The engine's candidates in the IME's order (`order_candidates`),
-    /// with this bridge's lexicon and n-gram.
+    /// with this bridge's lexicon.
     pub(super) fn order_engine_result(&self, result: &mut EngineResult) {
         self.order_engine_result_with(result, true);
     }
@@ -237,11 +218,7 @@ impl EngineBridge {
     /// `order_engine_result`, with or without the lexicon's costs
     /// (`order_candidates_with`).
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, lexicon_costs: bool) {
-        let ngram = self
-            .ngram
-            .as_ref()
-            .map(|(t, w2, w3)| (t.as_ref(), *w2, *w3));
-        order_candidates_with(self.lexicon.as_deref(), ngram, result, lexicon_costs);
+        order_candidates_with(self.lexicon.as_deref(), result, lexicon_costs);
     }
 
     /// Whether the lexicon's costs would change the order of a result: a

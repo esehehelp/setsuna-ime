@@ -862,7 +862,6 @@ impl SetsunaTextService_Impl {
             inner
                 .engine
                 .set_learning(setsuna_core::learning::Learning::open(&cfg.learning));
-            inner.engine.set_ngram(&cfg.ngram);
             inner.engine.set_lexicon(&cfg.lexicon);
             // the candidates hidden with Ctrl+Delete are a file of the
             // user's profile written with what was typed: none on a secure

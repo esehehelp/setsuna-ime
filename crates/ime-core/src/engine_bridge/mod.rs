@@ -195,9 +195,6 @@ pub struct EngineBridge {
     client: Option<Box<dyn EngineClient>>,
     /// The rewriter; `None` when rewriting is off.
     rewriter: Option<Box<dyn RewriteClient>>,
-    /// The character n-gram table and its bigram and trigram weights
-    /// (`[ngram]`); `None` when off.
-    ngram: Option<(Arc<crate::char_ngram::CharNgram>, f32, f32)>,
     /// The reading lexicon (`[lexicon]`): off without a file.
     lexicon: Option<Arc<crate::lexicon::Lexicon>>,
     /// `None`: `[frontend] symbol_dictionary = false`.
@@ -235,7 +232,6 @@ impl EngineBridge {
             live_rtt_ms: 0.0,
             client,
             rewriter: None,
-            ngram: None,
             lexicon: None,
             symbol_dict: frontend
                 .symbol_dictionary
@@ -468,7 +464,6 @@ impl EngineBridge {
     pub fn reset_preserving_client(&mut self, frontend: &crate::config::FrontendCfg) {
         let counter = self.req_counter.load(Ordering::Relaxed);
         let client = self.client.take();
-        let ngram = self.ngram.take();
         let rewriter = self.rewriter.take();
         let rewrite_mode = self.cfg.rewrite_mode;
         let (page_size, digit_select, live) = (
@@ -480,23 +475,11 @@ impl EngineBridge {
         self.req_counter.store(counter, Ordering::Relaxed);
         self.invalidate_engine_results();
         self.set_candidate_paging(page_size, digit_select);
-        self.ngram = ngram;
         self.rewriter = rewriter;
         self.cfg.rewrite_mode = rewrite_mode && self.rewriter.is_some();
         if frontend.live_conversion.is_none() {
             self.cfg.live_conversion = live;
         }
-    }
-
-    /// Reorder the engine's candidates by character n-gram scores as
-    /// `[ngram]` says (off without a table, or when it does not load).
-    pub fn set_ngram(&mut self, cfg: &crate::config::NgramCfg) {
-        self.ngram = cfg
-            .table
-            .as_deref()
-            .filter(|p| !p.is_empty())
-            .and_then(crate::char_ngram::shared)
-            .map(|t| (t, cfg.bigram_weight, cfg.trigram_weight));
     }
 
     /// Score the engine's candidates by the reading lexicon as `[lexicon]`

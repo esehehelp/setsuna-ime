@@ -11,7 +11,6 @@
 
 pub mod bunsetsu;
 pub mod char_forms;
-pub mod char_ngram;
 pub mod child_daemon;
 pub mod composing_text;
 pub mod config;

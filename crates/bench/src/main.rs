@@ -434,7 +434,7 @@ fn rank(run: &std::path::Path, lexicons: &[String], items: Option<&std::path::Pa
                     scores: scores.clone(),
                     ..Default::default()
                 };
-                order_candidates(l.as_ref(), None, &mut r);
+                order_candidates(l.as_ref(), &mut r);
                 right[k] += usize::from(r.candidates.first().is_some_and(|c| refs.contains(c)));
                 lists.insert(
                     name.clone(),

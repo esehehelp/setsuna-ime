@@ -177,7 +177,6 @@ impl Session {
         crate::diagnostics::set_log_typed_text(cfg.diagnostics.log_typed_text);
         let mut bridge = EngineBridge::with_frontend(client, &cfg.frontend);
         bridge.set_learning(Learning::open(&cfg.learning));
-        bridge.set_ngram(&cfg.ngram);
         bridge.set_lexicon(&cfg.lexicon);
         bridge.set_hidden(crate::hidden::Hidden::open());
         bridge.set_pinned(crate::pinned::Pinned::open());
@@ -215,7 +214,6 @@ impl Session {
             None => self.bridge.reset_preserving_client(&cfg.frontend),
         }
         self.bridge.set_learning(Learning::open(&cfg.learning));
-        self.bridge.set_ngram(&cfg.ngram);
         self.bridge.set_lexicon(&cfg.lexicon);
         self.bridge.set_hidden(crate::hidden::Hidden::open());
         self.bridge.set_pinned(crate::pinned::Pinned::open());

@@ -45,7 +45,8 @@ pub struct Config {
     pub learning: LearningCfg,
     #[serde(default, skip_serializing)]
     pub rerank: serde::de::IgnoredAny,
-    pub ngram: NgramCfg,
+    #[serde(default, skip_serializing)]
+    pub ngram: serde::de::IgnoredAny,
     pub lexicon: LexiconCfg,
     pub rewriter: RewriterCfg,
     /// `[diagnostics]`, written only when something in it is on.
@@ -63,7 +64,7 @@ impl Default for Config {
             frontend: FrontendCfg::default(),
             learning: LearningCfg::default(),
             rerank: serde::de::IgnoredAny,
-            ngram: NgramCfg::default(),
+            ngram: serde::de::IgnoredAny,
             lexicon: LexiconCfg::default(),
             rewriter: RewriterCfg::default(),
             diagnostics: DiagnosticsCfg::default(),
@@ -221,7 +222,7 @@ impl Config {
     /// the installer's list beside the IME, which only administrators can
     /// write. The engine's files are always the installed ones (none: found
     /// beside the IME); an optional feature (the analyzer, mixed input, the
-    /// dictionaries, the n-gram) stays as this config turns it
+    /// dictionaries) stays as this config turns it
     /// on or off, on with the installed file or off when none is installed.
     pub fn with_installed_files(mut self, installed: &Config) -> Config {
         fn on<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>, off: impl Fn(&T) -> bool) {
@@ -254,7 +255,6 @@ impl Config {
         on(&mut f.mixed_model, &i.mixed_model, empty);
         on(&mut f.name_dictionary_file, &i.name_dictionary_file, empty);
         f.external_dictionaries = i.external_dictionaries.clone();
-        on(&mut self.ngram.table, &installed.ngram.table, empty);
         on(&mut self.lexicon.file, &installed.lexicon.file, empty);
         self.rewriter.exe = installed.rewriter.exe.clone();
         self
@@ -907,23 +907,6 @@ pub fn symbols_in_width(
     out
 }
 
-/// Character n-gram scores added to the engine's (`char_ngram`): the
-/// engine's candidates are reordered by them before anything else sees the
-/// list, the LM reranker included.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct NgramCfg {
-    /// The table (`CHNGRAM1`, counted from the training text). Unset or
-    /// empty: off.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub table: Option<String>,
-    /// Weight of `Σ min(0, PMI)` over the candidate's adjacent chars.
-    pub bigram_weight: f32,
-    /// Weight of `Σ min(0, PMI)` over its triples (a pair and the char
-    /// after it).
-    pub trigram_weight: f32,
-}
-
 /// `[diagnostics]`: what the IME's logs hold (`diagnostics`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -950,17 +933,6 @@ pub struct LexiconCfg {
     /// The compiled lexicon (`LEXICON1`). Unset or empty: off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
-}
-
-impl Default for NgramCfg {
-    fn default() -> Self {
-        // picked on the distributed model's wiki-fresh conversions
-        Self {
-            table: None,
-            bigram_weight: 0.7,
-            trigram_weight: 0.5,
-        }
-    }
 }
 
 /// The rewriter (`setsuna-rewrite daemon`): an OpenAI model, or one behind
@@ -1153,6 +1125,7 @@ impl Config {
             doc.remove("apps");
         }
         doc.remove("rerank");
+        doc.remove("ngram");
         if self.frontend.external_dictionaries.is_empty() {
             if let Some(frontend) = doc.get_mut("frontend").and_then(|f| f.as_table_like_mut()) {
                 frontend.remove("external_dictionaries");
@@ -1364,15 +1337,6 @@ impl Config {
              # wherever their reading recurs next to the same reading chars.\n\
              words = {learning_words}\n\
              \n\
-             [ngram]\n\
-             # Character bigram / trigram counts of text: a candidate joining\n\
-             # chars rarer than chance (博紙 for はくし) moves down. Off while no\n\
-             # table is set.\n\
-             # table = \"C:/path/to/chars.ngram\"\n\
-             # Weights of the bigram and trigram terms against the converter's score.\n\
-             bigram_weight = {ngram_bigram:?}\n\
-             trigram_weight = {ngram_trigram:?}\n\
-             \n\
              [lexicon]\n\
              # Reading lexicon: candidates are scored by the words text uses,\n\
              # and the model's near-misses (続頭 for ぞくとう) dropped. Off while\n\
@@ -1411,8 +1375,6 @@ impl Config {
             learning_strength = d.learning.strength,
             learning_threshold = d.learning.similarity_threshold,
             learning_words = d.learning.words,
-            ngram_bigram = d.ngram.bigram_weight,
-            ngram_trigram = d.ngram.trigram_weight,
             rewriter_enabled = d.rewriter.enabled,
             rewriter_provider = d.rewriter.provider.as_str(),
             rewriter_context = d.rewriter.send_context,
@@ -1633,17 +1595,21 @@ mixed_model = \"C:/p/mixed\"
     /// on: a config saved with it off stays readable by the builds before it.
     #[test]
     fn a_retired_section_is_read_and_left_out_when_saved() {
-        let path = std::env::temp_dir().join(format!("setsuna-retired-{}.toml", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("setsuna-retired-{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "[rerank]\nmanifest = \"C:/m.json\"\nidle_ms = 120\n\n[frontend]\nprediction = false\n",
+            "[rerank]\nmanifest = \"C:/m.json\"\nidle_ms = 120\n\n[ngram]\nbigram_weight = 0.7\n\n[frontend]\nprediction = false\n",
         )
         .unwrap();
         let cfg = Config::load_from_path(&path).unwrap();
         assert!(!cfg.frontend.prediction);
         cfg.save_to_path(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("rerank"), "{text}");
+        assert!(
+            !text.contains("rerank") && !text.contains("ngram"),
+            "{text}"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
