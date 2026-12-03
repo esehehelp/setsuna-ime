@@ -1742,6 +1742,39 @@ fn backspace_leaves_a_letter_gone_back_to_romaji_to_it() {
 }
 
 #[test]
+fn backspace_takes_the_last_word_of_a_run_its_chars_do_not_split() {
+    let table = "学\tがく\t10.0\tnoun\n校\tこう\t10.0\tnoun\n明日\tあした\t8.0\tnoun\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-run-of-words-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_lexicon(&crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    });
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "asitagakkou");
+    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id,
+        reading,
+        candidates: vec!["明日学校".into()],
+        reading_pos: vec![vec![0, 2, 3, 5]],
+        ..Default::default()
+    });
+    bridge.apply_async_result();
+    assert_eq!(
+        preedit(&bridge.handle_backspace().actions).unwrap(),
+        "明日学"
+    );
+    assert_eq!(bridge.composing.hiragana(), "あしたがっ");
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "明日");
+    assert_eq!(bridge.composing.hiragana(), "あした");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn backspace_again_takes_the_reading_starts_the_engine_gave() {
     // 東京都庁 placed by the engine; what is left keeps its starts
     // though the shorter reading's list has none
@@ -2484,8 +2517,32 @@ fn left_on_a_live_conversion_edits_its_segments_instead_of_bringing_the_kana_bac
 /// `ashitae` typed and its conversion in, the chars of each candidate at
 /// あした and え, with these scores.
 fn live_ashitae(scores: &[f32]) -> (EngineBridge, Vec<Action>) {
+    live_ashitae_analyzed(scores, true)
+}
+
+fn live_ashitae_analyzed(scores: &[f32], analyzed: bool) -> (EngineBridge, Vec<Action>) {
     let (mut bridge, mock) = bridge_with_mock();
-    type_str(&mut bridge, "ashitae");
+    if analyzed {
+        let noun =
+            |surface: &str, start: usize, end: usize, reading: &str| crate::engine_client::Word {
+                surface: surface.into(),
+                start,
+                end,
+                reading: Some(reading.into()),
+                pos: "名詞".into(),
+                pos2: "普通名詞".into(),
+                ..Default::default()
+            };
+        mock.state.analyses.borrow_mut().insert(
+            "明日絵".into(),
+            vec![noun("明日", 0, 2, "あした"), noun("絵", 2, 3, "え")],
+        );
+    }
+    type_str(&mut bridge, "ashita");
+    mock.set_result("あした", &["明日"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "明日");
+    type_str(&mut bridge, "e");
     let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
     *mock.state.next.borrow_mut() = Some(EngineResult {
         req_id,
@@ -2500,30 +2557,64 @@ fn live_ashitae(scores: &[f32]) -> (EngineBridge, Vec<Action>) {
 }
 
 #[test]
-fn live_conversion_holds_a_noun_end_back_for_a_kana_one_close_to_it() {
-    // 明日え within the penalty of 明日絵: shown, and what Enter commits
-    let close = [-0.87, -1.23, -2.2];
-    let (mut bridge, actions) = live_ashitae(&close);
+fn live_conversion_shows_the_open_last_segment_as_typed_until_typing_pauses() {
+    let scores = [-0.1, -4.0, -5.0];
+    let (mut bridge, actions) = live_ashitae(&scores);
     assert_eq!(preedit(&actions).as_deref(), Some("明日え"));
+    assert!(bridge.deferred_for().is_some());
     let out = bridge.handle_enter();
     assert!(
         out.actions
             .iter()
-            .any(|a| matches!(a, Action::Commit { text } if text == "明日え")),
+            .any(|a| matches!(a, Action::Commit { text } if text == "明日絵")),
         "{:?}",
         out.actions
     );
-    // Space converts: the model's first
-    let (mut bridge, _) = live_ashitae(&close);
+    let (mut bridge, _) = live_ashitae(&scores);
     let out = bridge.handle_space();
     assert_eq!(preedit(&out.actions).as_deref(), Some("明日絵"));
-    // ← edits the conversion shown
-    let (mut bridge, _) = live_ashitae(&close);
-    let out = bridge.handle_move_cursor(-1);
-    assert_eq!(segments_shown(&out.actions).0.concat(), "明日え");
-    // the model surer of its noun than that: it stays
-    let (_, actions) = live_ashitae(&[-0.1, -4.0, -5.0]);
+    let (mut bridge, _) = live_ashitae(&scores);
+    assert!(bridge.tick().is_empty());
+    if let Some((_, _, at)) = bridge.comp.end_reveal.as_mut() {
+        *at = Instant::now();
+    }
+    assert_eq!(preedit(&bridge.tick()).as_deref(), Some("明日絵"));
+    assert_eq!(bridge.live_preedit(), "明日絵");
+    let (_, actions) = live_ashitae_analyzed(&scores, false);
     assert_eq!(preedit(&actions).as_deref(), Some("明日絵"));
+}
+
+#[test]
+fn the_held_end_starts_after_what_is_shown_converted_already() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let noun =
+        |surface: &str, start: usize, end: usize, reading: &str| crate::engine_client::Word {
+            surface: surface.into(),
+            start,
+            end,
+            reading: Some(reading.into()),
+            pos: "名詞".into(),
+            pos2: "普通名詞".into(),
+            ..Default::default()
+        };
+    mock.state.analyses.borrow_mut().insert(
+        "明日絵".into(),
+        vec![noun("明日", 0, 2, "あした"), noun("絵", 2, 3, "え")],
+    );
+    type_str(&mut bridge, "ashitae");
+    mock.set_aligned("あしたえ", &["明日絵"], &[&[0, 0, 3]]);
+    assert_eq!(
+        preedit(&bridge.apply_async_result()).as_deref(),
+        Some("あしたえ")
+    );
+}
+
+#[test]
+fn backspace_on_the_held_end_takes_the_last_kana_typed() {
+    let (mut bridge, _) = live_ashitae(&[-0.1, -4.0, -5.0]);
+    assert_eq!(bridge.live_preedit(), "明日え");
+    assert_eq!(preedit(&bridge.handle_backspace().actions).unwrap(), "明日");
+    assert_eq!(bridge.composing.hiragana(), "あした");
 }
 
 #[test]
@@ -4211,7 +4302,7 @@ fn composition_state_clear_resets_all_transient_fields() {
             reading: "きょう".into(),
             ..Default::default()
         }),
-        end_held: Some(("きょう".into(), "今日".into())),
+        end_reveal: Some(("きょう".into(), "今日".into(), Instant::now())),
         live_out: Some((1, "きょう".into())),
         last_segment_due: true,
         list_scores: HashMap::from([("今日".into(), -1.0)]),
@@ -4238,7 +4329,7 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.alt.is_none());
     assert!(comp.rewrite.is_none());
     assert!(comp.unfinished.is_none());
-    assert!(comp.end_held.is_none());
+    assert!(comp.end_reveal.is_none());
     assert!(comp.live_out.is_none());
     assert!(!comp.last_segment_due);
     assert!(comp.list_scores.is_empty());

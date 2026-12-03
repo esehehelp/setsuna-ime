@@ -100,13 +100,6 @@ impl EngineBridge {
             if !current_hira.starts_with(&result.reading) {
                 return Vec::new();
             }
-            self.hold_noun_end(
-                &result.reading,
-                &mut result.candidates,
-                &raw,
-                &result.scores,
-                &starts,
-            );
             let top = result.candidates.first().cloned().unwrap_or_default();
             if top.is_empty() {
                 return Vec::new();
@@ -549,6 +542,10 @@ impl EngineBridge {
         if !finished.is_empty() {
             return finished;
         }
+        let revealed = self.reveal_end();
+        if !revealed.is_empty() {
+            return revealed;
+        }
         self.uncertain_marks()
     }
 
@@ -580,13 +577,6 @@ impl EngineBridge {
         let mut starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
         self.comp.list_scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
         self.comp.corrected_reading = result.corrected_reading.clone();
-        // the noun end held while typing stays held (the conversion shown
-        // goes on first), and Space still finds the model's first
-        let held = self.comp.end_held.take();
-        self.hold_noun_end(&result.reading, &mut list, &raw, &result.scores, &starts);
-        if self.comp.end_held.is_none() && keep_shown {
-            self.comp.end_held = held.filter(|(r, _)| *r == result.reading);
-        }
         let other = !list.is_empty() && list.first() != shown.as_ref();
         if let (true, true, Some(top)) = (other, keep_shown, &shown) {
             list.retain(|c| c != top);

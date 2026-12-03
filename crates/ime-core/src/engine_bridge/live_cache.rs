@@ -2,8 +2,9 @@
 //! and shown-character Backspace handling.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase, LIVE_MIN_DISPATCH_CHARS, NOUN_END_PENALTY};
+use super::state::{consumed, Phase, ANALYSIS_WAIT, END_REVEAL_IDLE, LIVE_MIN_DISPATCH_CHARS};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -31,6 +32,9 @@ impl EngineBridge {
         };
         if self.comp.kept.as_ref().is_some_and(|(r, _, _)| *r != hira) {
             self.comp.kept = None;
+        }
+        if let Some((_, _, at)) = self.comp.end_reveal.as_mut() {
+            *at = Instant::now() + END_REVEAL_IDLE;
         }
         if hira.is_empty() {
             self.comp.last_applied_reading.clear();
@@ -206,7 +210,9 @@ impl EngineBridge {
         let dict = self.user_dict();
         let shortcut = |c: &String| dict.as_ref().is_some_and(|d| d.is_shortcut(reading, c));
         let top = list.first().cloned().unwrap_or_default();
+        let shown = self.live_preedit();
         self.comp.cached_prefix_reading = reading.to_string();
+        self.comp.end_reveal = None;
         if shortcut(&top) {
             self.comp.cached_prefix_kanji = list
                 .iter()
@@ -214,82 +220,114 @@ impl EngineBridge {
                 .cloned()
                 .unwrap_or_else(|| reading.to_string());
             self.comp.cached_shortcut = Some(top);
+        } else if let Some((held, starts)) = self.held_end(reading, &top, &shown) {
+            if self.comp.list_reading == reading {
+                self.comp.list_starts.insert(held.clone(), starts);
+            }
+            self.comp.cached_prefix_kanji = held;
+            self.comp.cached_shortcut = None;
+            self.comp.end_reveal =
+                Some((reading.to_string(), top, Instant::now() + END_REVEAL_IDLE));
         } else {
             self.comp.cached_prefix_kanji = top;
             self.comp.cached_shortcut = None;
         }
     }
 
-    /// Live conversion: a candidate of `list` ending in kana goes first in
-    /// place of the model's first ending in a noun (明日え for 明日絵),
-    /// when it keeps all that first has before its last unit and scores
-    /// within `NOUN_END_PENALTY` of it, so the end of what
-    /// is being typed does not keep changing. `raw` and `scores` are the
-    /// engine's candidates and their scores. A first of a single unit
-    /// (東京), one the engine did not give (learned, the user
-    /// dictionary's), one ending in punctuation (天気。) and what Backspace
-    /// kept stay. Space puts the model's first back (`model_first`).
-    pub(super) fn hold_noun_end(
-        &mut self,
-        reading: &str,
-        list: &mut Vec<String>,
-        raw: &[String],
-        scores: &[f32],
-        starts: &HashMap<String, Vec<usize>>,
-    ) {
-        self.comp.end_held = None;
-        let penalty = NOUN_END_PENALTY;
-        if !self.cfg.live_conversion
-            || list.len() < 2
-            || scores.len() != raw.len()
-            || self
-                .comp
-                .kept
-                .as_ref()
-                .is_some_and(|(r, _, _)| r == reading)
+    fn held_end(&self, reading: &str, top: &str, shown: &str) -> Option<(String, Vec<usize>)> {
+        if self
+            .comp
+            .kept
+            .as_ref()
+            .is_some_and(|(r, _, _)| r == reading)
         {
-            return;
+            return None;
         }
-        let score = |c: &str| raw.iter().position(|r| r == c).map(|i| scores[i]);
-        let top = list[0].clone();
-        let Some(top_score) = score(&top) else {
-            return;
-        };
-        if !ends_in_noun(&top) {
-            return;
-        }
-        let Some(before) = before_last_unit(reading, &top, starts.get(&top)) else {
-            return;
-        };
-        if before.is_empty() {
-            return;
-        }
-        let best = list
+        let words = self
+            .client
+            .as_ref()?
+            .analyze(&[top.to_string()], ANALYSIS_WAIT)?
+            .pop()?;
+        let starts = self
+            .comp
+            .list_starts
+            .get(top)
+            .cloned()
+            .or_else(|| crate::segments::char_starts(reading, top, None))?;
+        let (fixed, segments) = crate::bunsetsu::cut(top, reading, &words, &starts)?;
+        let last = segments.last()?;
+        let tail: Vec<&crate::engine_client::Word> =
+            words.iter().filter(|w| w.start >= last.text.0).collect();
+        let open = tail
             .iter()
-            .enumerate()
-            .skip(1)
-            .filter(|(_, c)| c.len() > before.len() && c.starts_with(&before) && !ends_in_noun(c))
-            .filter_map(|(i, c)| score(c).map(|s| (i, s)))
-            .filter(|&(_, s)| s > top_score - penalty)
-            .max_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((i, _)) = best {
-            let c = list.remove(i);
-            list.insert(0, c);
-            self.comp.end_held = Some((reading.to_string(), top));
+            .rposition(|w| CLOSING.contains(&w.pos.as_str()))
+            .map_or(&tail[..], |i| &tail[i + 1..]);
+        let kept = top
+            .chars()
+            .zip(shown.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let n = reading.chars().count();
+        let word_at = crate::bunsetsu::word_starts(&words, reading)?;
+        let (from, at) = match open.iter().position(|w| w.start >= kept) {
+            Some(k) => {
+                let w = open[k];
+                let i = words.iter().position(|x| x.start == w.start)?;
+                (w.start, *word_at.get(i)?)
+            }
+            None => {
+                let w = open.iter().find(|w| w.start < kept && kept < w.end)?;
+                let i = words.iter().position(|x| x.start == w.start)?;
+                let (a, b) = (*word_at.get(i)?, word_at.get(i + 1).copied().unwrap_or(n));
+                let read: String = reading.chars().skip(a).take(b.saturating_sub(a)).collect();
+                let split = self.lexicon.as_ref()?.split_reading(&w.surface, &read)?;
+                (kept, a + *split.get(kept - w.start)?)
+            }
+        };
+        if !top.chars().skip(from).any(is_converted)
+            || at > n
+            || fixed[..from].iter().any(|&s| s > at)
+        {
+            return None;
         }
+        let typed: String = reading.chars().skip(at).collect();
+        let held: String = top.chars().take(from).chain(typed.chars()).collect();
+        if held == top {
+            return None;
+        }
+        let held_starts = fixed[..from].iter().copied().chain(at..n).collect();
+        Some((held, held_starts))
     }
 
-    /// The live list of `reading` with the model's first back first, where
-    /// a candidate ending in kana went before it (`hold_noun_end`): Space
-    /// converts.
-    pub(super) fn model_first(&mut self, reading: &str, mut list: Vec<String>) -> Vec<String> {
-        if let Some((_, top)) = self.comp.end_held.take().filter(|(r, _)| r == reading) {
-            if let Some(i) = list.iter().position(|c| *c == top) {
-                let c = list.remove(i);
-                list.insert(0, c);
-            }
+    pub(super) fn reveal_end(&mut self) -> Vec<Action> {
+        let due = self
+            .comp
+            .end_reveal
+            .as_ref()
+            .is_some_and(|(_, _, at)| Instant::now() >= *at);
+        if !due {
+            return Vec::new();
         }
-        list
+        let Some((reading, top, _)) = self.comp.end_reveal.take() else {
+            return Vec::new();
+        };
+        if !matches!(self.phase, Phase::Composing { .. })
+            || self.comp.cached_prefix_reading != reading
+            || self.comp.cached_shortcut.is_some()
+        {
+            return Vec::new();
+        }
+        self.comp.cached_prefix_kanji = top;
+        vec![Action::UpdatePreedit {
+            text: self.live_preedit(),
+        }]
+    }
+
+    pub(super) fn end_reveal_for(&self) -> Option<Duration> {
+        self.comp
+            .end_reveal
+            .as_ref()
+            .map(|(_, _, at)| at.saturating_duration_since(Instant::now()))
     }
 
     /// A provisional whole reading, never a stale candidate for a different
@@ -552,7 +590,11 @@ fn split_runs(lex: &crate::lexicon::Lexicon, reading: &str, text: &str, starts: 
         if j - i > 1 && starts[i] < end {
             let run: String = t[i..j].iter().collect();
             let read: String = r[starts[i]..end].iter().collect();
-            match lex.split_reading(&run, &read).filter(|s| s.len() == j - i) {
+            match lex
+                .split_reading(&run, &read)
+                .or_else(|| lex.split_words(&run, &read))
+                .filter(|s| s.len() == j - i)
+            {
                 Some(split) => {
                     for (k, s) in split.into_iter().enumerate() {
                         starts[i + k] = starts[i] + s;
@@ -581,76 +623,8 @@ fn is_kanji(c: char) -> bool {
     matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆' | 'ヶ')
 }
 
-/// Whether `text` ends in a noun: a kanji, katakana, digit or letter last
-/// (a long-vowel mark goes with the char before it, すげー ends in kana).
-/// Hiragana, punctuation and symbols are no noun (天気。, 「天気」).
-fn ends_in_noun(text: &str) -> bool {
-    text.chars()
-        .rev()
-        .find(|c| !matches!(c, 'ー' | '〜' | '～'))
-        .is_some_and(|c| c.is_alphanumeric() && !matches!(c, 'ぁ'..='ゖ' | 'ゝ' | 'ゞ'))
-}
+const CLOSING: [&str; 3] = ["助詞", "助動詞", "補助記号"];
 
-/// What `text` has before its last unit: the chars sharing its last
-/// reading start (敗 of 今日敗), with the katakana before them where they
-/// are katakana (a katakana word is placed a char a unit: コーヒー). The
-/// starts are the list's, else the kana anchors; `None` when they cannot
-/// be had.
-fn before_last_unit(reading: &str, text: &str, starts: Option<&Vec<usize>>) -> Option<String> {
-    let chars: Vec<char> = text.chars().collect();
-    let starts = match starts {
-        Some(s) => s.clone(),
-        None => crate::segments::char_starts(reading, text, None)?,
-    };
-    if chars.is_empty() || !starts_fit(&starts, text, reading.chars().count()) {
-        return None;
-    }
-    let last = *starts.last()?;
-    let mut k = starts.iter().rposition(|&s| s != last).map_or(0, |i| i + 1);
-    let katakana = |c: char| matches!(c, 'ァ'..='ヺ' | 'ー');
-    if chars[k..].iter().all(|&c| katakana(c)) {
-        while k > 0 && katakana(chars[k - 1]) {
-            k -= 1;
-        }
-    }
-    Some(chars[..k].iter().collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{before_last_unit, ends_in_noun};
-
-    #[test]
-    fn a_noun_end_is_a_kanji_katakana_digit_or_letter_last() {
-        for t in ["明日絵", "会議の資料", "コーヒー", "100", "Windows", "人々"] {
-            assert!(ends_in_noun(t), "{t}");
-        }
-        for t in [
-            "明日え",
-            "天気。",
-            "天気、",
-            "天気！",
-            "天気？",
-            "「天気」",
-            "すげー",
-            "",
-        ] {
-            assert!(!ends_in_noun(t), "{t}");
-        }
-    }
-
-    #[test]
-    fn the_last_unit_is_the_chars_sharing_the_last_start() {
-        let unit = |r: &str, t: &str, s: &[usize]| before_last_unit(r, t, Some(&s.to_vec()));
-        assert_eq!(
-            unit("きょうはい", "今日敗", &[0, 0, 3]).as_deref(),
-            Some("今日")
-        );
-        assert_eq!(unit("とうきょう", "東京", &[0, 0]).as_deref(), Some(""));
-        assert_eq!(
-            unit("きょうはこーひー", "今日はコーヒー", &[0, 0, 3, 4, 5, 6, 7]).as_deref(),
-            Some("今日は")
-        );
-        assert_eq!(unit("あした", "明日", &[0, 9]), None);
-    }
+fn is_converted(c: char) -> bool {
+    is_kanji(c) || matches!(c, 'ァ'..='ヺ')
 }

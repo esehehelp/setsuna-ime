@@ -666,8 +666,33 @@ impl Lexicon {
         if n == 0 || m < n {
             return None;
         }
-        // each char's readings (chars) and costs
-        let mut options: Vec<Vec<(Vec<char>, f32)>> = Vec::with_capacity(n);
+        let options = self.char_readings(&t);
+        // best[i][j]: the cheapest split of t[..i] over r[..j], with its starts
+        let mut best: Vec<Vec<Option<(f32, Vec<usize>)>>> = vec![vec![None; m + 1]; n + 1];
+        best[0][0] = Some((0.0, Vec::new()));
+        for i in 0..n {
+            for j in 0..m {
+                let Some((cost, starts)) = best[i][j].clone() else {
+                    continue;
+                };
+                for (w, c) in &options[i] {
+                    let k = j + w.len();
+                    if w.is_empty() || k > m || r[j..k] != w[..] {
+                        continue;
+                    }
+                    if best[i + 1][k].as_ref().is_none_or(|b| cost + c < b.0) {
+                        let mut s = starts.clone();
+                        s.push(j);
+                        best[i + 1][k] = Some((cost + c, s));
+                    }
+                }
+            }
+        }
+        best[n][m].take().map(|(_, s)| s)
+    }
+
+    fn char_readings(&self, t: &[char]) -> Vec<Vec<(Vec<char>, f32)>> {
+        let mut options: Vec<Vec<(Vec<char>, f32)>> = Vec::with_capacity(t.len());
         for (i, &c) in t.iter().enumerate() {
             let mut o: Vec<(Vec<char>, f32)> = if c == '々' && i > 0 {
                 options[i - 1].clone()
@@ -692,28 +717,60 @@ impl Lexicon {
             }
             options.push(o);
         }
-        // best[i][j]: the cheapest split of t[..i] over r[..j], with its starts
-        let mut best: Vec<Vec<Option<(f32, Vec<usize>)>>> = vec![vec![None; m + 1]; n + 1];
-        best[0][0] = Some((0.0, Vec::new()));
+        options
+    }
+
+    pub fn split_words(&self, text: &str, reading: &str) -> Option<Vec<usize>> {
+        let t: Vec<char> = text.chars().collect();
+        let r: Vec<char> = reading.chars().collect();
+        let (n, m) = (t.len(), r.len());
+        if n == 0 || m == 0 {
+            return None;
+        }
+        let chars = self.char_readings(&t);
+        let words: Vec<Vec<(usize, Vec<char>, f32)>> = (0..n)
+            .map(|i| {
+                (i + 2..=n)
+                    .flat_map(|k| {
+                        let piece: String = t[i..k].iter().collect();
+                        self.get(&piece)
+                            .iter()
+                            .map(|e| (k, e.reading.chars().collect(), e.cost))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+            .collect();
+        type Split = (usize, f32, Vec<usize>);
+        let mut best: Vec<Vec<Option<Split>>> = vec![vec![None; m + 1]; n + 1];
+        best[0][0] = Some((0, 0.0, Vec::new()));
         for i in 0..n {
             for j in 0..m {
-                let Some((cost, starts)) = best[i][j].clone() else {
+                let Some((joined, cost, starts)) = best[i][j].clone() else {
                     continue;
                 };
-                for (w, c) in &options[i] {
-                    let k = j + w.len();
-                    if w.is_empty() || k > m || r[j..k] != w[..] {
+                let steps = chars[i]
+                    .iter()
+                    .map(|(w, c)| (i + 1, w, *c))
+                    .chain(words[i].iter().map(|(k, w, c)| (*k, w, *c)));
+                for (k, w, c) in steps {
+                    let end = j + w.len();
+                    if w.is_empty() || end > m || r[j..end] != w[..] {
                         continue;
                     }
-                    if best[i + 1][k].as_ref().is_none_or(|b| cost + c < b.0) {
+                    let next = (joined + (k - i - 1), cost + c);
+                    if best[k][end]
+                        .as_ref()
+                        .is_none_or(|b| next.0 < b.0 || next.0 == b.0 && next.1 < b.1)
+                    {
                         let mut s = starts.clone();
-                        s.push(j);
-                        best[i + 1][k] = Some((cost + c, s));
+                        s.extend(std::iter::repeat_n(j, k - i));
+                        best[k][end] = Some((next.0, next.1, s));
                     }
                 }
             }
         }
-        best[n][m].take().map(|(_, s)| s)
+        best[n][m].take().map(|(_, _, s)| s)
     }
 
     /// The entries of `surface`.
@@ -1176,6 +1233,26 @@ mod tests {
         assert_eq!(lex.split_reading("人々", "ひとびと"), Some(vec![0, 2]));
         // a word read whole (今日) has no reading of its chars
         assert_eq!(lex.split_reading("今日", "きょう"), None);
+    }
+
+    #[test]
+    fn a_run_of_words_splits_by_its_words_where_its_chars_do_not() {
+        let table = "学\tがく\t10.0\tnoun\n校\tこう\t10.0\tnoun\n明日\tあした\t8.0\tnoun\n\
+                     日本\tにほん\t8.0\tnoun\n日本語\tにほんご\t8.0\tnoun\n語\tご\t10.0\tnoun\n\
+                     入\tにゅう\t10.0\tnoun\n力\tりょく\t10.0\tnoun\n今日\tきょう\t8.0\tnoun\n";
+        let lex = Lexicon::from_table(table);
+        assert_eq!(lex.split_reading("明日学校", "あしたがっこう"), None);
+        assert_eq!(
+            lex.split_words("明日学校", "あしたがっこう"),
+            Some(vec![0, 0, 3, 5])
+        );
+        assert_eq!(
+            lex.split_words("日本語入力", "にほんごにゅうりょく"),
+            Some(vec![0, 0, 3, 4, 7])
+        );
+        assert_eq!(lex.split_words("今日", "きょう"), Some(vec![0, 0]));
+        assert_eq!(lex.split_words("学校", "がっこう"), Some(vec![0, 2]));
+        assert_eq!(lex.split_words("明日学校", "あしたがっこ"), None);
     }
 
     #[test]

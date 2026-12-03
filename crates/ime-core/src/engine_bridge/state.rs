@@ -194,10 +194,7 @@ pub(super) struct CompositionState {
     /// the lexicon's costs for (`apply_engine_result`): its whole list is
     /// made when wanted (`finish_list_now`).
     pub(super) unfinished: Option<crate::engine_client::EngineResult>,
-    /// The live list's reading and the model's first, when a candidate
-    /// ending in kana went before it (`hold_noun_end`): Space puts it back
-    /// first.
-    pub(super) end_held: Option<(String, String)>,
+    pub(super) end_reveal: Option<(String, String, Instant)>,
     /// The request and the reading of the last live conversion asked for
     /// (`dispatch_live`), while it is on its way: what `settle_live` waits
     /// for and Space does not ask for again. Gone once a result of it or of
@@ -251,7 +248,7 @@ pub(super) struct ContextState {
 
 pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
 
-pub(super) const NOUN_END_PENALTY: f32 = 3.0;
+pub(super) const END_REVEAL_IDLE: Duration = Duration::from_millis(400);
 
 /// Frontend and runtime knobs applied to conversions and key handling.
 pub(super) struct BridgeConfig {
