@@ -10,8 +10,7 @@
 //! (`correct`) may rewrite the reading before any of it.
 //!
 //! with symbol split wrapping the whole pipeline per kana span (or symbol
-//! token turning each run of symbols into one token and back), digit split
-//! taking the runs of digits out of the reading around that, and chunk
+//! token turning each run of symbols into one token and back), and chunk
 //! wrapping that per chunk of a long reading.
 
 pub mod ar;
@@ -21,7 +20,6 @@ pub mod chunk;
 pub mod correct;
 pub mod ctc_score;
 pub mod decode;
-pub mod digitsplit;
 pub mod lse;
 pub mod native_encoder;
 pub mod pool;

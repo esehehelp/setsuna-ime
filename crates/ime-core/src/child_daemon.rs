@@ -904,7 +904,6 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
     flag("max-context", c.max_context.map(|v| v.to_string()));
     flag("symbol-split", c.symbol_split.map(|v| v.to_string()));
     flag("symbol-token", c.symbol_token.map(|v| v.to_string()));
-    flag("digit-split", c.digit_split.map(|v| v.to_string()));
     flag("emit-frames", c.emit_frames.map(|v| v.to_string()));
     flag("analyzer", analyzer_of(c).map(|p| p.display().to_string()));
     flag(
@@ -967,7 +966,6 @@ mod tests {
             beam_width: Some(20),
             symbol_split: Some(true),
             symbol_token: Some(true),
-            digit_split: Some(true),
             vocab_blacklist: Some(vec![724, 730]),
             ..EngineCfg::default()
         };
@@ -982,7 +980,6 @@ mod tests {
                 "--beam-width=20",
                 "--symbol-split=true",
                 "--symbol-token=true",
-                "--digit-split=true",
                 "--vocab-blacklist=724,730",
             ]
         );

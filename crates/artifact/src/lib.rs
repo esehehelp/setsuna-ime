@@ -180,9 +180,6 @@ pub struct DecodeDefaults {
     /// Each run of symbols in the reading read as one `◇` token (models
     /// trained on rows with symbol tokens); wins over `symbol_split`.
     pub symbol_token: Option<bool>,
-    /// Runs of ASCII digits cut out of the reading and spliced back verbatim
-    /// (training readings spell numbers in kana).
-    pub digit_split: Option<bool>,
     /// Map the candidates' punctuation and full-width ASCII the IME way
     /// (`normalize_candidate`); unset or false, a candidate is the model's
     /// output as decoded (the research default).
@@ -742,7 +739,7 @@ mod tests {
             &manifest_body(
                 "m.fp32.onnx",
                 "m.vocab.hex.tsv",
-                r#","decode_defaults":{"beam_width":20,"symbol_token":true,"digit_split":true}"#,
+                r#","decode_defaults":{"beam_width":20,"symbol_token":true}"#,
             ),
         );
         let m = CtcNatManifest::load(&manifest).unwrap();
@@ -753,7 +750,6 @@ mod tests {
         assert_eq!(m.decode_defaults.beam_width, Some(20));
         assert_eq!(m.decode_defaults.top_k, None);
         assert_eq!(m.decode_defaults.symbol_token, Some(true));
-        assert_eq!(m.decode_defaults.digit_split, Some(true));
         assert_eq!(m.logit_ids, None);
     }
 
@@ -1137,7 +1133,6 @@ mod tests {
         assert_eq!(d.vocab_blacklist, Some(vec![724, 730]));
         assert_eq!(d.symbol_split, Some(true));
         assert_eq!(d.symbol_token, None);
-        assert_eq!(d.digit_split, None);
         assert_eq!(d.top_k, None);
     }
 

@@ -9,7 +9,7 @@ use anyhow::Result;
 
 use crate::candidate::Candidate;
 use crate::pipeline::symsplit::{self, Seg, Vary};
-use crate::pipeline::{digitsplit, symtoken};
+use crate::pipeline::symtoken;
 
 /// Readings longer than this many chars are converted in chunks, and no
 /// chunk is longer. 99% of the training readings fit in 88 chars.
@@ -104,15 +104,12 @@ fn split_long(mut rest: &[char], max: usize, out: &mut Vec<String>) {
 /// Byte-fallback characters stay whole; none of the reading is truncated.
 /// With `symbol_runs` (symbol token), a run of symbols takes the slots of
 /// one [`symtoken::SYMBOL_TOKEN`], as the model reads it, and is never cut
-/// by the budget (its chars after the first take none). With
-/// `digit_split`, a run of digits takes none: it never reaches the model in
-/// the reading (`digitsplit`).
+/// by the budget (its chars after the first take none).
 pub fn split_with_tokens(
     reading: &str,
     max_chars: usize,
     max_tokens: usize,
     symbol_runs: bool,
-    digit_split: bool,
     token_len: impl Fn(char) -> usize,
 ) -> Result<Vec<String>> {
     let mut out = Vec::new();
@@ -122,9 +119,7 @@ pub fn split_with_tokens(
         let mut text = String::new();
         let mut used = 0;
         for (i, &c) in chars.iter().enumerate() {
-            let n = if digit_split && digitsplit::in_digit_run(&chars, i) {
-                0
-            } else if !(symbol_runs && symtoken::is_symbol_at(&chars, i)) {
+            let n = if !(symbol_runs && symtoken::is_symbol_at(&chars, i)) {
                 token_len(c)
             } else if i > 0 && symtoken::is_symbol_at(&chars, i - 1) {
                 0
@@ -170,26 +165,18 @@ mod tests {
     #[test]
     fn token_budget_preserves_every_character() {
         let reading = "ゕゖ".repeat(30);
-        let chunks = split_with_tokens(&reading, 80, 126, false, false, |_| 3).unwrap();
+        let chunks = split_with_tokens(&reading, 80, 126, false, |_| 3).unwrap();
         assert_eq!(lens(&chunks), [42, 18]);
         assert_eq!(chunks.concat(), reading);
-        let chunks = split_with_tokens("a高橋b", 80, 4, false, false, |c| {
-            if c.is_ascii() {
-                1
-            } else {
-                3
-            }
-        })
-        .unwrap();
+        let chunks =
+            split_with_tokens("a高橋b", 80, 4, false, |c| if c.is_ascii() { 1 } else { 3 })
+                .unwrap();
         assert_eq!(chunks, ["a高", "橋b"]);
-        assert!(split_with_tokens("高", 80, 2, false, false, |_| 3).is_err());
-        assert_eq!(
-            split_with_tokens("", 80, 0, false, false, |_| 1).unwrap(),
-            [""]
-        );
+        assert!(split_with_tokens("高", 80, 2, false, |_| 3).is_err());
+        assert_eq!(split_with_tokens("", 80, 0, false, |_| 1).unwrap(), [""]);
         // Spliced symbols take no neural input slots.
         assert_eq!(
-            split_with_tokens("（）", 80, 0, false, false, |_| 0).unwrap(),
+            split_with_tokens("（）", 80, 0, false, |_| 0).unwrap(),
             ["（）"]
         );
     }
@@ -198,42 +185,21 @@ mod tests {
     fn a_run_of_symbols_takes_one_token_and_stays_whole() {
         // あ(())い: 6 tokens char by char, 3 as the model reads it (あ◇い).
         assert_eq!(
-            split_with_tokens("あ(())い", 80, 4, true, false, |_| 1).unwrap(),
+            split_with_tokens("あ(())い", 80, 4, true, |_| 1).unwrap(),
             ["あ(())い"]
         );
         assert_eq!(
-            split_with_tokens("あ(())い", 80, 4, false, false, |_| 1).unwrap(),
+            split_with_tokens("あ(())い", 80, 4, false, |_| 1).unwrap(),
             ["あ(()", ")い"]
         );
         // the budget never cuts inside a run; a number separator is no symbol
         assert_eq!(
-            split_with_tokens("あい!!!!う", 80, 3, true, false, |_| 1).unwrap(),
+            split_with_tokens("あい!!!!う", 80, 3, true, |_| 1).unwrap(),
             ["あい!!!!", "う"]
         );
         assert_eq!(
-            split_with_tokens("1.5%%", 80, 3, true, false, |_| 1).unwrap(),
+            split_with_tokens("1.5%%", 80, 3, true, |_| 1).unwrap(),
             ["1.5", "%%"]
-        );
-    }
-
-    #[test]
-    fn a_run_of_digits_takes_no_token_with_digit_split() {
-        assert_eq!(
-            split_with_tokens("あ1,000.5い", 80, 2, false, true, |_| 1).unwrap(),
-            ["あ1,000.5い"]
-        );
-        assert_eq!(
-            split_with_tokens("あ1,000.5い", 80, 2, false, false, |_| 1).unwrap(),
-            ["あ1", ",0", "00", ".5", "い"]
-        );
-        // a trailing separator is no digit; a symbol after digits still counts
-        assert_eq!(
-            split_with_tokens("12.%う", 80, 2, true, true, |_| 1).unwrap(),
-            ["12.%う"]
-        );
-        assert_eq!(
-            split_with_tokens("12.。う", 80, 2, false, true, |_| 1).unwrap(),
-            ["12.。", "う"]
         );
     }
 

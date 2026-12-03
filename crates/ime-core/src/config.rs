@@ -324,9 +324,8 @@ pub struct EngineCfg {
     /// Read each run of symbols in the reading as one token (models trained
     /// on rows with symbol tokens); wins over `symbol_split`.
     pub symbol_token: Option<bool>,
-    /// Cut typed numbers out of the reading and splice them back verbatim
-    /// (models whose training readings spell numbers in kana).
-    pub digit_split: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub digit_split: serde::de::IgnoredAny,
     /// Token IDs to forbid in the proposal output. `[]` clears a manifest's
     /// blacklist.
     pub vocab_blacklist: Option<Vec<u32>>,
@@ -1831,7 +1830,6 @@ mixed_model = \"C:/p/mixed\"
         assert_eq!(c.engine.top_k, None);
         assert_eq!(c.engine.symbol_split, None);
         assert_eq!(c.engine.symbol_token, None);
-        assert_eq!(c.engine.digit_split, None);
         assert_eq!(c.engine.vocab_blacklist, None);
         assert_eq!(c.ui.candidate_window.font_face, "Meiryo UI");
     }
@@ -1878,7 +1876,6 @@ digit_split = true
         let c = Config::load_from_str(s).expect("parse");
         assert_eq!(c.engine.symbol_split, Some(true));
         assert_eq!(c.engine.symbol_token, Some(true));
-        assert_eq!(c.engine.digit_split, Some(true));
     }
 
     #[test]

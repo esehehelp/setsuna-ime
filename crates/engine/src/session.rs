@@ -16,8 +16,7 @@ use crate::candidate::{Candidate, CandidateSource, ScoreParts};
 use crate::pipeline::artifact_load::Model;
 use crate::pipeline::proposal::FrameReduce;
 use crate::pipeline::{
-    ar, artifact_load, chunk, correct, ctc_score, decode, digitsplit, pool, proposal, symsplit,
-    symtoken,
+    ar, artifact_load, chunk, correct, ctc_score, decode, pool, proposal, symsplit, symtoken,
 };
 use crate::tokenizer::SharedCharTokenizer;
 
@@ -247,11 +246,6 @@ pub struct DecodeConfig {
     /// and put the runs back into the candidates (see `pipeline::symtoken`).
     /// Wins over `symbol_split`: the reading is not split.
     pub symbol_token: bool,
-    /// Cut the runs of ASCII digits out of the reading and splice them back
-    /// verbatim; the other segments are converted after them (see
-    /// `pipeline::digitsplit`). Applies before symbol token / symbol split,
-    /// which then handle each other segment.
-    pub digit_split: bool,
     /// Map the candidates' punctuation and full-width ASCII the IME way
     /// (`normalize_candidate`); off, a candidate is the model's output as
     /// decoded (the research default: what training and the bench compare).
@@ -279,7 +273,6 @@ impl DecodeConfig {
                 .unwrap_or_default(),
             symbol_split: explicit.symbol_split.or(d.symbol_split).unwrap_or(false),
             symbol_token: explicit.symbol_token.or(d.symbol_token).unwrap_or(false),
-            digit_split: explicit.digit_split.or(d.digit_split).unwrap_or(false),
             normalize_candidates: explicit
                 .normalize_candidates
                 .or(d.normalize_candidates)
@@ -807,7 +800,6 @@ impl EngineSession {
             max_chunk,
             self.seq_len.saturating_sub(2),
             self.config.symbol_token,
-            self.config.digit_split,
             |c| {
                 let in_vocab = self.tokenizer.has_char(c);
                 if self.config.symbol_split
@@ -841,7 +833,7 @@ impl EngineSession {
             };
             (candidates, perf, None)
         } else {
-            self.convert_piece(request.context, request.reading)?
+            self.convert_segment(request.context, request.reading)?
         };
         candidates.truncate(self.config.max_candidates);
         perf.candidate_count = candidates.len();
@@ -864,7 +856,7 @@ impl EngineSession {
         if let Some(hit) = self.chunk_cache.get(&key) {
             return Ok(hit.clone());
         }
-        let (candidates, _, _) = self.convert_piece(context, reading)?;
+        let (candidates, _, _) = self.convert_segment(context, reading)?;
         if self.chunk_cache.len() >= CHUNK_CACHE {
             self.chunk_cache.clear();
         }
@@ -872,36 +864,7 @@ impl EngineSession {
         Ok(candidates)
     }
 
-    /// A reading the model takes in one sequence. With digit split and a
-    /// digit in it: its runs of digits spliced back verbatim and every other
-    /// segment through [`Self::convert_segment`], after the context and the
-    /// output so far (so the digits reach the model only as context; training
-    /// readings never hold them). Else the reading through
-    /// [`Self::convert_segment`]. Candidates up to the pool limit.
-    fn convert_piece(
-        &mut self,
-        context: &str,
-        reading: &str,
-    ) -> Result<(Vec<Candidate>, ConvertPerf, Option<Vec<FrameView>>)> {
-        if !(self.config.digit_split && digitsplit::has_digit(reading)) {
-            return self.convert_segment(context, reading);
-        }
-        let total_t0 = Instant::now();
-        let pool_limit = self.config.pool_limit();
-        let candidates = digitsplit::convert(context, reading, pool_limit, |c, r| {
-            self.convert_segment(c, r)
-                .map(|(candidates, _, _)| candidates)
-        })?;
-        let perf = ConvertPerf {
-            total_ms: total_t0.elapsed().as_secs_f64() * 1000.0,
-            candidate_count: candidates.len(),
-            hyp_count: candidates.len(),
-            ..ConvertPerf::default()
-        };
-        Ok((candidates, perf, None))
-    }
-
-    /// A digit-free segment (or a reading, without digit split): with symbol
+    /// A reading the model takes in one sequence: with symbol
     /// token, one pass over it with its runs of symbols as tokens; else
     /// through symbol split when it carries split chars, else one pass of
     /// the pipeline. Candidates up to the pool limit.
@@ -1367,23 +1330,6 @@ mod tests {
         assert!(!DecodeConfig::resolve(&off, &on, &env()).symbol_token);
         assert!(DecodeConfig::resolve(&on, &none, &env()).symbol_token);
         assert!(!DecodeConfig::resolve(&none, &none, &env()).symbol_token);
-    }
-
-    #[test]
-    fn digit_split_resolves_like_symbol_split() {
-        let on = DecodeDefaults {
-            digit_split: Some(true),
-            ..DecodeDefaults::default()
-        };
-        let off = DecodeDefaults {
-            digit_split: Some(false),
-            ..DecodeDefaults::default()
-        };
-        let none = DecodeDefaults::default();
-        assert!(DecodeConfig::resolve(&none, &on, &env()).digit_split);
-        assert!(!DecodeConfig::resolve(&off, &on, &env()).digit_split);
-        assert!(DecodeConfig::resolve(&on, &none, &env()).digit_split);
-        assert!(!DecodeConfig::resolve(&none, &none, &env()).digit_split);
     }
 
     #[test]

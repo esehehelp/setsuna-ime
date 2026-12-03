@@ -72,12 +72,6 @@ enum Command {
         #[arg(long)]
         log: Option<PathBuf>,
     },
-    /// Print the stable backend protocol description as JSON.
-    BackendManifest {
-        /// Pretty-print the JSON for humans.
-        #[arg(long)]
-        pretty: bool,
-    },
 }
 
 /// Decode knobs. Every knob is optional: a value given here wins, then the
@@ -122,13 +116,6 @@ struct EngineArgs {
     /// true. Default false.
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     symbol_token: Option<bool>,
-
-    /// Cut the runs of ASCII digits (with a `.` / `,` between two digits) out
-    /// of the reading, splice them back verbatim, and convert the rest after
-    /// them; before symbol token / symbol split. `--digit-split` alone means
-    /// true. Default false.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    digit_split: Option<bool>,
 
     /// Map the candidates' punctuation and full-width ASCII the IME way
     /// (`,` `.` -> `、` `。` but after a Latin letter or a digit, full-width
@@ -185,7 +172,6 @@ impl EngineArgs {
             vocab_blacklist: self.vocab_blacklist.clone(),
             symbol_split: self.symbol_split,
             symbol_token: self.symbol_token,
-            digit_split: self.digit_split,
             normalize_candidates: self.normalize_candidates,
             // the corrector's own manifest's (or --corrector-threshold, SETSUNA_CORRECTOR_THRESHOLD), not a
             // conversion knob
@@ -224,7 +210,6 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
         "vocab_blacklist": cfg.vocab_blacklist,
         "symbol_split": cfg.symbol_split,
         "symbol_token": cfg.symbol_token,
-        "digit_split": cfg.digit_split,
         "normalize_candidates": cfg.normalize_candidates,
     });
     eprintln!("[engine] effective {effective}");
@@ -503,158 +488,6 @@ struct Ready {
     top_k: usize,
     /// `analyze` requests are answered (once the analyzer has loaded).
     analyzer: bool,
-}
-
-#[derive(Serialize, Debug)]
-struct BackendManifest {
-    name: &'static str,
-    version: &'static str,
-    protocol_version: u32,
-    transports: Vec<TransportManifest>,
-    artifact_formats: Vec<&'static str>,
-    optional_features: Vec<&'static str>,
-    request_fields: Vec<FieldManifest>,
-    response_fields: Vec<FieldManifest>,
-}
-
-#[derive(Serialize, Debug)]
-struct TransportManifest {
-    name: &'static str,
-    command: &'static str,
-    ready_line: &'static str,
-    request: &'static str,
-    response: &'static str,
-}
-
-#[derive(Serialize, Debug)]
-struct FieldManifest {
-    name: &'static str,
-    ty: &'static str,
-    required: bool,
-    description: &'static str,
-}
-
-fn field(
-    name: &'static str,
-    ty: &'static str,
-    required: bool,
-    description: &'static str,
-) -> FieldManifest {
-    FieldManifest {
-        name,
-        ty,
-        required,
-        description,
-    }
-}
-
-fn backend_manifest() -> BackendManifest {
-    BackendManifest {
-        name: "setsuna-engine",
-        version: env!("CARGO_PKG_VERSION"),
-        protocol_version: 1,
-        transports: vec![TransportManifest {
-            name: "stdio-jsonl",
-            command: "setsuna-engine daemon --manifest <model.manifest.json>",
-            ready_line: r#"{"ready":true,...}"#,
-            request: r#"{"id":1,"context":"...","reading":"..."}"#,
-            response: r#"{"id":1,"candidates":["..."],"candidate_scores":[0.0],"engine_ms":1.0}"#,
-        }],
-        artifact_formats: vec!["native-int8"],
-        optional_features: vec![
-            "ctc-prefix-beam",
-            "symbol-split",
-            "symbol-token",
-            "digit-split",
-            "candidate-scores",
-            "candidate-meta",
-            "perf-metrics",
-            "candidate-alignment",
-            "analyze",
-        ],
-        request_fields: vec![
-            field("id", "u64", true, "Caller-owned request id echoed in the response."),
-            field(
-                "reading",
-                "string",
-                true,
-                "Hiragana reading to convert. Empty string returns one empty candidate. \
-                 Not read in an analyze request.",
-            ),
-            field(
-                "context",
-                "string",
-                false,
-                "Left surrounding text. Omitted or empty means no context.",
-            ),
-            field(
-                "continue_beam",
-                "u32",
-                false,
-                "n > 0: more candidates of the same request, the beam and the candidate limit \
-                 widened by 10 per step (the model is not run again for the last request). \
-                 Omitted or 0: a conversion.",
-            ),
-            field(
-                "analyze",
-                "string[]",
-                false,
-                "Texts to analyze instead of a conversion (with --analyzer): the response has \
-                 `analyses`, each text's words {surface, start, end, reading?, pos, pos2, cost}.",
-            ),
-        ],
-        response_fields: vec![
-            field(
-                "id",
-                "u64",
-                true,
-                "Echo of the request id, or 0 for invalid JSON requests.",
-            ),
-            field(
-                "candidates",
-                "string[]",
-                true,
-                "Ranked UTF-8 conversion candidates, best first.",
-            ),
-            field(
-                "candidate_scores",
-                "number[]",
-                true,
-                "CTC scores aligned with candidates. Greedy and fallback candidates are 0.",
-            ),
-            field(
-                "engine_ms",
-                "number",
-                true,
-                "Total backend latency for this request in milliseconds.",
-            ),
-            field(
-                "perf",
-                "object",
-                false,
-                "Detailed timing object when SETSUNA_PERF=1.",
-            ),
-            field(
-                "candidate_meta",
-                "object[]",
-                false,
-                "Per-candidate {score, source} aligned with candidates. Present only with --emit-meta.",
-            ),
-            field(
-                "candidate_reading_pos",
-                "number[][]",
-                false,
-                "Per candidate, for each char the index of the reading char it was emitted at \
-                 (CTC alignment); empty when unknown. Present only with --emit-alignment.",
-            ),
-            field(
-                "error",
-                "string",
-                false,
-                "Present when conversion failed; candidates is empty in that case.",
-            ),
-        ],
-    }
 }
 
 /// How long the analyzer stays loaded with nothing asked of the engine
@@ -1041,16 +874,6 @@ fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn run_backend_manifest(pretty: bool) -> Result<()> {
-    let manifest = backend_manifest();
-    if pretty {
-        println!("{}", serde_json::to_string_pretty(&manifest)?);
-    } else {
-        println!("{}", serde_json::to_string(&manifest)?);
-    }
-    Ok(())
-}
-
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Convert {
@@ -1067,7 +890,6 @@ fn main() -> Result<()> {
             exit_after_secs,
             log,
         } => run_serve(engine, pipe, exit_after_secs, log),
-        Command::BackendManifest { pretty } => run_backend_manifest(pretty),
     }
 }
 
@@ -1090,22 +912,6 @@ mod tests {
         let json = serde_json::to_string(&scores.map(finite_score)).unwrap();
         let back: Vec<f32> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![f32::MIN, f32::MIN, f32::MAX, -1.5]);
-    }
-
-    #[test]
-    fn backend_manifest_declares_protocol_v1() {
-        let manifest = backend_manifest();
-        assert_eq!(manifest.name, "setsuna-engine");
-        assert_eq!(manifest.protocol_version, 1);
-        assert!(manifest.transports.iter().any(|t| t.name == "stdio-jsonl"));
-        assert!(manifest
-            .request_fields
-            .iter()
-            .any(|f| f.name == "reading" && f.required));
-        assert!(manifest
-            .response_fields
-            .iter()
-            .any(|f| f.name == "candidates" && f.required));
     }
 
     #[test]
