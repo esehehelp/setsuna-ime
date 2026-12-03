@@ -40,13 +40,12 @@ mod uncertain;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::char_forms::Form;
 use crate::composing_text::ComposingText;
 use crate::engine_client::EngineClient;
 use crate::learning::Learning;
-use crate::rerank_client::RerankClient;
 use crate::rewrite_client::RewriteClient;
 
 pub use ranking::order_candidates;
@@ -194,8 +193,6 @@ pub struct EngineBridge {
     /// Conversion backend. `None` in hosts where the engine daemon failed
     /// to spawn — live conversion then degrades to a raw-hiragana preedit.
     client: Option<Box<dyn EngineClient>>,
-    /// The reranker; `None` when reranking is off.
-    reranker: Option<Box<dyn RerankClient>>,
     /// The rewriter; `None` when rewriting is off.
     rewriter: Option<Box<dyn RewriteClient>>,
     /// The character n-gram table and its bigram and trigram weights
@@ -237,7 +234,6 @@ impl EngineBridge {
             result_floor: 1,
             live_rtt_ms: 0.0,
             client,
-            reranker: None,
             rewriter: None,
             ngram: None,
             lexicon: None,
@@ -291,22 +287,6 @@ impl EngineBridge {
 
     fn next_req_id(&self) -> u64 {
         self.req_counter.fetch_add(1, Ordering::Relaxed) + 1
-    }
-
-    /// Rerank the conversions with `reranker` (an LM), as `cfg` says.
-    pub fn set_reranker(
-        &mut self,
-        reranker: Option<Box<dyn RerankClient>>,
-        cfg: &crate::config::RerankCfg,
-    ) {
-        self.reranker = reranker;
-        self.cfg.rerank_cfg = cfg.clone();
-        self.comp.rerank = None;
-    }
-
-    /// A reranker whose backend is still up.
-    pub fn has_reranker(&self) -> bool {
-        self.reranker.as_ref().is_some_and(|r| r.is_alive())
     }
 
     /// Rewrite with `rewriter` in rewrite mode (`None`: off, and the mode
@@ -488,8 +468,6 @@ impl EngineBridge {
     pub fn reset_preserving_client(&mut self, frontend: &crate::config::FrontendCfg) {
         let counter = self.req_counter.load(Ordering::Relaxed);
         let client = self.client.take();
-        let reranker = self.reranker.take();
-        let rerank_cfg = self.cfg.rerank_cfg.clone();
         let ngram = self.ngram.take();
         let rewriter = self.rewriter.take();
         let rewrite_mode = self.cfg.rewrite_mode;
@@ -502,18 +480,12 @@ impl EngineBridge {
         self.req_counter.store(counter, Ordering::Relaxed);
         self.invalidate_engine_results();
         self.set_candidate_paging(page_size, digit_select);
-        self.set_reranker(reranker, &rerank_cfg);
         self.ngram = ngram;
         self.rewriter = rewriter;
         self.cfg.rewrite_mode = rewrite_mode && self.rewriter.is_some();
         if frontend.live_conversion.is_none() {
             self.cfg.live_conversion = live;
         }
-    }
-
-    /// New rerank settings for the reranker already running.
-    pub fn set_rerank_config(&mut self, cfg: &crate::config::RerankCfg) {
-        self.cfg.rerank_cfg = cfg.clone();
     }
 
     /// Reorder the engine's candidates by character n-gram scores as
@@ -557,7 +529,7 @@ impl EngineBridge {
             .or_else(|| crate::external_dict::shared(&self.cfg.external))
     }
 
-    fn from_external(&self, reading: &str, text: &str) -> bool {
+    fn is_external_word(&self, reading: &str, text: &str) -> bool {
         self.comp
             .external_shown
             .contains(&(reading.to_string(), text.to_string()))
@@ -778,12 +750,7 @@ impl EngineBridge {
         if self.comp.unfinished.is_some() {
             return Some(Duration::ZERO);
         }
-        let deferred = self
-            .comp
-            .deferred
-            .as_ref()
-            .map(|d| d.until.saturating_duration_since(Instant::now()));
-        deferred.or_else(|| self.uncertain_for())
+        self.uncertain_for()
     }
 
     /// Predict from `predictor` (`None`: no prediction).

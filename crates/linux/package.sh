@@ -9,12 +9,11 @@
 #   gh release create v<version> target/dist/*                                     # publish
 #
 # The archive holds the fcitx5 addon (its module dir compiled in as
-# /usr/lib/setsuna-ime), the engine, reranker (with llama.cpp) and rewriter
+# /usr/lib/setsuna-ime), the engine and rewriter
 # daemons, the mixed input model, the settings GUI and models.tsv, the
 # conversion model, reading lexicon, analyzer and corrector pins of
 # crates/tsf/models.json (install.sh downloads them). Needs what the build needs (cargo, cmake, fcitx5 and
-# WebKitGTK 4.1 development files, and for llama.cpp a C/C++ compiler with
-# OpenMP), curl and jq.
+# WebKitGTK 4.1 development files), curl and jq.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -40,7 +39,6 @@ cmake -S "$here/fcitx5" -B "$build_dir" \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DSETSUNA_MODULE_DIR=/usr/lib/setsuna-ime \
     -DSETSUNA_BUILD_SETTINGS=ON \
-    -DSETSUNA_BUILD_RERANK=ON \
     -DSETSUNA_MODEL_MANIFEST=
 cmake --build "$build_dir"
 
@@ -48,19 +46,15 @@ stage=$build_dir/stage
 rm -rf "$stage" "$dist"
 DESTDIR=$stage cmake --install "$build_dir" >/dev/null
 out=$dist/$name
-mkdir -p "$out/addon" "$out/module/licenses/llama.cpp" "$out/bin"
+mkdir -p "$out/addon" "$out/module/licenses" "$out/bin"
 mv "$(find "$stage" -name setsuna.so -path '*/fcitx5/*')" "$out/addon/"
 mv "$stage/usr/share" "$out/share"
 mv "$stage/usr/lib/setsuna-ime/"* "$out/module/"
 mv "$stage/usr/bin/setsuna-settings" "$out/bin/"
 strip "$out/addon/setsuna.so" "$out/module/setsuna-engine" "$out/module/setsuna-rewrite" \
-    "$out/module/setsuna-rerank" "$out/bin/setsuna-settings"
+    "$out/bin/setsuna-settings"
 install -m755 "$here/uninstall.sh" "$out/module/uninstall.sh"
 install -m644 "$repo/LICENSE" "$repo/THIRD_PARTY_NOTICES.md" "$out/module/licenses/"
-# llama.cpp (MIT), built into the reranker from the llama-cpp-sys-2 crate
-sys=$(sed -n '/^name = "llama-cpp-sys-2"$/{n;s/^version = "\(.*\)"$/\1/p}' "$repo/Cargo.lock")
-install -m644 "$(ls "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/llama-cpp-sys-2-"$sys"/llama.cpp/LICENSE | head -1)" \
-    "$out/module/licenses/llama.cpp/LICENSE"
 
 # models.tsv: "repository" / "revision" / "name" lines, then <precision> <path> <size>
 # <sha256>; per other model (install.sh --model) "model <name> <repository> <revision>"

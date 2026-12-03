@@ -341,7 +341,6 @@ impl Settings {
         // the programs the IME runs are not the page's to name: they stay
         // as the file has them, whatever a page (or a script in it) sends
         cfg.engine.engine_exe = self.cfg.engine.engine_exe.clone();
-        cfg.rerank.exe = self.cfg.rerank.exe.clone();
         cfg.rewriter.exe = self.cfg.rewriter.exe.clone();
         // AppContainers may read the new file before it takes the old one's
         // place, so that none finds it unreadable in between

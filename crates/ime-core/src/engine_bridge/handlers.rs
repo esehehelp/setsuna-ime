@@ -548,7 +548,7 @@ impl EngineBridge {
                     .char_rules
                     .apply(self.date_time_candidates(&self.composing.full_reading()));
                 // Each explicit conversion gets a fresh clock; its later
-                // model/rerank/segment results reuse this exact instant.
+                // model and segment results reuse this exact instant.
                 self.comp.date_time_now = Some(Local::now());
             }
         }
@@ -667,8 +667,6 @@ impl EngineBridge {
                     selected: 0,
                     seg: None,
                 };
-                // the conversion key: a rerank waiting for the typing pause goes now
-                self.rerank_now();
                 let mut actions = vec![
                     Action::UpdatePreedit { text: first },
                     Action::ShowCandidates {
@@ -714,7 +712,6 @@ impl EngineBridge {
         }
         let first = list.first().cloned()?;
         self.invalidate_engine_results();
-        self.stop_rerank();
         self.comp.alt = None;
         self.comp.kana_shown = false;
         self.comp.covers_typed = true;
@@ -807,7 +804,6 @@ impl EngineBridge {
                 // after Escape the kana shown is what goes
                 let kana = std::mem::take(&mut self.comp.kana_shown);
                 let reading = self.composing.full_reading();
-                let deferred = self.comp.deferred.is_some();
                 // a reading too short to convert while typing shows its kana
                 // unless a conversion of it is shown: so it is committed (its
                 // list, back from the candidate window, committed the first)
@@ -823,7 +819,6 @@ impl EngineBridge {
                             && !done_otherwise
                             && !kana
                             && !short
-                            && (wait || !deferred)
                     })
                     .cloned();
                 let text = match cand_top {
@@ -899,12 +894,10 @@ impl EngineBridge {
     }
 
     /// Show the kana typed in place of the conversion while typing (the
-    /// first Escape): the conversion shown, a rerank and a result on their
+    /// first Escape): the conversion shown and a result on its
     /// way are dropped; the candidates stay for Space.
     fn show_kana(&mut self) {
         self.invalidate_engine_results();
-        self.stop_rerank();
-        self.comp.deferred = None;
         self.comp.clear_preview_cache();
         self.comp.kept = None;
         self.comp.kana_shown = true;
@@ -1595,7 +1588,6 @@ impl EngineBridge {
                     .insert((p.reading.clone(), p.surface.clone()));
             }
         }
-        self.stop_rerank();
         self.stop_rewrite();
         self.comp.prediction = Some(preds);
         self.comp.list_reading.clear();
@@ -1659,11 +1651,11 @@ impl EngineBridge {
                 let g = &s.segs[k];
                 g.cands
                     .get(g.selected)
-                    .is_some_and(|c| self.from_external(&s.reading_of(k), c))
+                    .is_some_and(|c| self.is_external_word(&s.reading_of(k), c))
             }),
             None => match &prediction {
-                Some((r, _)) => self.from_external(r, &text),
-                None => self.from_external(&self.comp.list_reading, &text),
+                Some((r, _)) => self.is_external_word(r, &text),
+                None => self.is_external_word(&self.comp.list_reading, &text),
             },
         };
         let learn = learn.filter(|(reading, _)| {

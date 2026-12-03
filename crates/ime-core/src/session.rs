@@ -17,7 +17,6 @@ use crate::config::Config;
 use crate::engine_bridge::{Action, EngineBridge, KeyKind, KeyOutcome};
 use crate::engine_client::EngineClient;
 use crate::learning::Learning;
-use crate::rerank_client::RerankClient;
 use crate::rewrite_client::RewriteClient;
 
 use crate::keysym::{self as keys, Key};
@@ -261,20 +260,6 @@ impl Session {
 
     pub fn has_client(&self) -> bool {
         self.bridge.has_client()
-    }
-
-    pub fn has_reranker(&self) -> bool {
-        self.bridge.has_reranker()
-    }
-
-    /// Rerank with `reranker` (`None`: none) as `[rerank]` says.
-    pub fn set_reranker(&mut self, reranker: Option<Box<dyn RerankClient>>, cfg: &Config) {
-        self.bridge.set_reranker(reranker, &cfg.rerank);
-    }
-
-    /// New `[rerank]` settings for the reranker already running.
-    pub fn set_rerank_config(&mut self, cfg: &Config) {
-        self.bridge.set_rerank_config(&cfg.rerank);
     }
 
     pub fn has_rewriter(&self) -> bool {

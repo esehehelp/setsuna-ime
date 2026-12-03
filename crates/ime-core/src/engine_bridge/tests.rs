@@ -1,11 +1,11 @@
 use super::live_cache::starts_fit;
-use super::ranking::rerank_order;
 use super::state::*;
 use super::*;
 use crate::engine_client::EngineResult;
 use chrono::Local;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 #[derive(Default)]
 struct MockState {
@@ -129,69 +129,6 @@ impl EngineClient for MockClient {
         let a = self.state.analyses.borrow();
         texts.iter().map(|t| a.get(t).cloned()).collect()
     }
-}
-
-#[derive(Default)]
-struct RerankState {
-    /// (request id, context, candidates, due)
-    dispatched: RefCell<Vec<(u64, String, Vec<String>, Instant)>>,
-    cancels: RefCell<usize>,
-    next: RefCell<Option<crate::rerank_client::RerankResult>>,
-}
-
-#[derive(Clone, Default)]
-struct MockReranker {
-    state: Rc<RerankState>,
-}
-
-impl MockReranker {
-    /// Answer the last request with these log-probabilities.
-    fn answer(&self, logp: &[f64]) {
-        let req_id = self.state.dispatched.borrow().last().unwrap().0;
-        *self.state.next.borrow_mut() = Some(crate::rerank_client::RerankResult {
-            req_id,
-            logp: logp.to_vec(),
-            score_ms: 1.0,
-        });
-    }
-    fn last(&self) -> (Vec<String>, Instant) {
-        let d = self.state.dispatched.borrow();
-        let (_, _, c, due) = d.last().unwrap();
-        (c.clone(), *due)
-    }
-}
-
-impl RerankClient for MockReranker {
-    fn dispatch(&self, req_id: u64, context: &str, candidates: &[String], due: Instant) {
-        self.state.dispatched.borrow_mut().push((
-            req_id,
-            context.to_string(),
-            candidates.to_vec(),
-            due,
-        ));
-    }
-    fn cancel(&self) {
-        *self.state.cancels.borrow_mut() += 1;
-    }
-    fn take_latest(&self) -> Option<crate::rerank_client::RerankResult> {
-        self.state.next.borrow_mut().take()
-    }
-    fn info(&self) -> Option<crate::rerank_client::RerankInfo> {
-        None
-    }
-}
-
-/// A bridge with a reranker that scores the first 2 candidates first.
-fn bridge_with_reranker() -> (EngineBridge, MockClient, MockReranker) {
-    let (mut bridge, mock) = bridge_with_mock();
-    let reranker = MockReranker::default();
-    let cfg = crate::config::RerankCfg {
-        first_candidates: 2,
-        lambda: Some(0.5),
-        ..Default::default()
-    };
-    bridge.set_reranker(Some(Box::new(reranker.clone())), &cfg);
-    (bridge, mock, reranker)
 }
 
 #[derive(Default)]
@@ -743,36 +680,6 @@ fn commands_typed_at_a_word_start_go_to_the_app() {
     bridge.handle_escape();
     bridge.forget_context();
     assert!(bridge.handle_punctuation("＠").consumed);
-}
-
-#[test]
-fn a_deferred_preedit_changes_once() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    bridge.cfg.rerank_cfg.defer_ms = 250;
-    bridge.cfg.mark_uncertain = false;
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の", "嵩の"], &[-1.0, -1.5, -4.0]);
-    // the engine's top waits for the reranked one: the kana meanwhile
-    assert_eq!(
-        preedit(&bridge.apply_async_result()).as_deref(),
-        Some("かさの")
-    );
-    assert!(bridge.deferred_for().is_some());
-    assert!(bridge.tick().is_empty());
-    rr.answer(&[-30.0, -20.0]);
-    assert_eq!(
-        preedit(&bridge.apply_async_result()).as_deref(),
-        Some("笠の")
-    );
-    assert!(bridge.deferred_for().is_none());
-    // none by the deadline: the engine's top
-    bridge.handle_escape();
-    bridge.handle_escape();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の", "嵩の"], &[-1.0, -1.5, -4.0]);
-    bridge.apply_async_result();
-    bridge.comp.deferred.as_mut().unwrap().until = Instant::now();
-    assert_eq!(preedit(&bridge.tick()).as_deref(), Some("傘の"));
 }
 
 #[test]
@@ -2174,107 +2081,13 @@ fn local_date_choice_survives_a_delayed_model_and_segment_result() {
 }
 
 #[test]
-fn ngram_scores_reorder_the_engines_candidates_for_the_reranker_too() {
-    let path = std::env::temp_dir().join(format!(
-        "setsuna-ngram-{}-{:?}.bin",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let text = "博士が来る。猫が白い。白紙に書く。".repeat(20);
-    std::fs::write(&path, crate::char_ngram::tests::table(&text)).unwrap();
-    let (mut bridge, mock, _rr) = bridge_with_reranker();
-    bridge.set_ngram(&crate::config::NgramCfg {
-        table: Some(path.to_string_lossy().into_owned()),
-        ..Default::default()
-    });
-    type_str(&mut bridge, "hakusi");
-    bridge.handle_space();
-    // 博紙, the model's top, joins two chars no text has together
-    answer_scored(&mock, &["博紙", "博士", "白紙"], &[-1.0, -1.2, -1.3]);
-    let actions = bridge.apply_async_result();
-    let list = match &actions[1] {
-        Action::ShowCandidates { list, .. } => list.clone(),
-        _ => panic!(),
-    };
-    assert_eq!(list[..2], ["博士", "白紙"]);
-    let pos = |c: &str| list.iter().position(|x| x == c).unwrap();
-    assert!(pos("博紙") > pos("白紙"), "{list:?}");
-    let job = bridge.comp.rerank.as_ref().unwrap();
-    assert_eq!(job.raw, ["博士", "白紙", "博紙"]);
-    assert_eq!(job.scores[..2], [-1.2, -1.3]);
-    assert!(job.scores[2] < -1.3);
-    // off: the engine's order
-    bridge.handle_escape();
-    bridge.handle_escape();
-    bridge.set_ngram(&crate::config::NgramCfg::default());
-    type_str(&mut bridge, "hakusi");
-    bridge.handle_space();
-    answer_scored(&mock, &["博紙", "博士", "白紙"], &[-1.0, -1.2, -1.3]);
-    bridge.apply_async_result();
-    assert_eq!(
-        bridge.comp.rerank.as_ref().unwrap().raw,
-        ["博紙", "博士", "白紙"]
-    );
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
 fn candidates_that_leave_reading_out_go_last() {
-    let (mut bridge, mock, _rr) = bridge_with_reranker();
+    let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "hakusi");
     bridge.handle_space();
-    // はし leaves く out
     answer_scored(&mock, &["はし", "博士", "白紙"], &[-1.0, -1.2, -1.3]);
-    bridge.apply_async_result();
-    let job = bridge.comp.rerank.as_ref().unwrap();
-    assert_eq!(job.raw, ["博士", "白紙", "はし"]);
-    assert_eq!(job.scores, [-1.2, -1.3, -1.3]);
-    // and the n-gram does not lift one: し has no pair to lose points on
-    let path = std::env::temp_dir().join(format!(
-        "setsuna-ngram-spell-{}-{:?}.bin",
-        std::process::id(),
-        std::thread::current().id()
-    ));
-    let text = "博士が来る。猫が白い。白紙に書く。".repeat(20);
-    std::fs::write(&path, crate::char_ngram::tests::table(&text)).unwrap();
-    bridge.handle_escape();
-    bridge.handle_escape();
-    bridge.set_ngram(&crate::config::NgramCfg {
-        table: Some(path.to_string_lossy().into_owned()),
-        ..Default::default()
-    });
-    type_str(&mut bridge, "hakusi");
-    bridge.handle_space();
-    answer_scored(&mock, &["博紙", "し", "博士"], &[-1.0, -1.1, -1.2]);
-    bridge.apply_async_result();
-    let job = bridge.comp.rerank.as_ref().unwrap();
-    assert_eq!(job.raw, ["博士", "博紙", "し"]);
-    assert!(job.scores[2] <= job.scores[1], "{:?}", job.scores);
-    let _ = std::fs::remove_file(&path);
-}
-
-#[test]
-fn time_snapshot_and_selection_survive_reranking() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "ima");
-    bridge.handle_space();
-    answer_scored(&mock, &["今", "居間"], &[-1.0, -1.5]);
-    let actions = bridge.apply_async_result();
-    let now = bridge.comp.date_time_now.unwrap();
-    let time = crate::date_time::candidates("いま", &now)[1].clone();
-    let list = match &actions[1] {
-        Action::ShowCandidates { list, .. } => list,
-        _ => panic!(),
-    };
-    bridge.handle_select(list.iter().position(|c| *c == time).unwrap());
-    rr.answer(&[-30.0, -20.0]);
-    let actions = bridge.apply_async_result();
-    assert_eq!(bridge.comp.date_time_now, Some(now));
-    assert_eq!(preedit(&actions), Some(time.clone()));
-    assert_eq!(
-        bridge.handle_enter().actions[0],
-        Action::Commit { text: time }
-    );
+    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
+    assert_eq!(&list[..2], ["博士", "白紙"], "{list:?}");
 }
 
 #[test]
@@ -2408,22 +2221,6 @@ fn a_form_committed_leaves_the_next_conversion_of_its_reading_alone() {
     mock.answer_last(&["傘の", "笠の"]);
     let (list, _) = shown(&bridge.apply_async_result()).unwrap();
     assert_eq!(list[0], "傘の");
-}
-
-#[test]
-fn deleting_the_composition_drops_its_rerank() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の"], &[-1.0, -1.5]);
-    bridge.apply_async_result();
-    assert!(bridge.comp.rerank.is_some());
-    bridge.cfg.backspace_deletes_shown = false;
-    for _ in 0..3 {
-        bridge.handle_backspace();
-    }
-    assert!(!bridge.is_active());
-    assert!(bridge.comp.rerank.is_none());
-    assert_eq!(*rr.state.cancels.borrow(), 1);
 }
 
 #[test]
@@ -3099,61 +2896,6 @@ fn a_whole_sentence_list_still_goes_round() {
 }
 
 #[test]
-fn rerank_order_adds_the_weighted_lm_score() {
-    // 0: -1 - 0.5*30 = -16, 1: -2 - 0.5*20 = -12, 2: -3 - 0.5*18 = -12
-    assert_eq!(
-        rerank_order(&[-1.0, -2.0, -3.0], &[-30.0, -20.0, -18.0], 0.5, &[true; 3]),
-        [1, 2, 0]
-    );
-    assert_eq!(
-        rerank_order(&[-1.0, -2.0], &[-30.0, -20.0], 0.0, &[true; 2]),
-        [0, 1]
-    );
-    // one that does not spell the reading stays below one that does
-    assert_eq!(
-        rerank_order(&[-1.0, -2.0], &[-30.0, -10.0], 0.5, &[true, false]),
-        [0, 1]
-    );
-}
-
-#[test]
-fn a_typing_pause_reranks_the_preedit_then_more_candidates() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の", "嵩の"], &[-1.0, -1.5, -4.0]);
-    let t0 = Instant::now();
-    assert_eq!(
-        bridge.apply_async_result(),
-        vec![Action::UpdatePreedit {
-            text: "傘の".into()
-        }]
-    );
-    // the first 2, due once typing has paused
-    let (cands, due) = rr.last();
-    assert_eq!(cands, v(&["傘の", "笠の"]));
-    assert!(due >= t0 + Duration::from_millis(100));
-    // the LM prefers 笠の: -1.5 - 0.5*20 > -1.0 - 0.5*30
-    rr.answer(&[-30.0, -20.0]);
-    assert_eq!(
-        bridge.apply_async_result(),
-        vec![Action::UpdatePreedit {
-            text: "笠の".into()
-        }]
-    );
-    // then all three, at once
-    let (cands, due) = rr.last();
-    assert_eq!(cands, v(&["傘の", "笠の", "嵩の"]));
-    assert!(due <= Instant::now());
-    // Enter commits the reranked top
-    assert_eq!(
-        bridge.handle_enter().actions,
-        vec![Action::Commit {
-            text: "笠の".into()
-        }]
-    );
-}
-
-#[test]
 fn the_lexicon_scores_the_candidates_and_drops_the_near_misses() {
     let table = "続投\tぞくとう\t15.0\tnoun\n続\tぞく\t13.3\tpref\n頭\tとう\t11.0\tnoun\n\
                  続騰\tぞくとう\t17.0\tnoun\n";
@@ -3391,7 +3133,7 @@ fn a_homophone_of_a_word_in_the_engines_top_is_listed() {
 
 #[test]
 fn a_candidate_with_numbers_in_digits_and_kanji_goes_below_one_in_digits() {
-    let (mut bridge, mock, _rr) = bridge_with_reranker();
+    let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "itinitijuujikan");
     bridge.handle_space();
     answer_scored(
@@ -3407,45 +3149,6 @@ fn a_candidate_with_numbers_in_digits_and_kanji_goes_below_one_in_digits() {
     assert_eq!(list[..2], ["1日10時間", "一日十時間"]);
     let pos = |c: &str| list.iter().position(|x| x == c).unwrap();
     assert!(pos("一日10時間") > pos("一日十時間"), "{list:?}");
-    let job = bridge.comp.rerank.as_ref().unwrap();
-    assert_eq!(job.raw[0], "1日10時間");
-    assert!(job.scores[2] < -2.0, "{:?}", job.scores);
-}
-
-#[test]
-fn a_candidate_the_reranker_scores_far_below_the_best_goes() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "傘ノ", "嵩の"], &[-1.0, -1.5, -4.0]);
-    bridge.apply_async_result();
-    bridge.handle_space();
-    // 傘ノ: -1.5 - 0.5*70 is 21 below -1.0 - 0.5*30; 嵩の is not scored
-    rr.answer(&[-30.0, -70.0]);
-    bridge.apply_async_result();
-    rr.answer(&[-30.0, -70.0, -35.0]);
-    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
-    assert_eq!(list, v(&["傘の", "嵩の", "かさの", "カサノ"]));
-}
-
-#[test]
-fn a_score_that_is_not_a_number_ranks_last_and_drops_nothing() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の"], &[-1.0, -1.5]);
-    bridge.apply_async_result();
-    bridge.handle_space();
-    rr.answer(&[f64::NAN, f64::NAN]);
-    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
-    assert!(list.starts_with(&v(&["傘の", "笠の"])), "{list:?}");
-    assert_eq!(
-        rerank_order(
-            &[-1.0, -2.0, -3.0],
-            &[f64::NAN, -1.0, f64::INFINITY],
-            0.5,
-            &[true; 3]
-        ),
-        [1, 0, 2]
-    );
 }
 
 #[test]
@@ -3454,46 +3157,6 @@ fn reading_starts_fit_only_their_text_and_reading() {
     assert!(!starts_fit(&[0, 2], "東京に", 4));
     assert!(!starts_fit(&[0, 3, 2], "東京に", 4));
     assert!(!starts_fit(&[0, 2, 5], "東京に", 4));
-}
-
-#[test]
-fn typing_on_drops_the_rerank_and_a_late_result() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の"], &[-1.0, -1.5]);
-    bridge.apply_async_result();
-    type_str(&mut bridge, "si");
-    assert_eq!(*rr.state.cancels.borrow(), 1);
-    rr.answer(&[-30.0, -20.0]);
-    assert!(bridge.apply_async_result().is_empty());
-}
-
-#[test]
-fn the_conversion_key_reranks_at_once_and_keeps_a_moved_selection() {
-    let (mut bridge, mock, rr) = bridge_with_reranker();
-    type_str(&mut bridge, "kasano");
-    answer_scored(&mock, &["傘の", "笠の", "嵩の"], &[-1.0, -1.5, -4.0]);
-    bridge.apply_async_result();
-    bridge.handle_space();
-    let (_, due) = rr.last();
-    assert!(due <= Instant::now());
-    // the user moved to かさの before the result came: it stays selected
-    bridge.handle_down();
-    bridge.handle_down();
-    rr.answer(&[-30.0, -20.0]);
-    let out = bridge.apply_async_result();
-    assert_eq!(
-        out,
-        vec![
-            Action::UpdatePreedit {
-                text: "かさの".into()
-            },
-            Action::ShowCandidates {
-                list: v(&["笠の", "傘の", "かさの", "カサノ", "嵩の"]),
-                selected: 2,
-            }
-        ]
-    );
 }
 
 #[test]
@@ -4637,11 +4300,6 @@ fn composition_state_clear_resets_all_transient_fields() {
         date_time_now: Some(chrono::Local::now()),
         prediction: Some(Vec::new()),
         covers_typed: true,
-        deferred: Some(Deferred {
-            reading: "きょう".into(),
-            top: "今日".into(),
-            until: Instant::now(),
-        }),
         list_reading: "きょう".into(),
         list_starts: HashMap::from([("今日".into(), vec![0, 0])]),
         seg_requests: vec![(1, 0, 0, false)],
@@ -4654,18 +4312,6 @@ fn composition_state_clear_resets_all_transient_fields() {
             list: vec!["今日".into()],
         }),
         seg_form: Some((0, Form::Katakana, 1, "キョウ".into())),
-        rerank: Some(RerankJob {
-            reading: "きょう".into(),
-            corrected_reading: None,
-            context: String::new(),
-            raw: vec!["今日".into()],
-            scores: vec![0.0],
-            spelled: vec![true],
-            reading_pos: Vec::new(),
-            k: 1,
-            req_id: 1,
-            due: Instant::now(),
-        }),
         alt: Some(AltList {
             reading: Some("きょう".into()),
             req_id: Some(1),
@@ -4703,7 +4349,6 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.date_time_now.is_none());
     assert!(comp.prediction.is_none());
     assert!(!comp.covers_typed);
-    assert!(comp.deferred.is_none());
     assert!(comp.list_reading.is_empty());
     assert!(comp.list_starts.is_empty());
     assert!(comp.seg_requests.is_empty());
@@ -4711,7 +4356,6 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.kept.is_none());
     assert!(comp.form.is_none());
     assert!(comp.seg_form.is_none());
-    assert!(comp.rerank.is_none());
     assert!(comp.alt.is_none());
     assert!(comp.rewrite.is_none());
     assert!(comp.unfinished.is_none());

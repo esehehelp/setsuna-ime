@@ -111,7 +111,7 @@ fn profile(name: &str) -> Result<Option<Profile>> {
             clsid: GUID::from_u128(0xc3f4_dfa2_6e28_4aa0_9daa_407b_575e_f52d),
             profile: GUID::from_u128(0xaceb_29c0_964e_4ff1_8bdc_b507_aab7_8873),
             on_keys: &[0x16],
-            processes: &["setsuna-engine", "setsuna-rerank", "setsuna-rewrite"],
+            processes: &["setsuna-engine", "setsuna-rewrite"],
             storage: &[
                 "%ProgramFiles%\\setsuna-ime",
                 "%LOCALAPPDATA%\\setsuna-ime",

@@ -123,8 +123,8 @@ pub(super) fn order_candidates_with(
         // おおしまむら, where it gave おおしま村) and the homophones
         // of its words (検収担当者 for 研修担当者), those no more than
         // `ADDED_OVER` dearer than the engine's cheapest candidate,
-        // scored `ADDED_BELOW` under its top: the lexicon's cost and the
-        // reranker place them
+        // scored `ADDED_BELOW` under its top: the lexicon's cost places
+        // them
         let top = result.scores[0];
         let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         for (surface, cost) in lex.convert(&r, crate::lexicon::CONVERSIONS) {
@@ -224,35 +224,6 @@ fn drop_far_below_top(result: &mut EngineResult) {
     if result.reading_pos.len() == n {
         let mut k = keep.iter();
         result.reading_pos.retain(|_| *k.next().unwrap());
-    }
-}
-
-/// The first candidates by the engine's score plus lambda times the LM's,
-/// those that spell the reading out above those that do not (the LM lifted
-/// おしま村 for おおしまむら over おおしま村; kept below, EM1 over the top 20
-/// of wiki_fresh_v2 79.21 -> 79.27, AJIMEE 81.0 -> 81.5).
-pub(super) fn rerank_order(
-    scores: &[f32],
-    logp: &[f64],
-    lambda: f32,
-    spelled: &[bool],
-) -> Vec<usize> {
-    let total = |i: usize| rerank_total(scores[i], logp[i], lambda);
-    let first = |i: usize| spelled.get(i).copied().unwrap_or(true);
-    let mut order: Vec<usize> = (0..scores.len().min(logp.len())).collect();
-    order.sort_by(|&a, &b| first(b).cmp(&first(a)).then(total(b).total_cmp(&total(a))));
-    order
-}
-
-/// `converter + lambda * LM`, or minus infinity where that is not a finite
-/// number (a score the converter or the LM could not give), so that it
-/// sorts last and the order is total.
-pub(super) fn rerank_total(score: f32, logp: f64, lambda: f32) -> f64 {
-    let t = f64::from(score) + f64::from(lambda) * logp;
-    if t.is_finite() {
-        t
-    } else {
-        f64::NEG_INFINITY
     }
 }
 

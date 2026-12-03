@@ -5,7 +5,7 @@
 //! On a Ryzen 9 9950X3D at 4 intra-op threads, an int4 MoE model over AJIMEE's whole readings, p50 / p90: unpinned
 //! 6.0 / 11.0 ms, pinned so 5.0 / 10.6 (the readings live conversion sends 6.0 -> 4.7); with other work on the
 //! machine, unpinned 8.9 / 17.6, the V-cache CCD's 8 cores 5.4 / 10.5, its 16 logical CPUs 5.9 / 17.6, the other
-//! CCD 10.6 / 21.4. (The reranker's 16 llama.cpp threads want every core: pinned to 8 they took 48 -> 89 ms.)
+//! CCD 10.6 / 21.4.
 //! Off unless `SETSUNA_CPU_AFFINITY=1`: an IME's conversion runs on one thread, which the OS places.
 
 /// The logical CPUs that share one L3, and its size.

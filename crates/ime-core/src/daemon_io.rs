@@ -1,5 +1,5 @@
 //! Shared transport, process, thread and framing helpers for the helper
-//! daemon clients (engine, reranker, rewriter).
+//! daemon clients (engine, rewriter).
 
 #[cfg(windows)]
 pub(crate) mod pipe;
@@ -87,15 +87,6 @@ pub(crate) fn find_exe(
         }
     }
     module_dir.map(|d| d.join(exe_name)).filter(|p| p.is_file())
-}
-
-/// Log path for a helper daemon's stderr, ensuring its parent directory exists.
-pub(crate) fn stderr_log_path(name: &str) -> Option<PathBuf> {
-    let path = crate::diagnostics::log_path(name)?;
-    if let Some(parent) = path.parent() {
-        let _ = crate::private_file::create_dir_all(parent);
-    }
-    Some(path)
 }
 
 /// A spawned helper daemon with its piped stdin/stdout extracted.

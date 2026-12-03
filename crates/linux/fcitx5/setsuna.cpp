@@ -395,7 +395,7 @@ private:
         armDeferred();
     }
 
-    /* A deferred preedit ([rerank] defer_ms): shown anyway at its deadline. */
+    /* The session's idle work (the whole list, the underlines): at its deadline. */
     void armDeferred() {
         uint32_t ms = setsuna_session_deferred_ms(session_);
         if (ms == 0) {

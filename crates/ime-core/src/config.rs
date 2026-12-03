@@ -43,7 +43,8 @@ pub struct Config {
     pub ui: UiCfg,
     pub frontend: FrontendCfg,
     pub learning: LearningCfg,
-    pub rerank: RerankCfg,
+    #[serde(default, skip_serializing)]
+    pub rerank: serde::de::IgnoredAny,
     pub ngram: NgramCfg,
     pub lexicon: LexiconCfg,
     pub rewriter: RewriterCfg,
@@ -61,7 +62,7 @@ impl Default for Config {
             ui: UiCfg::default(),
             frontend: FrontendCfg::default(),
             learning: LearningCfg::default(),
-            rerank: RerankCfg::default(),
+            rerank: serde::de::IgnoredAny,
             ngram: NgramCfg::default(),
             lexicon: LexiconCfg::default(),
             rewriter: RewriterCfg::default(),
@@ -220,7 +221,7 @@ impl Config {
     /// the installer's list beside the IME, which only administrators can
     /// write. The engine's files are always the installed ones (none: found
     /// beside the IME); an optional feature (the analyzer, mixed input, the
-    /// dictionaries, the reranker, the n-gram) stays as this config turns it
+    /// dictionaries, the n-gram) stays as this config turns it
     /// on or off, on with the installed file or off when none is installed.
     pub fn with_installed_files(mut self, installed: &Config) -> Config {
         fn on<T: Clone>(mine: &mut Option<T>, theirs: &Option<T>, off: impl Fn(&T) -> bool) {
@@ -253,12 +254,6 @@ impl Config {
         on(&mut f.mixed_model, &i.mixed_model, empty);
         on(&mut f.name_dictionary_file, &i.name_dictionary_file, empty);
         f.external_dictionaries = i.external_dictionaries.clone();
-        on(
-            &mut self.rerank.manifest,
-            &installed.rerank.manifest,
-            no_path,
-        );
-        self.rerank.exe = installed.rerank.exe.clone();
         on(&mut self.ngram.table, &installed.ngram.table, empty);
         on(&mut self.lexicon.file, &installed.lexicon.file, empty);
         self.rewriter.exe = installed.rewriter.exe.clone();
@@ -912,47 +907,6 @@ pub fn symbols_in_width(
     out
 }
 
-/// The reranker: a causal LM (`setsuna-rerank daemon`) rescoring the
-/// converter's top candidates once the user pauses. Unset `manifest`: off.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RerankCfg {
-    /// LM scorer manifest (`neo-ime-lm-scorer-export-v1`).
-    pub manifest: Option<PathBuf>,
-    /// Optional explicit `setsuna-rerank.exe`. Empty = next to the module.
-    pub exe: Option<PathBuf>,
-    /// Threads the reranker computes with. Empty = its default.
-    pub threads: Option<usize>,
-    /// Candidates reranked first; doubled while the user stays idle.
-    pub first_candidates: usize,
-    /// Most candidates reranked. Empty = the manifest's.
-    pub max_candidates: Option<usize>,
-    /// Weight of the LM score. Empty = the manifest's.
-    pub lambda: Option<f32>,
-    /// Typing pause (ms) before reranking; the conversion key reranks at once.
-    pub idle_ms: u64,
-    /// While typing, how long (ms, after the pause) the engine's top waits
-    /// for the reranked one before it is shown, so that the preedit does
-    /// not change twice (Mozkey's deferred display). 0: off, the engine's
-    /// top at once.
-    pub defer_ms: u64,
-}
-
-impl Default for RerankCfg {
-    fn default() -> Self {
-        Self {
-            manifest: None,
-            exe: None,
-            threads: None,
-            first_candidates: 5,
-            max_candidates: None,
-            lambda: None,
-            idle_ms: 120,
-            defer_ms: 0,
-        }
-    }
-}
-
 /// Character n-gram scores added to the engine's (`char_ngram`): the
 /// engine's candidates are reordered by them before anything else sees the
 /// list, the LM reranker included.
@@ -975,8 +929,8 @@ pub struct NgramCfg {
 #[serde(default, deny_unknown_fields)]
 pub struct DiagnosticsCfg {
     /// Log what the user types as it is: the readings sent to the engine,
-    /// the end of the text before the caret, the preedits and commits, the
-    /// reranker's top candidate (otherwise their lengths only). For
+    /// the end of the text before the caret, the preedits and commits
+    /// (otherwise their lengths only). For
     /// troubleshooting on one's own machine; character keys stay without
     /// their code, and a password field composes nothing.
     pub log_typed_text: bool,
@@ -1198,6 +1152,7 @@ impl Config {
         if self.apps.is_empty() {
             doc.remove("apps");
         }
+        doc.remove("rerank");
         if self.frontend.external_dictionaries.is_empty() {
             if let Some(frontend) = doc.get_mut("frontend").and_then(|f| f.as_table_like_mut()) {
                 frontend.remove("external_dictionaries");
@@ -1409,21 +1364,6 @@ impl Config {
              # wherever their reading recurs next to the same reading chars.\n\
              words = {learning_words}\n\
              \n\
-             [rerank]\n\
-             # A language model rescoring the top candidates once typing\n\
-             # pauses. Off while no manifest is set.\n\
-             # manifest = \"models/rerank/model.q8_0.manifest.json\"\n\
-             # exe = \"setsuna-rerank.exe\"\n\
-             # threads = 1\n\
-             # Candidates reranked first; doubled while typing stays paused,\n\
-             # up to max_candidates (default: the manifest's).\n\
-             first_candidates = {rerank_first}\n\
-             # max_candidates = 20\n\
-             # Weight of the LM score against the converter's (default: the manifest's).\n\
-             # lambda = 0.3\n\
-             # Typing pause (ms) before reranking; the conversion key reranks at once.\n\
-             idle_ms = {rerank_idle}\n\
-             \n\
              [ngram]\n\
              # Character bigram / trigram counts of text: a candidate joining\n\
              # chars rarer than chance (博紙 for はくし) moves down. Off while no\n\
@@ -1471,8 +1411,6 @@ impl Config {
             learning_strength = d.learning.strength,
             learning_threshold = d.learning.similarity_threshold,
             learning_words = d.learning.words,
-            rerank_first = d.rerank.first_candidates,
-            rerank_idle = d.rerank.idle_ms,
             ngram_bigram = d.ngram.bigram_weight,
             ngram_trigram = d.ngram.trigram_weight,
             rewriter_enabled = d.rewriter.enabled,
@@ -1666,18 +1604,16 @@ mixed_model = \"C:/p/mixed\"
         assert_eq!(c.lexicon.file, None);
         // a feature turned off by "" stays off, though one is installed
         let off = Config::load_from_str(
-            "[engine]\nanalyzer_manifest = \"\"\ncorrector_manifest = \"\"\n[rerank]\nmanifest = \"\"\n",
+            "[engine]\nanalyzer_manifest = \"\"\ncorrector_manifest = \"\"\n",
         )
         .unwrap();
         let installed = Config::load_from_str(
-            "[engine]\nanalyzer_manifest = \"C:/p/a.json\"\ncorrector_manifest = \"C:/p/c.json\"\n\
-             [rerank]\nmanifest = \"C:/p/r.json\"\n",
+            "[engine]\nanalyzer_manifest = \"C:/p/a.json\"\ncorrector_manifest = \"C:/p/c.json\"\n",
         )
         .unwrap();
         let c = off.with_installed_files(&installed);
         assert_eq!(c.engine.analyzer_manifest, Some(PathBuf::new()));
         assert_eq!(c.engine.corrector_manifest, Some(PathBuf::new()));
-        assert_eq!(c.rerank.manifest, Some(PathBuf::new()));
         // a romaji table is a built-in one, never a file the user names
         for (mine, want) in [
             ("azik", "azik"),
@@ -1695,6 +1631,22 @@ mixed_model = \"C:/p/mixed\"
 
     /// `[diagnostics]` is read, and written only when something in it is
     /// on: a config saved with it off stays readable by the builds before it.
+    #[test]
+    fn a_retired_section_is_read_and_left_out_when_saved() {
+        let path = std::env::temp_dir().join(format!("setsuna-retired-{}.toml", std::process::id()));
+        std::fs::write(
+            &path,
+            "[rerank]\nmanifest = \"C:/m.json\"\nidle_ms = 120\n\n[frontend]\nprediction = false\n",
+        )
+        .unwrap();
+        let cfg = Config::load_from_path(&path).unwrap();
+        assert!(!cfg.frontend.prediction);
+        cfg.save_to_path(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("rerank"), "{text}");
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn diagnostics_are_written_only_when_on() {
         let cfg = Config::load_from_str("[diagnostics]\nlog_typed_text = true\n").unwrap();

@@ -57,15 +57,6 @@ pub const LIVE_SETTLE: Duration = Duration::from_millis(4);
 /// User 2026-11-19: 20 ms.
 pub(super) const ALT_WAIT: Duration = Duration::from_millis(20);
 
-/// How far below the reranked best (the engine's score plus lambda times the
-/// LM's log-probability) a scored candidate may be and stay in the list
-/// (user 2026-10-23: candidates as clean as Microsoft IME's). Most of the
-/// model's near-misses (でルタ, eルタ and デル多 for でるた, 続頭 for ぞくとう)
-/// score far below: with sarashina2.2's SentencePiece scores at lambda 0.8,
-/// over the engine's top 20 of wiki_fresh_v2 and AJIMEE 20 keeps 49% / 57%
-/// of the candidates and every gold among them, 15 loses one.
-pub(super) const RERANK_GAP: f64 = 20.0;
-
 pub(super) const CONTEXT_WINDOW: usize = 80;
 
 /// Mixed input while converting: the list offers the reading read with
@@ -92,14 +83,6 @@ pub(super) struct AltList {
     /// come first of its candidates, and all of them (`ALT_MAX` counts the
     /// others).
     pub(super) user_words: Vec<String>,
-}
-
-/// The engine's top of what is typed, waiting for the reranked one
-/// (`[rerank] defer_ms`).
-pub(super) struct Deferred {
-    pub(super) reading: String,
-    pub(super) top: String,
-    pub(super) until: Instant,
 }
 
 /// Where the user dictionary comes from.
@@ -138,25 +121,6 @@ pub(super) struct RewriteJob {
     pub(super) reading: String,
     /// The rewrite, once in.
     pub(super) text: Option<String>,
-}
-
-/// A whole-reading conversion under rerank: the engine's candidates as it
-/// sent them, the first `k` of which are being (or were) scored by the LM.
-pub(super) struct RerankJob {
-    pub(super) reading: String,
-    /// The engine's reading corrector's reading (`EngineResult::corrected_reading`).
-    pub(super) corrected_reading: Option<String>,
-    pub(super) context: String,
-    pub(super) raw: Vec<String>,
-    pub(super) scores: Vec<f32>,
-    /// Per candidate, whether it spells the reading out
-    /// (`order_engine_result`): those stay above the others when reranked.
-    pub(super) spelled: Vec<bool>,
-    pub(super) reading_pos: Vec<Vec<u32>>,
-    pub(super) k: usize,
-    pub(super) req_id: u64,
-    /// When the request for the current `k` is due.
-    pub(super) due: Instant,
 }
 
 /// An F6–F10 conversion on screen: the form, the press count (F9 / F10
@@ -200,8 +164,6 @@ pub(super) struct CompositionState {
     /// The open list stands for all that is typed, pending romaji too: the
     /// user dictionary's words of a reading of letters (`w`: (笑)).
     pub(super) covers_typed: bool,
-    /// The engine's top waiting for the reranked one.
-    pub(super) deferred: Option<Deferred>,
     /// Reading the current candidate list (Composing / Converting) was
     /// produced for; empty for a provisional list. A choice is learned
     /// against it.
@@ -227,8 +189,6 @@ pub(super) struct CompositionState {
     /// The last F6–F10 conversion of a segment: (segment, form, press
     /// count, text), while that segment shows it.
     pub(super) seg_form: Option<(usize, Form, usize, String)>,
-    /// The whole-reading conversion being reranked.
-    pub(super) rerank: Option<RerankJob>,
     /// Mixed input: the other reading of the conversion open.
     pub(super) alt: Option<AltList>,
     /// The rewrite of the conversion open, asked for or in.
@@ -336,7 +296,6 @@ pub(super) struct BridgeConfig {
     pub(super) escape_to_kana: bool,
     pub(super) mark_uncertain: bool,
     pub(super) external: Vec<crate::config::ExternalDictCfg>,
-    pub(super) rerank_cfg: crate::config::RerankCfg,
     /// Rewrite mode: the conversion key also asks for a rewrite.
     pub(super) rewrite_mode: bool,
 }
@@ -366,7 +325,6 @@ impl BridgeConfig {
             escape_to_kana: frontend.escape_to_kana,
             mark_uncertain: frontend.mark_uncertain,
             external: frontend.external_dictionaries.clone(),
-            rerank_cfg: crate::config::RerankCfg::default(),
             rewrite_mode: false,
         }
     }

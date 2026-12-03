@@ -57,12 +57,6 @@ impl EngineBridge {
         if self.comp.list_reading.is_empty() || self.comp.covers_typed {
             return false;
         }
-        // a segment's own conversions take over from the whole sentence's rerank
-        if self.comp.rerank.take().is_some() {
-            if let Some(r) = &self.reranker {
-                r.cancel();
-            }
-        }
         // the engine's analysis of the conversion cut, when it has an analyzer
         let words = candidates.get(*selected).and_then(|chosen| {
             let client = self.client.as_ref()?;

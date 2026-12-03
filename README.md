@@ -11,7 +11,7 @@
 - **高速なライブ変換**: Rust 製の独自推論エンジンにより、ONNX Runtime などの外部ランタイムなしで CPU のみで 1 文あたり数ミリ秒のリアルタイム変換を実現します。
 - **実用的な入力支援**: 文節編集、英日混在入力、誤入力補正（ルール＋読み補正モデル）、学習・予測変換、ユーザー辞書、日付・計算・絵文字変換を備えています。
 - **クロスプラットフォーム**: Windows・Linux・Android で共通の変換コア（`ime-core`）と設定画面（WebView）を共有しています。
-- **任意の拡張機能**: ローカルの LM リランカー（llama.cpp）や、LLM による文章の書き直し機能（OpenAI / ChatGPT プラン / OpenAI 互換 API）を追加できます。
+- **任意の拡張機能**: LLM による文章の書き直し機能（OpenAI / ChatGPT プラン / OpenAI 互換 API）を追加できます。
 
 | プラットフォーム | フロントエンド | 対応環境 | ステータス |
 |---|---|---|---|
@@ -122,7 +122,6 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 ### 拡張機能（任意）
 - **LLM 書き直し（Windows / Linux）**: 変換時に OpenAI（Sign in with ChatGPT / API キー）または OpenAI 互換 API へ読み・変換結果・直前文脈を送り、自然な日本語に整えた候補を先頭に表示します。
   - **プライバシー保護**: URL・メール・パス・API キー／トークン・長い数字・「パスワード」などの機密語を含む文脈や入力、およびパスワード欄・機密入力欄（InputScope / fcitx5 Sensitive）の内容は送信しません。資格情報は Windows では DPAPI 保護の `credentials.bin`、Linux / macOS では権限 `0600` の `credentials.json` に保存され、`config.toml` には記録しません。
-- **LM リランカー**: llama.cpp（GGUF）の causal LM（`setsuna-rerank`）で上位候補の対数尤度を加算して並べ替えます。リランク完了までライブ変換の更新を待つ設定にも対応します。
 - **文字 n-gram**: 出現頻度の低い不自然な文字連結（例: `博紙`）のスコアを下げます（`[ngram] table`）。
 
 ---
@@ -208,9 +207,8 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 |---|---|---|
 | `crates/artifact` | artifact | 各モデルマニフェスト（`*-export-v1`）の読み込み・検証 |
 | `crates/engine` | runtime | CTC-NAT 推論エンジン `setsuna-engine`（library / CLI / daemon / Windows serve） |
-| `crates/rerank` | runtime | llama.cpp による LM リランカー `setsuna-rerank` |
 | `crates/analyzer` | runtime | vibrato / vibrato-packed 形態素解析器（`setsuna-engine --analyzer` が保持） |
-| `crates/pipe` | runtime | Windows 共有エンジン・リランカー用の名前付きパイプ実装 |
+| `crates/pipe` | runtime | Windows 共有エンジン用の名前付きパイプ実装 |
 | `crates/ime-core` | platform | 各フロントエンド共通の IME コア（ローマ字・状態機械・英日混在・学習・辞書・後処理・クライアント） |
 | `crates/tsf` / `tsf-shim` / `tsf-reg` | platform | Windows TSF IME DLL・ホットスワップ用シム・登録補助 |
 | `crates/linux` | platform | fcitx5 アドオン（Rust ライブラリ + `fcitx5/` の C++ shim） |
@@ -221,10 +219,9 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 
 ### 実行モデルとマニフェスト
 
-- **プロセス共有（Windows）**: 通常アプリはログインごとに 1 つの共有サーバー（`setsuna-engine serve` / `setsuna-rerank serve`）へ名前付きパイプで接続し、モデルや解析器辞書のメモリを共有します（無接続 10 分で終了、リランカーの KV キャッシュは 60 秒で解放）。AppContainer（スタートメニュー検索・ストアアプリ）は既存共有エンジンへの接続のみ行い、管理者権限アプリは専用子プロセスを使用します。
+- **プロセス共有（Windows）**: 通常アプリはログインごとに 1 つの共有サーバー（`setsuna-engine serve`）へ名前付きパイプで接続し、モデルや解析器辞書のメモリを共有します（無接続 10 分で終了）。AppContainer（スタートメニュー検索・ストアアプリ）は既存共有エンジンへの接続のみ行い、管理者権限アプリは専用子プロセスを使用します。
 - **マニフェスト駆動ロード**: すべてのモデルは `*.manifest.json` 経由で読み込みます（例は `tests/fixtures/`）。
   - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults`・任意の CTC-CRF 遷移表（`crf`）やリスコア表（`rescore`）を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作し、ONNX グラフは読み込みません。
-  - **リランカー（`neo-ime-lm-scorer-export-v1`）**: GGUF 重み、`score_defaults`、任意の SentencePiece トークナイザー。
   - **解析器（`neo-ime-analyzer-export-v1`）**: `vibrato-zstd`（通常の vibrato 辞書 + 任意の別読み表 `alternates`）または省メモリな `vibrato-packed-zstd`（`vendor/vibrato-packed` + 符号表 `packed`）。
 
 ---
@@ -234,7 +231,6 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 ### 共通要件
 
 - Rust（stable）
-- CMake・C/C++ コンパイラ（`crates/rerank` が llama.cpp をソースビルドするために必要）
 
 ```sh
 cargo build --release
@@ -252,18 +248,18 @@ cargo build --release
 # 公開モデル・辞書を自動取得してインストール（手元のモデルは -Manifest <path> 等で指定）
 pwsh crates/tsf/install.ps1
 
-# リリース用 zip・setup.ps1 の作成（リランカーも同梱する場合は -WithRerank）
+# リリース用 zip・setup.ps1 の作成
 pwsh crates/tsf/package.ps1
 
 # ダウンローダー回帰テスト（オフライン実行可）
 pwsh tests/model-download.ps1
 ```
 
-主な `install.ps1` オプション: `-Model <name>`, `-Manifest <path>`, `-RerankManifest <path>`, `-Lexicon <path>`, `-Analyzer <path>`, `-Corrector <path>`, `-NameDictionary <tsv>`, `-NoDictionaries`, `-NoCorrector`。モデル単体取得は `pwsh crates/tsf/fetch-model.ps1` を使用します。
+主な `install.ps1` オプション: `-Model <name>`, `-Manifest <path>`, `-Lexicon <path>`, `-Analyzer <path>`, `-Corrector <path>`, `-NameDictionary <tsv>`, `-NoDictionaries`, `-NoCorrector`。モデル単体取得は `pwsh crates/tsf/fetch-model.ps1` を使用します。
 
 ### Linux（fcitx5）
 
-追加要件: fcitx5 開発パッケージ、WebKitGTK 4.1 開発パッケージ（設定 GUI 用）、OpenMP 対応 C/C++ コンパイラ、`curl`、`jq`。
+追加要件: fcitx5 開発パッケージ、WebKitGTK 4.1 開発パッケージ（設定 GUI 用）、C/C++ コンパイラ、`curl`、`jq`。
 
 ```sh
 # 開発ビルド
@@ -304,7 +300,6 @@ cargo run --release -p setsuna-settings
 
 - **Setsuna IME 本体**: MIT License（[LICENSE](LICENSE)）。`crates/tsf` の一部は karukan-tsf（MIT）を基にしています（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - **外部コンポーネント**:
-  - [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）
   - [vibrato](https://github.com/daac-tools/vibrato)（MIT / Apache-2.0、`vendor/vibrato-packed` に辞書レイアウト変更を加えて同梱。詳細は [vendor/vibrato-packed/VENDORED.md](vendor/vibrato-packed/VENDORED.md)）
   - 英日混在入力モデル（[crates/ime-core/data/mixed/README.md](crates/ime-core/data/mixed/README.md)）: FineWeb2-edu-japanese / FineWeb 由来、ODC-By 1.0
   - その他の Rust クレートは `Cargo.lock` および [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。

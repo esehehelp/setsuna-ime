@@ -53,12 +53,6 @@ set(SETSUNA_DAEMONS "${CARGO_OUT}/setsuna-engine" "${CARGO_OUT}/setsuna-rewrite"
 if(SETSUNA_BUILD_SETTINGS)
     list(APPEND SETSUNA_CARGO_PACKAGES -p setsuna-settings)
 endif()
-# The reranker builds llama.cpp from source (CMake, a C/C++ compiler, OpenMP).
-option(SETSUNA_BUILD_RERANK "Build and install the reranker (setsuna-rerank, llama.cpp)" OFF)
-if(SETSUNA_BUILD_RERANK)
-    list(APPEND SETSUNA_CARGO_PACKAGES -p setsuna-rerank)
-endif()
-
 # Always run: cargo knows best whether anything changed.
 add_custom_target(setsuna_rust ALL
     COMMAND cargo build ${CARGO_PROFILE_FLAG} ${SETSUNA_CARGO_PACKAGES}
@@ -108,17 +102,6 @@ if(SETSUNA_BUILD_SETTINGS)
     install(PROGRAMS "${CARGO_OUT}/setsuna-settings" DESTINATION "${CMAKE_INSTALL_BINDIR}")
     install(FILES setsuna-settings.desktop DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
 endif()
-# The reranker with the llama.cpp libraries it links (its RPATH is $ORIGIN)
-# and the CPU backends it picks one of at run time.
-if(SETSUNA_BUILD_RERANK)
-    install(PROGRAMS "${CARGO_OUT}/setsuna-rerank" "${CARGO_OUT}/libllama.so.0"
-        "${CARGO_OUT}/libggml.so.0" "${CARGO_OUT}/libggml-base.so.0"
-        DESTINATION "${SETSUNA_MODULE_DIR}")
-    install(CODE "
-        file(GLOB backends \"${CARGO_OUT}/libggml-cpu-*.so\")
-        file(INSTALL \${backends} DESTINATION \"${SETSUNA_MODULE_DIR}\" USE_SOURCE_PERMISSIONS)")
-endif()
-
 # The manifest and every file it names, at the same paths relative to it, so
 # the installed manifest resolves unchanged; a path leaving the artifact
 # directory is refused.

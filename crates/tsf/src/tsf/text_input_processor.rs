@@ -38,7 +38,6 @@ use setsuna_core::child_daemon;
 use setsuna_core::config::{AppCfg, Config};
 use setsuna_core::engine_bridge::EngineBridge;
 use setsuna_core::engine_client::{EngineClient, Notify};
-use setsuna_core::rerank_client::{self, RerankClient};
 use setsuna_core::rewrite_client::{self, RewriteClient};
 
 #[implement(
@@ -126,11 +125,10 @@ pub(crate) struct Inner {
     pub(crate) config_stamp: Option<(SystemTime, u64)>,
     /// When the file was last looked at from the key path.
     pub(crate) config_checked: Option<Instant>,
-    /// What the engine client, the reranker and the candidate window were
-    /// made with (`[engine]`, `[rerank]`, `[ui]` as `Debug` prints them):
+    /// What the engine client and the candidate window were
+    /// made with (`[engine]`, `[ui]` as `Debug` prints them):
     /// made again only when that changed.
     pub(crate) engine_started: Option<String>,
-    pub(crate) reranker_started: Option<String>,
     pub(crate) window_made: Option<String>,
     /// No engine client: when to try starting one again.
     pub(crate) engine_retry_at: Option<Instant>,
@@ -219,7 +217,6 @@ impl SetsunaTextService {
                 config_stamp: None,
                 config_checked: None,
                 engine_started: None,
-                reranker_started: None,
                 window_made: None,
                 engine_retry_at: None,
                 swap_in: None,
@@ -351,7 +348,7 @@ unsafe extern "system" fn notify_wnd_proc(
     LRESULT(0)
 }
 
-/// The timer of a deferred preedit (`[rerank] defer_ms`).
+/// The timer of the bridge's idle work (`EngineBridge::deferred_for`).
 const TIMER_DEFERRED: usize = 0x5E7;
 
 /// Set the deferred preedit's timer when one waits.
@@ -372,7 +369,7 @@ fn arm_deferred(svc: &SetsunaTextService_Impl) {
     }
 }
 
-/// The deferred preedit's deadline: the engine's top without the reranked one.
+/// The idle work's deadline (`EngineBridge::tick`).
 fn on_deferred_deadline(svc: &SetsunaTextService_Impl) {
     let actions = {
         let Ok(mut inner) = svc.inner.try_borrow_mut() else {
@@ -456,7 +453,7 @@ fn on_async_done(svc: &SetsunaTextService_Impl) {
     if actions.is_empty() {
         setsuna_core::diagnostics::log("on_async_done no actions");
         // a key took the result as it came (`settle_live`): what it left for
-        // later (the whole list, a rerank's deadline) still comes in time
+        // later (the whole list, the underlines) still comes in time
         arm_deferred(svc);
         return;
     }
@@ -778,7 +775,7 @@ impl SetsunaTextService_Impl {
 
     /// Set the service up as `cfg` says: the candidate window (made again
     /// when `[ui]` changed), the engine client (started again when
-    /// `[engine]` changed or there is none), the reranker, the bridge's
+    /// `[engine]` changed or there is none), the bridge's
     /// frontend settings, learning, lexicon and predictor, the rewriter,
     /// the mode notice and the on / off keys. Never while composing.
     fn apply_config(&self, cfg: Config) {
@@ -840,23 +837,6 @@ impl SetsunaTextService_Impl {
             client.is_some() || !needs_client,
             !needs_client
         ));
-        // the reranker wakes the UI thread the same way; a new bridge needs a new one
-        let rerank_key = format!("{:?}", cfg.rerank);
-        let needs_reranker = needs_client || {
-            let inner = self.inner.borrow();
-            !inner.engine.has_reranker() || inner.reranker_started.as_ref() != Some(&rerank_key)
-        };
-        let reranker: Option<Box<dyn RerankClient>> = if needs_reranker {
-            rerank_client::spawn_with_config(&cfg, dll_dir().as_deref(), poster(notify_hwnd))
-        } else {
-            None
-        };
-        setsuna_core::diagnostics::log(format!(
-            "rerank_client={} reused={}",
-            reranker.is_some() || !needs_reranker,
-            !needs_reranker
-        ));
-
         let (on_off_keys, bad_keys) = OnOffKeys::from_config(&cfg.frontend);
         if !bad_keys.is_empty() {
             setsuna_core::diagnostics::log(format!("on / off keys not understood: {bad_keys:?}"));
@@ -878,12 +858,6 @@ impl SetsunaTextService_Impl {
                 ));
             } else {
                 inner.engine.reset_preserving_client(&cfg.frontend);
-            }
-            if needs_reranker {
-                inner.reranker_started = reranker.as_ref().map(|_| rerank_key);
-                inner.engine.set_reranker(reranker, &cfg.rerank);
-            } else {
-                inner.engine.set_rerank_config(&cfg.rerank);
             }
             inner
                 .engine

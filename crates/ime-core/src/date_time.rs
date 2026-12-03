@@ -1,6 +1,6 @@
 //! Dynamic date/time candidates, entirely on the IME side. Only a whole
 //! reading (or a focused segment's reading) is recognized. The caller owns
-//! the clock snapshot, so a delayed model/rerank result cannot change the
+//! the clock snapshot, so a delayed model result cannot change the
 //! date or time of an open candidate list.
 //!
 //! Bare weekdays mean the next occurrence, including today. Weeks start

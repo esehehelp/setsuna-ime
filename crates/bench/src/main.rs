@@ -47,8 +47,6 @@ enum Cmd {
         #[arg(long, value_delimiter = ',')]
         only: Vec<String>,
         #[arg(long)]
-        no_rerank: bool,
-        #[arg(long)]
         no_lexicon: bool,
         /// Keep the context of the rows before, as a field TSF cannot read.
         #[arg(long)]
@@ -136,7 +134,6 @@ fn main() -> Result<()> {
             sets,
             out,
             only,
-            no_rerank,
             no_lexicon,
             carry,
             manifest,
@@ -149,7 +146,6 @@ fn main() -> Result<()> {
             let rows = set::load(&sets, &only)?;
             let opts = harness::Options {
                 config,
-                rerank: !no_rerank,
                 lexicon: !no_lexicon,
                 carry,
                 manifest,
@@ -203,7 +199,6 @@ fn main() -> Result<()> {
             let rows = set::load(&sets, &only)?;
             let opts = harness::Options {
                 config,
-                rerank: false,
                 lexicon: !no_lexicon,
                 carry: false,
                 manifest,

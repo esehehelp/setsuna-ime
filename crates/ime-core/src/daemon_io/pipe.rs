@@ -1,5 +1,5 @@
-//! Shared Windows named-pipe helpers for the shared engine and reranker
-//! server clients (`child_daemon::pipe` and `rerank_client::pipe`).
+//! Shared Windows named-pipe helpers for the shared engine server's
+//! client (`child_daemon::pipe`).
 
 use std::ffi::OsString;
 use std::io::{self, BufReader, Write};

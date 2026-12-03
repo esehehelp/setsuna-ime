@@ -1,16 +1,12 @@
-//! Async result handling (engine conversion, alternate reading, LM rerank,
-//! LLM rewrite), deferred preview ticks, and composition invalidation.
+//! Async result handling (engine conversion, alternate reading, LLM
+//! rewrite), the idle ticks, and composition invalidation.
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::engine_client::EngineResult;
 
-use super::ranking::{rerank_order, rerank_total};
-use super::state::{
-    rewriting, Deferred, Phase, RerankJob, RewriteJob, ALT_WAIT, ENTER_WAIT, RERANK_GAP,
-};
+use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT};
 use super::{Action, EngineBridge};
 
 impl EngineBridge {
@@ -23,7 +19,6 @@ impl EngineBridge {
     /// result is dropped.
     pub fn apply_async_result(&mut self) -> Vec<Action> {
         let mut actions = self.apply_engine_result();
-        actions.extend(self.apply_rerank_result());
         actions.extend(self.apply_rewrite_result());
         actions
     }
@@ -66,7 +61,6 @@ impl EngineBridge {
         // next idle (`tick`), or at a key but one typed into the reading
         let quick = self.cfg.live_conversion
             && matches!(self.phase, Phase::Composing { .. })
-            && self.reranker.is_none()
             && self.segmented().is_none()
             && self.lexicon_ranks()
             && !self
@@ -125,7 +119,7 @@ impl EngineBridge {
             self.comp.list_scores = scores;
             self.comp.corrected_reading = result.corrected_reading.clone();
             self.comp.unfinished = unordered;
-            // the conversion of all that is typed: rerank it once typing pauses
+            // the conversion of all that is typed: checked once typing pauses
             let whole = result.reading == current_hira;
             self.comp.uncertain = None;
             self.comp.uncertain_due = (whole && !self.composing.n_pending())
@@ -135,36 +129,7 @@ impl EngineBridge {
             // the next key may make it な (共犯 for きょうはn, then the whole
             // in kana while きょうはな was converted)
             let n_read = whole && self.composing.n_pending();
-            if whole {
-                self.start_rerank(
-                    &result.reading,
-                    result.corrected_reading.as_deref(),
-                    &raw,
-                    &result.scores,
-                    &result.reading_pos,
-                    false,
-                );
-            }
-            let reranking = self
-                .comp
-                .rerank
-                .as_ref()
-                .is_some_and(|j| j.reading == result.reading);
-            if n_read {
-                self.comp.deferred = None;
-            } else if whole && reranking && self.cfg.rerank_cfg.defer_ms > 0 {
-                // shown once the reranked top is in, or at the deadline: the
-                // preedit changes once (what was shown stays meanwhile)
-                self.comp.deferred = Some(Deferred {
-                    reading: result.reading.clone(),
-                    top,
-                    until: Instant::now()
-                        + Duration::from_millis(
-                            self.cfg.rerank_cfg.idle_ms + self.cfg.rerank_cfg.defer_ms,
-                        ),
-                });
-            } else {
-                self.comp.deferred = None;
+            if !n_read {
                 self.cache_conversion(&result.reading, &result.candidates);
             }
             self.comp.last_applied_reading = current_hira;
@@ -214,15 +179,6 @@ impl EngineBridge {
         };
         let text = self.with_pending(text);
         let list = candidates;
-        // the candidate window is open: rerank at once
-        self.start_rerank(
-            &result.reading,
-            result.corrected_reading.as_deref(),
-            &raw,
-            &result.scores,
-            &result.reading_pos,
-            true,
-        );
         self.comp.list_reading = result.reading;
         self.comp.list_starts = starts;
         self.comp.list_scores = scores;
@@ -381,138 +337,6 @@ impl EngineBridge {
         ]
     }
 
-    /// Rerank the whole-reading conversion just shown: its first candidates
-    /// once typing pauses (`now`: at once, the candidate window being open),
-    /// then more while the user stays idle. The same conversion again only
-    /// hurries a request still waiting.
-    fn start_rerank(
-        &mut self,
-        reading: &str,
-        corrected: Option<&str>,
-        raw: &[String],
-        scores: &[f32],
-        reading_pos: &[Vec<u32>],
-        now: bool,
-    ) {
-        if self.reranker.is_none() || raw.len() < 2 || scores.len() != raw.len() {
-            return;
-        }
-        if let Some(job) = &self.comp.rerank {
-            if job.reading == reading && job.raw == raw {
-                if now {
-                    self.rerank_now();
-                }
-                return;
-            }
-        }
-        let max = self.rerank_max(raw.len());
-        let k = self
-            .cfg
-            .rerank_cfg
-            .first_candidates
-            .clamp(2, max.max(2))
-            .min(max);
-        let due = if now {
-            Instant::now()
-        } else {
-            Instant::now() + Duration::from_millis(self.cfg.rerank_cfg.idle_ms)
-        };
-        // a candidate of the corrected reading spells it, not the one typed:
-        // it is no less spelled out for that
-        let spelled = {
-            use unicode_normalization::UnicodeNormalization;
-            let chars = |s: &str| s.nfkc().collect::<Vec<char>>();
-            let r = chars(reading);
-            let fixed = corrected.map(chars);
-            raw.iter()
-                .map(|c| {
-                    crate::reading_align::spells_out(c, &r)
-                        || fixed
-                            .as_ref()
-                            .is_some_and(|f| crate::reading_align::spells_out(c, f))
-                })
-                .collect()
-        };
-        self.comp.rerank = Some(RerankJob {
-            reading: reading.to_string(),
-            corrected_reading: corrected.map(str::to_string),
-            context: self.ctx.context.clone(),
-            raw: raw.to_vec(),
-            scores: scores.to_vec(),
-            spelled,
-            reading_pos: reading_pos.to_vec(),
-            k,
-            req_id: 0,
-            due,
-        });
-        self.send_rerank(due);
-    }
-
-    /// Candidates of a list of `n` reranked at most.
-    fn rerank_max(&self, n: usize) -> usize {
-        let info = self.reranker.as_ref().and_then(|r| r.info());
-        let mut limit = self
-            .cfg
-            .rerank_cfg
-            .max_candidates
-            .or(info.map(|i| i.max_candidates))
-            .unwrap_or(20);
-        if let Some(i) = info {
-            limit = limit.min(i.max_candidates);
-        }
-        limit.min(n)
-    }
-
-    /// The LM's weight: the config's, else the reranker's, else 0.3; a
-    /// weight that is not a finite number is none.
-    fn rerank_lambda(&self) -> f32 {
-        let finite = |l: &f32| l.is_finite();
-        self.cfg
-            .rerank_cfg
-            .lambda
-            .filter(finite)
-            .or(self
-                .reranker
-                .as_ref()
-                .and_then(|r| r.info())
-                .map(|i| i.lambda)
-                .filter(finite))
-            .unwrap_or(0.3)
-    }
-
-    fn send_rerank(&mut self, due: Instant) {
-        let req_id = self.next_req_id();
-        let (Some(client), Some(job)) = (self.reranker.as_ref(), self.comp.rerank.as_mut()) else {
-            return;
-        };
-        job.req_id = req_id;
-        job.due = due;
-        client.dispatch(req_id, &job.context, &job.raw[..job.k], due);
-    }
-
-    /// The conversion key: a rerank waiting for the typing pause goes now.
-    pub(super) fn rerank_now(&mut self) {
-        if self
-            .comp
-            .rerank
-            .as_ref()
-            .is_some_and(|j| j.due > Instant::now())
-        {
-            self.send_rerank(Instant::now());
-        }
-    }
-
-    /// The conversion being reranked is gone (typed over, committed,
-    /// dropped): no more requests for it.
-    pub(super) fn stop_rerank(&mut self) {
-        self.comp.deferred = None;
-        if self.comp.rerank.take().is_some() {
-            if let Some(r) = &self.reranker {
-                r.cancel();
-            }
-        }
-    }
-
     /// Rewrite mode, a conversion just opened: ask for the rewrite of
     /// `reading`'s conversion `text` (once per reading) and say so.
     pub(super) fn start_rewrite(&mut self, reading: &str, text: &str) -> Option<Action> {
@@ -634,162 +458,6 @@ impl EngineBridge {
         ]
     }
 
-    /// A rerank result: the scored candidates reordered by `converter +
-    /// lambda * LM` (the rest kept after them), the list rebuilt and shown,
-    /// then more candidates asked for while the user stays idle.
-    fn apply_rerank_result(&mut self) -> Vec<Action> {
-        let Some(result) = self.reranker.as_ref().and_then(|r| r.take_latest()) else {
-            return Vec::new();
-        };
-        let Some(job) = self.comp.rerank.as_ref() else {
-            return Vec::new();
-        };
-        if result.req_id != job.req_id || result.logp.len() != job.k {
-            return Vec::new();
-        }
-        let lambda = self.rerank_lambda();
-        let order = rerank_order(
-            &job.scores[..job.k],
-            &result.logp,
-            lambda,
-            &job.spelled[..job.k],
-        );
-        if order.is_empty() {
-            return Vec::new();
-        }
-        // the scored candidates far below the best go (`RERANK_GAP`); the
-        // best stays, and with no finite best (scores that are not
-        // numbers) none goes
-        let total = |i: usize| rerank_total(job.scores[i], result.logp[i], lambda);
-        let best = total(order[0]);
-        let order: Vec<usize> = order
-            .into_iter()
-            .enumerate()
-            .filter(|&(at, i)| at == 0 || !best.is_finite() || best - total(i) <= RERANK_GAP)
-            .map(|(_, i)| i)
-            .collect();
-        let reorder = |v: &[String]| -> Vec<String> {
-            order
-                .iter()
-                .map(|&i| v[i].clone())
-                .chain(v[job.k..].iter().cloned())
-                .collect()
-        };
-        let raw = reorder(&job.raw);
-        let reading_pos: Vec<Vec<u32>> = if job.reading_pos.len() == job.raw.len() {
-            order
-                .iter()
-                .map(|&i| job.reading_pos[i].clone())
-                .chain(job.reading_pos[job.k..].iter().cloned())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let reading = job.reading.clone();
-        let corrected = job.corrected_reading.clone();
-        let (k, n) = (job.k, job.raw.len());
-        crate::diagnostics::log(if crate::diagnostics::log_typed_text() {
-            format!(
-                "rerank applied k={k} ms={:.1} top={:?} (was {:?})",
-                result.score_ms, raw[0], job.raw[0]
-            )
-        } else {
-            format!(
-                "rerank applied k={k} ms={:.1} top changed={}",
-                result.score_ms,
-                raw[0] != job.raw[0]
-            )
-        });
-        let list = self.finish_list(&reading, corrected.as_deref(), raw.clone(), true);
-        let starts = self.list_starts_of(&reading, &raw, &reading_pos, &list);
-        let actions = self.show_reranked(&reading, list, starts);
-        let max = self.rerank_max(n);
-        if k < max {
-            if let Some(job) = self.comp.rerank.as_mut() {
-                job.k = (k * 2).min(max);
-            }
-            self.send_rerank(Instant::now());
-        }
-        actions
-    }
-
-    /// Show a reranked list of `reading` where its conversion is shown: the
-    /// typing preedit, or the open window (the selection kept on the
-    /// candidate it was on, unless that was the top).
-    fn show_reranked(
-        &mut self,
-        reading: &str,
-        list: Vec<String>,
-        starts: HashMap<String, Vec<usize>>,
-    ) -> Vec<Action> {
-        if self.comp.list_reading != reading || list.is_empty() || self.form_shown().is_some() {
-            return Vec::new();
-        }
-        match &mut self.phase {
-            Phase::Composing { candidates } if self.composing.live_reading() == reading => {
-                *candidates = list.clone();
-            }
-            Phase::Converting {
-                candidates,
-                selected,
-                seg: None,
-            } => {
-                let shown = candidates.get(*selected).cloned();
-                let at_top = *selected == 0;
-                let list = self.shown_list(list);
-                let sel = if at_top {
-                    0
-                } else {
-                    shown
-                        .and_then(|t| list.iter().position(|c| *c == t))
-                        .unwrap_or(0)
-                };
-                let Some(text) = list.get(sel).cloned() else {
-                    return Vec::new();
-                };
-                if let Phase::Converting {
-                    candidates,
-                    selected,
-                    ..
-                } = &mut self.phase
-                {
-                    *candidates = list.clone();
-                    *selected = sel;
-                }
-                self.comp.list_starts = starts;
-                return vec![
-                    Action::UpdatePreedit {
-                        text: self.with_pending(text),
-                    },
-                    Action::ShowCandidates {
-                        list,
-                        selected: sel,
-                    },
-                ];
-            }
-            _ => return Vec::new(),
-        }
-        self.comp.list_starts = starts;
-        // the reranked top is what the deferred preedit waited for
-        let waited = self
-            .comp
-            .deferred
-            .as_ref()
-            .is_some_and(|d| d.reading == reading);
-        if waited {
-            self.comp.deferred = None;
-        }
-        if waited || self.comp.cached_prefix_reading == reading {
-            self.cache_conversion(reading, &list);
-        }
-        self.comp.uncertain = None;
-        self.comp.uncertain_due = (!self.composing.n_pending())
-            .then(|| Instant::now() + super::uncertain::UNCERTAIN_IDLE);
-        vec![Action::UpdatePreedit {
-            text: self.live_preedit(),
-        }]
-    }
-
     /// Enter on a live conversion whose reading is still being converted
     /// (typed after the last result came in): wait for its conversion, at
     /// most `ENTER_WAIT`, so that Enter commits it rather than the
@@ -874,34 +542,14 @@ impl EngineBridge {
     }
 
     /// The frontend's timer (`deferred_for`): the list the preview went
-    /// without (`finish_list_now`), and the deferred preedit once its
-    /// deadline passed: the engine's top, without the reranked one.
+    /// without (`finish_list_now`), then the underlines of the segments a
+    /// pause in typing found uncertain (`uncertain_marks`).
     pub fn tick(&mut self) -> Vec<Action> {
         let finished = self.finish_list_now(false);
         if !finished.is_empty() {
             return finished;
         }
-        let Some(d) = self.comp.deferred.take() else {
-            return self.uncertain_marks();
-        };
-        if Instant::now() < d.until {
-            self.comp.deferred = Some(d);
-            return Vec::new();
-        }
-        let list = match &self.phase {
-            Phase::Composing { candidates } if self.composing.live_reading() == d.reading => {
-                if candidates.first() == Some(&d.top) {
-                    candidates.clone()
-                } else {
-                    vec![d.top]
-                }
-            }
-            _ => return Vec::new(),
-        };
-        self.cache_conversion(&d.reading, &list);
-        vec![Action::UpdatePreedit {
-            text: self.live_preedit(),
-        }]
+        self.uncertain_marks()
     }
 
     /// The whole list of the result the live preview went without it for
@@ -965,12 +613,11 @@ impl EngineBridge {
     /// Forget what belonged to the composition that ended (committed,
     /// dropped, deleted to nothing): its list and the reading it is of, the
     /// conversion cached for the preview, the F6–F10 form, the other
-    /// reading's list, the prediction open, and the rerank and the rewrite
+    /// reading's list, the prediction open, and the rewrite
     /// asked for it; so that none of it is taken for the next one's (the
     /// same reading typed again and Enter at once committed the kana, not
     /// waiting for its conversion; a form kept refused Space's list).
     pub(super) fn clear_composition(&mut self) {
-        self.stop_rerank();
         self.stop_rewrite();
         self.comp.clear();
     }

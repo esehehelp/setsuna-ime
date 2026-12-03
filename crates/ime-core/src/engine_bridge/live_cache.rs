@@ -56,7 +56,7 @@ impl EngineBridge {
         // lands. We only drop the cache explicitly (in commit / escape /
         // empty-composition paths) elsewhere. Space may find the list in for
         // a reading the preview does not show (a pending n read as ん): it
-        // takes that list, and its rerank goes on.
+        // takes that list.
         let listed = force
             && hira == self.comp.list_reading
             && matches!(&self.phase, Phase::Composing { candidates } if !candidates.is_empty());
@@ -74,7 +74,6 @@ impl EngineBridge {
             hira == self.comp.cached_prefix_reading
         };
         if !skip {
-            self.stop_rerank();
             if let Some(client) = &self.client {
                 let req_id = self.next_req_id();
                 client.dispatch(req_id, &self.ctx.context, &hira);
@@ -388,7 +387,6 @@ impl EngineBridge {
             self.composing.delete_left();
         }
         self.invalidate_engine_results();
-        self.stop_rerank();
         if self.composing.is_empty() {
             self.composing.reset();
             self.phase = Phase::Empty;

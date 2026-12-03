@@ -12,17 +12,13 @@
 # model (mixed\), the licenses and install.ps1, uninstall.ps1, fetch-model.ps1
 # and models.json: install.ps1 downloads the model pinned there. Its scripts
 # get a UTF-8 BOM, which Windows PowerShell 5.1 needs to read non-ASCII text,
-# and install.cmd runs install.ps1 on a double-click. The reranker (with
-# llama.cpp's DLLs, 21 MB) only with -WithRerank: no LM it scores with is
-# published, so a release's install has none to use.
+# and install.cmd runs install.ps1 on a double-click.
 
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
     # Package the binaries already in target\release.
-    [switch]$SkipBuild,
-    # Also the reranker and llama.cpp's DLLs (install.ps1 -RerankManifest).
-    [switch]$WithRerank
+    [switch]$SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +36,7 @@ $Name = "setsuna-ime-$Version-windows-x64"
 
 if (-not $SkipBuild) {
     # the shim and setsuna-tsf-check too: the zip takes them from target\release
-    cargo build --release -p setsuna-tsf -p setsuna-tsf-shim -p setsuna-engine -p setsuna-settings -p setsuna-rewrite -p setsuna-rerank
+    cargo build --release -p setsuna-tsf -p setsuna-tsf-shim -p setsuna-engine -p setsuna-settings -p setsuna-rewrite
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed ($LASTEXITCODE)" }
 }
 
@@ -55,12 +51,6 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 # binaries
 $binaries = @('setsuna_tsf.dll', 'setsuna_tsf_shim.dll', 'setsuna-tsf-check.exe', 'setsuna-engine.exe',
               'setsuna-settings.exe', 'setsuna-rewrite.exe')
-if ($WithRerank) {
-    $binaries += @('setsuna-rerank.exe') +
-                 @(Get-ChildItem -LiteralPath $Release -File -Filter '*.dll' |
-                   Where-Object { $_.Name -match '^(llama|ggml)' } | ForEach-Object { $_.Name })
-    if (-not ($binaries -match '^ggml-cpu-')) { throw "no ggml CPU backends in $Release" }
-}
 foreach ($b in $binaries) {
     $src = Join-Path $Release $b
     if (-not (Test-Path -LiteralPath $src)) { throw "missing build output: $src" }
@@ -116,18 +106,6 @@ $licenses = Join-Path $Out 'licenses'
 New-Item -ItemType Directory -Force -Path $licenses | Out-Null
 Copy-Item -LiteralPath (Join-Path $Repo 'LICENSE'), (Join-Path $Repo 'THIRD_PARTY_NOTICES.md') -Destination $licenses
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-# llama.cpp (MIT), built into the reranker from the llama-cpp-sys-2 crate
-if ($WithRerank) {
-    $lock = Get-Content -LiteralPath (Join-Path $Repo 'Cargo.lock') -Raw
-    if ($lock -notmatch '(?m)^name = "llama-cpp-sys-2"\r?\nversion = "([^"]+)"') { throw 'no llama-cpp-sys-2 in Cargo.lock' }
-    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $llamaLicense = Get-ChildItem -Path (Join-Path $cargoHome "registry\src\*\llama-cpp-sys-2-$($Matches[1])\llama.cpp\LICENSE") |
-        Select-Object -First 1
-    if (-not $llamaLicense) { throw "no llama.cpp LICENSE of llama-cpp-sys-2 $($Matches[1]) under $cargoHome" }
-    New-Item -ItemType Directory -Force -Path (Join-Path $licenses 'llama.cpp') | Out-Null
-    Copy-Item -LiteralPath $llamaLicense.FullName -Destination (Join-Path $licenses 'llama.cpp\LICENSE')
-}
-
 [IO.Compression.ZipFile]::CreateFromDirectory($Out, $Zip, [IO.Compression.CompressionLevel]::Optimal, $true)
 Remove-Item -LiteralPath $Out -Recurse -Force
 

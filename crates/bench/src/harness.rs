@@ -5,7 +5,7 @@
 //! still, Enter after a look (`look_ms`) once it is still again, as the TSF
 //! runner does. The user's config (or `--config`'s, as a Kairo task gives
 //! it) with learning, prediction and the rewriter off, so nothing is
-//! recorded; an engine child of its own and the login's reranker.
+//! recorded; an engine child of its own.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,7 +30,6 @@ pub struct Options {
     /// Settings from this file (`load_config`) instead of the user's
     /// config.toml.
     pub config: Option<std::path::PathBuf>,
-    pub rerank: bool,
     pub lexicon: bool,
     /// Keep the context of the rows before (an IME that cannot read the
     /// field and an app that empties it unseen), as a real text box under
@@ -54,7 +53,7 @@ pub struct Typed {
     pub output: String,
     /// Space to the first change of the view (the conversion shown).
     pub space_first_ms: f64,
-    /// Space to the last change of the view (reranked, settled).
+    /// Space to the last change of the view (settled).
     pub space_ms: f64,
     /// Typing done to the view settled.
     pub typed_ms: f64,
@@ -207,12 +206,7 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(50));
         }
         let client: Box<dyn EngineClient> = Box::new(Timed { inner, sent });
-        let mut s = Session::new(&cfg, Some(client));
-        if opts.rerank {
-            let r = setsuna_core::rerank_client::spawn_with_config(&cfg, None, Box::new(|_| {}));
-            ensure!(r.is_some(), "no reranker in the config");
-            s.set_reranker(r, &cfg);
-        }
+        let s = Session::new(&cfg, Some(client));
         let mut h = Self { s, opts, engine_ms };
         // warm-up: the servers up, nothing of it kept
         h.type_row("", "korehatesutodesu.")?;

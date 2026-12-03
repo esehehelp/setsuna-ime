@@ -11,9 +11,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use setsuna_core::child_daemon;
-use setsuna_core::config::{AppStart, Config, RerankCfg, RewriterCfg};
+use setsuna_core::config::{AppStart, Config, RewriterCfg};
 use setsuna_core::engine_client::Notify;
-use setsuna_core::rerank_client;
 use setsuna_core::rewrite_client::{self, RewriteClient};
 
 use crate::keys::Key;
@@ -26,7 +25,7 @@ pub const SETSUNA_APP_START_OFF: c_int = 2;
 
 /// Minimum interval between `stat(config.toml)` checks on idle key presses.
 const CONFIG_CHECK_EVERY: Duration = Duration::from_secs(1);
-/// No daemon (the engine, the reranker, the rewriter) is started again sooner
+/// No daemon (the engine, the rewriter) is started again sooner
 /// than this after its last start: one that is not there (no model, a bad
 /// path) or that dies as it starts is not tried at every key.
 const DAEMON_RETRY_EVERY: Duration = Duration::from_secs(30);
@@ -34,14 +33,6 @@ const DAEMON_RETRY_EVERY: Duration = Duration::from_secs(30);
 fn config_stamp(path: Option<&Path>) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path?).ok()?;
     Some((meta.modified().ok()?, meta.len()))
-}
-
-fn rerank_launch_key(c: &RerankCfg) -> Option<String> {
-    c.manifest.as_ref()?;
-    Some(format!(
-        "{:?}|{:?}|{:?}|{:?}",
-        c.manifest, c.exe, c.threads, c.max_candidates
-    ))
 }
 
 fn app_start_code(start: AppStart) -> c_int {
@@ -125,9 +116,6 @@ pub struct SetsunaSession {
     /// `(engine config key, spawn succeeded)` of the last engine launch attempt.
     engine_started: Option<(String, bool)>,
     engine_retry_at: Option<Instant>,
-    /// `(reranker launch key, spawn succeeded)` of the last reranker attempt.
-    reranker_started: Option<(String, bool)>,
-    reranker_retry_at: Option<Instant>,
     /// `(rewriter cfg, spawn succeeded)` of the last rewriter attempt.
     rewriter_started: Option<(RewriterCfg, bool)>,
     rewriter_retry_at: Option<Instant>,
@@ -244,7 +232,6 @@ impl SetsunaSession {
         let start = app.as_ref().map_or(AppStart::Keep, |a| a.start);
         let effective_key = format!("{cfg:?}");
         let engine_key = format!("{:?}", cfg.engine);
-        let rerank_key = rerank_launch_key(&cfg.rerank);
         let now = Instant::now();
 
         let engine_changed = self
@@ -261,18 +248,8 @@ impl SetsunaSession {
         let engine_retry = !self.session.has_client() && retry_due;
         let needs_engine = engine_changed || engine_died || engine_retry;
 
-        // the reranker and the rewriter for their own sake (a session made
-        // again below starts both whatever these say)
-        let reranker_due = match (&rerank_key, &self.reranker_started) {
-            (None, Some(_)) => true,
-            (None, None) => self.session.has_reranker(),
-            (Some(k), Some((prev, ok))) => {
-                k != prev
-                    || (!self.session.has_reranker()
-                        && start_again(*ok, file_changed, self.reranker_retry_at, now))
-            }
-            (Some(_), None) => true,
-        };
+        // the rewriter for its own sake (a session made again below starts it
+        // whatever this says)
         let rewriter_due = if cfg.rewriter.enabled {
             match &self.rewriter_started {
                 Some((prev, ok)) => {
@@ -288,7 +265,7 @@ impl SetsunaSession {
 
         let cfg_changed = file_changed || self.applied_key.as_ref() != Some(&effective_key);
         self.last_program = program.to_string();
-        if !cfg_changed && !needs_engine && !reranker_due && !rewriter_due {
+        if !cfg_changed && !needs_engine && !rewriter_due {
             return start;
         }
 
@@ -305,38 +282,23 @@ impl SetsunaSession {
             self.engine_started = Some((engine_key, ok));
             // A try that found no engine again (no model yet) under the
             // same settings keeps the session: a new one would drop the
-            // left context and start the reranker and the rewriter again,
+            // left context and start the rewriter again,
             // at every retry.
             if ok || engine_changed {
                 let was_enabled = self.session.enabled();
                 self.session = Session::new(&cfg, client);
                 self.session.set_enabled(was_enabled);
-                self.reranker_started = None;
                 self.rewriter_started = None;
                 session_made = true;
             }
         }
         if !session_made {
-            if !cfg_changed && !reranker_due && !rewriter_due {
+            if !cfg_changed && !rewriter_due {
                 return start;
             }
             if cfg_changed {
                 self.session.configure(&cfg);
             }
-        }
-
-        if session_made || reranker_due {
-            if let Some(key) = rerank_key {
-                let reranker = rerank_client::spawn_with_config(&cfg, module_dir, self.wake());
-                self.reranker_started = Some((key, reranker.is_some()));
-                self.reranker_retry_at = Some(now + DAEMON_RETRY_EVERY);
-                self.session.set_reranker(reranker, &cfg);
-            } else {
-                self.reranker_started = None;
-                self.session.set_reranker(None, &cfg);
-            }
-        } else if cfg_changed {
-            self.session.set_rerank_config(&cfg);
         }
 
         if session_made || rewriter_due {
@@ -354,17 +316,16 @@ impl SetsunaSession {
         self.session.set_rewrite_mode(true);
         self.applied_key = Some(effective_key);
         setsuna_core::diagnostics::log(format!(
-            "fcitx5 configure program={program:?} app={} engine={} reranker={} rewriter={}",
+            "fcitx5 configure program={program:?} app={} engine={} rewriter={}",
             app.is_some(),
             self.session.has_client(),
-            self.session.has_reranker(),
             self.session.rewrite_mode()
         ));
         start
     }
 }
 
-/// Whether the reranker or the rewriter, not running, is started again now:
+/// Whether the rewriter, not running, is started again now:
 /// at once when config.toml changed (what kept it from starting may be
 /// mended), else only one that had started (it died), and no sooner than
 /// `retry_at`. One that dies as it starts (a model it cannot load) was
@@ -437,8 +398,6 @@ impl SetsunaSession {
             applied_key: None,
             engine_started: None,
             engine_retry_at: None,
-            reranker_started: None,
-            reranker_retry_at: None,
             rewriter_started: None,
             rewriter_retry_at: None,
             commits: CList::default(),
@@ -531,8 +490,7 @@ pub unsafe extern "C" fn setsuna_session_configure(s: *mut SetsunaSession) {
 /// (`<module_dir>/names/latin-names.tsv`), the reading lexicon
 /// (`<module_dir>/lexicon/words.lexicon`), the engine's analyzer (the one
 /// `*manifest.json` of `<module_dir>/analyzer`), the reading corrector (the one
-/// `*manifest.json` of `<module_dir>/corrector`) and the reranker's model (the
-/// one `*manifest.json` of `<module_dir>/models/rerank`). Every (re)load goes
+/// `*manifest.json` of `<module_dir>/corrector`). Every (re)load goes
 /// through here, so a reload on activation or focus keeps them.
 fn with_module_defaults(mut cfg: Config, module_dir: Option<&Path>) -> Config {
     let Some(dir) = module_dir else {
@@ -556,9 +514,6 @@ fn with_module_defaults(mut cfg: Config, module_dir: Option<&Path>) -> Config {
     }
     if cfg.engine.corrector_manifest.is_none() {
         cfg.engine.corrector_manifest = the_manifest_in(&dir.join("corrector"));
-    }
-    if cfg.rerank.manifest.is_none() {
-        cfg.rerank.manifest = the_manifest_in(&dir.join("models").join("rerank"));
     }
     cfg
 }
@@ -783,24 +738,11 @@ pub unsafe extern "C" fn setsuna_session_has_engine(s: *const SetsunaSession) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use setsuna_core::rerank_client::{RerankClient, RerankInfo, RerankResult};
 
     unsafe fn strings(ptrs: *const *const c_char, n: usize) -> Vec<String> {
         (0..n)
             .map(|i| CStr::from_ptr(*ptrs.add(i)).to_string_lossy().into_owned())
             .collect()
-    }
-
-    struct DummyReranker;
-    impl RerankClient for DummyReranker {
-        fn dispatch(&self, _: u64, _: &str, _: &[String], _: Instant) {}
-        fn cancel(&self) {}
-        fn take_latest(&self) -> Option<RerankResult> {
-            None
-        }
-        fn info(&self) -> Option<RerankInfo> {
-            None
-        }
     }
 
     #[test]
@@ -835,11 +777,9 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_names_dictionary_lexicon_analyzer_and_rerank_model_are_defaults() {
+    fn an_installed_names_dictionary_lexicon_analyzer_and_corrector_are_defaults() {
         let dir = std::env::temp_dir().join(format!("setsuna-ffi-rr-{}", std::process::id()));
-        let rerank = dir.join("models/rerank");
         let analyzer = dir.join("analyzer");
-        std::fs::create_dir_all(&rerank).unwrap();
         std::fs::create_dir_all(&analyzer).unwrap();
         std::fs::write(analyzer.join("analyzer.manifest.json"), "{}").unwrap();
         std::fs::write(analyzer.join("system.dic.zst"), "").unwrap();
@@ -847,7 +787,6 @@ mod tests {
         std::fs::create_dir_all(dir.join("lexicon")).unwrap();
         std::fs::write(dir.join("names/latin-names.tsv"), "GitHub\t1\n").unwrap();
         std::fs::write(dir.join("lexicon/words.lexicon"), "LEXICON1").unwrap();
-        std::fs::write(rerank.join("lm.manifest.json"), "{}").unwrap();
         let corrector = dir.join("corrector");
         std::fs::create_dir_all(&corrector).unwrap();
         std::fs::write(corrector.join("c.manifest.json"), "{}").unwrap();
@@ -864,7 +803,6 @@ mod tests {
             cfg.lexicon.file,
             Some(lexicon.to_string_lossy().into_owned())
         );
-        assert_eq!(cfg.rerank.manifest, Some(rerank.join("lm.manifest.json")));
         assert_eq!(
             cfg.engine.analyzer_manifest,
             Some(analyzer.join("analyzer.manifest.json"))
@@ -875,17 +813,15 @@ mod tests {
         );
         // config.toml's own wins (analyzer_manifest = "" turns it off)
         let mut own = Config::default();
-        own.rerank.manifest = Some(PathBuf::from("/m.json"));
         own.engine.analyzer_manifest = Some(PathBuf::new());
         own.engine.corrector_manifest = Some(PathBuf::new());
         let cfg = with_module_defaults(own, Some(&dir));
-        assert_eq!(cfg.rerank.manifest, Some(PathBuf::from("/m.json")));
         assert_eq!(cfg.engine.analyzer_manifest, Some(PathBuf::new()));
         assert_eq!(cfg.engine.corrector_manifest, Some(PathBuf::new()));
         // two models: which one is not guessed
-        std::fs::write(rerank.join("other.manifest.json"), "{}").unwrap();
+        std::fs::write(analyzer.join("other.manifest.json"), "{}").unwrap();
         let cfg = with_module_defaults(Config::default(), Some(&dir));
-        assert!(cfg.rerank.manifest.is_none());
+        assert!(cfg.engine.analyzer_manifest.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -985,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn clearing_rerank_manifest_stops_running_reranker_and_engine_change_tracks_key() {
+    fn an_engine_change_tracks_its_key() {
         let dir = std::env::temp_dir().join(format!("setsuna-ffi-rrstop-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -996,17 +932,6 @@ mod tests {
             SetsunaSession::empty(None, Some(cfg_path.clone()), no_wake, std::ptr::null_mut());
         s.sync_config("", true);
         let first_engine_key = s.engine_started.clone().unwrap().0;
-        // Simulate a running reranker attached under a previous config
-        s.session
-            .set_reranker(Some(Box::new(DummyReranker)), &Config::default());
-        s.reranker_started = Some(("old-manifest".into(), true));
-        assert!(s.session.has_reranker());
-
-        // Reloading with no [rerank] manifest stops the reranker
-        s.sync_config("", true);
-        assert!(!s.session.has_reranker());
-        assert!(s.reranker_started.is_none());
-
         // Changing [engine] beam_width updates engine_started key (triggers restart path)
         std::fs::write(&cfg_path, "[engine]\nbeam_width = 25\n").unwrap();
         s.sync_config("", true);
@@ -1031,59 +956,6 @@ mod tests {
         s.sync_config("", true);
         assert_eq!(s.session.view().preedit, vec!["あ"]);
         assert!(s.engine_retry_at.is_some_and(|t| t > due));
-    }
-
-    struct DeadReranker;
-    impl RerankClient for DeadReranker {
-        fn dispatch(&self, _: u64, _: &str, _: &[String], _: Instant) {}
-        fn cancel(&self) {}
-        fn take_latest(&self) -> Option<RerankResult> {
-            None
-        }
-        fn info(&self) -> Option<RerankInfo> {
-            None
-        }
-        fn is_alive(&self) -> bool {
-            false
-        }
-    }
-
-    #[test]
-    fn a_reranker_that_died_is_started_again_no_sooner_than_its_retry_time() {
-        let dir = std::env::temp_dir().join(format!("setsuna-ffi-rrdead-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let cfg_path = dir.join("config.toml");
-        // a manifest that is not there: a start is seen by its failing
-        let manifest = dir.join("none.manifest.json");
-        std::fs::write(&cfg_path, format!("[rerank]\nmanifest = {manifest:?}\n")).unwrap();
-
-        let mut s =
-            SetsunaSession::empty(None, Some(cfg_path.clone()), no_wake, std::ptr::null_mut());
-        s.sync_config("", true);
-        let key = s.reranker_started.clone().expect("a reranker was tried").0;
-        // one that started and has died since
-        let died = |s: &mut SetsunaSession, retry_at: Instant| {
-            s.session
-                .set_reranker(Some(Box::new(DeadReranker)), &Config::default());
-            s.reranker_started = Some((key.clone(), true));
-            s.reranker_retry_at = Some(retry_at);
-        };
-        let now = Instant::now();
-        died(&mut s, now + Duration::from_secs(60));
-        for _ in 0..3 {
-            s.sync_config("", false);
-        }
-        assert_eq!(s.reranker_started, Some((key.clone(), true)), "left alone");
-        died(&mut s, now - Duration::from_secs(1));
-        s.sync_config("", false);
-        assert_eq!(
-            s.reranker_started,
-            Some((key.clone(), false)),
-            "tried again"
-        );
-        assert!(s.reranker_retry_at.is_some_and(|t| t > now));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

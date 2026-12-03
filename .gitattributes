@@ -1,2 +1,0 @@
-# test fixtures: the same bytes on every checkout
-tests/fixtures/lm_scorer_manifest/*.json text eol=lf

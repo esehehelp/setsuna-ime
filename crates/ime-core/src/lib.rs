@@ -2,8 +2,7 @@
 //!
 //! Romaji composition, the conversion state machine (`engine_bridge`), the
 //! candidate post-processing and learning, the config and the clients of the
-//! `setsuna-engine daemon`, `setsuna-rerank daemon` and `setsuna-rewrite
-//! daemon` child processes. A frontend (the Windows TSF DLL in
+//! `setsuna-engine daemon` and `setsuna-rewrite daemon` child processes. A frontend (the Windows TSF DLL in
 //! `crates/tsf`) turns its key events into `engine_bridge::KeyKind`s and
 //! renders the `Action`s that come back; one that renders a state instead
 //! (the fcitx5 addon in `crates/linux`, the Android keyboard in
@@ -37,7 +36,6 @@ pub mod predict;
 pub mod privacy;
 mod private_file;
 mod reading_align;
-pub mod rerank_client;
 pub mod rewrite_client;
 pub mod romaji_table;
 mod segmented;

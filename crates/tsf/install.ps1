@@ -8,7 +8,6 @@
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m>             # local model, no download (UAC for regsvr32)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NoElevate  # files-only (CI)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Force      # overwrite even if same
-#   pwsh -File crates\tsf\install.ps1 -Manifest <m> -RerankManifest <r>  # also the reranker
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NameDictionary <tsv>  # also mixed input's names
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Lexicon <file>  # also the reading lexicon
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Analyzer <a>  # also the analyzer (segment editing)
@@ -66,9 +65,6 @@
 #                                            fallback when locked, config [rewriter] exe follows)
 #   <dir>\uninstall.ps1
 #   <dir>\models\onnx\<manifest> + the files it lists
-#   <dir>\rerank\setsuna-rerank.exe + llama.cpp's DLLs (with -RerankManifest;
-#                                  rerank_<sha256>\ when a running reranker locks them)
-#   <dir>\models\rerank\<rerank manifest> + its weights
 #   <dir>\models\mixed\kana.tsv, latin.tsv, params.txt  (crates\ime-core\data\mixed,
 #                                  or -MixedModel <dir>)
 #   <dir>\models\names\<names dictionary>  (with -NameDictionary)
@@ -112,8 +108,6 @@ param(
     # The model models.json pins by this name (default: its own).
     [Parameter(ParameterSetName = 'Download')]
     [string]$Model,
-    # LM scorer manifest (neo-ime-lm-scorer-export-v1): install the reranker too.
-    [string]$RerankManifest,
     # Mixed input model directory (kana.tsv, latin.tsv, params.txt): English
     # words typed in romaji stay English ([frontend] mixed_model). Default:
     # the one of this repository, or mixed\ of a release zip; "" for none.
@@ -172,7 +166,6 @@ $CheckExe   = 'setsuna-tsf-check.exe'
 $EngineExe  = 'setsuna-engine.exe'
 $SettingsExe = 'setsuna-settings.exe'
 $RewriteExe = 'setsuna-rewrite.exe'
-$RerankExe  = 'setsuna-rerank.exe'
 $MachineUninstReg = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\setsuna-ime'
 $UserUninstReg    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\setsuna-ime'
 $UninstReg  = $UserUninstReg
@@ -236,7 +229,7 @@ function Write-Utf8Lines {
 }
 
 # The Visual C++ 2015-2022 runtime (VCRUNTIME140, MSVCP140, VCOMP140) the
-# DLL, the daemons, ONNX Runtime and llama.cpp link, at least the 14.44
+# DLL and the daemons link, at least the 14.44
 # toolset they are built with: a binary may crash on an older MSVCP140 (a
 # 14.40 build's std::mutex does). Raise it with the build's toolset.
 function Test-VcRuntime {
@@ -537,7 +530,7 @@ function Install-ArtifactFile {
     return $Destination
 }
 
-# The files a model, reranker or analyzer manifest names, relative to it.
+# The files a model or analyzer manifest names, relative to it.
 function Get-ManifestFiles {
     param([string]$Path)
     try {
@@ -775,8 +768,6 @@ function Update-ExistingConfig {
         [string]$ConfigPath,
         [string]$ManifestPath,
         [string]$EnginePath,
-        [string]$RerankManifestPath,
-        [string]$RerankExePath,
         [string]$RewriteExePath,
         [string]$MixedModelPath,
         [string]$NameDictionaryPath,
@@ -795,15 +786,11 @@ function Update-ExistingConfig {
     $lines = Set-OrAppendConfigValue -Lines $lines -Section 'engine' -Key 'engine_exe' -Value $qEnginePath
     # an earlier install's ONNX Runtime (the engine loads none since 0.3)
     $lines = Remove-ConfigValue -Lines $lines -Section 'engine' -Key 'ort_dylib'
+    $lines = Remove-ConfigValue -Lines $lines -Section 'rerank' -Key 'manifest'
+    $lines = Remove-ConfigValue -Lines $lines -Section 'rerank' -Key 'exe'
     # Decode knobs are left alone: the manifest's decode_defaults carry the
     # recipe the artifact was verified with; a knob kept in config.toml is a
     # deliberate user override.
-    if ($RerankManifestPath) {
-        $qRerankManifest = '"' + ($RerankManifestPath.Replace('\','/').Replace('"','\"')) + '"'
-        $qRerankExe = '"' + ($RerankExePath.Replace('\','/').Replace('"','\"')) + '"'
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'rerank' -Key 'manifest' -Value $qRerankManifest
-        $lines = Set-OrAppendConfigValue -Lines $lines -Section 'rerank' -Key 'exe' -Value $qRerankExe
-    }
     # mixed_model = "" is mixed input turned off: kept
     if ($MixedModelPath -and -not ($lines -match '^\s*mixed_model\s*=\s*""\s*$')) {
         $q = '"' + ($MixedModelPath.Replace('\','/').Replace('"','\"')) + '"'
@@ -931,33 +918,6 @@ foreach ($rel in $ArtifactFiles) {
 }
 Write-Log INFO "using manifest: $($ManifestItem.FullName)"
 
-# The reranker: its exe and llama.cpp's DLLs from the build, and the LM
-# scorer artifact its manifest lists.
-$RerankItem = $null
-if ($RerankManifest) {
-    $RerankManifest = Resolve-Path-Safe $RerankManifest
-    if (-not (Test-Path -LiteralPath $RerankManifest)) {
-        Write-Log ERROR "rerank manifest not found: $RerankManifest"; exit 30
-    }
-    $RerankItem = Get-Item -LiteralPath $RerankManifest
-    $RerankJson = Get-Content -LiteralPath $RerankManifest -Raw | ConvertFrom-Json
-    # the weights, and the LM's own tokenizer when the manifest names one
-    # (not $RerankFiles: the reranker's exe and DLLs further down)
-    $RerankModelFiles = @($RerankJson.weights.path)
-    if ($RerankJson.tokenizer) { $RerankModelFiles += $RerankJson.tokenizer.path }
-    foreach ($f in $RerankModelFiles) {
-        Assert-InsideDir -Rel $f -Dir $RerankItem.Directory.FullName -What 'rerank manifest'
-        if (-not (Test-Path -LiteralPath (Join-Path $RerankItem.Directory.FullName $f))) {
-            Write-Log ERROR "rerank file not found: $f"; exit 30
-        }
-    }
-    $RerankSrc = Join-Path $SourceDir $RerankExe
-    if (-not (Test-Path -LiteralPath $RerankSrc)) {
-        Write-Log ERROR "$RerankExe not found: $RerankSrc (cargo build --release -p setsuna-rerank)"; exit 40
-    }
-    Write-Log INFO "using rerank manifest: $($RerankItem.FullName)"
-}
-
 # Mixed input: the model's three files, and the names dictionary.
 $MixedFiles = @('kana.tsv', 'latin.tsv', 'params.txt')
 if ($MixedModel) {
@@ -1036,7 +996,6 @@ if (-not (Test-IsAdmin) -and -not $NoElevate) {
         '-NoProfile','-ExecutionPolicy','Bypass','-File',(Format-Argument $PSCommandPath),
         '-SourceDir',(Format-Argument $SourceDir),'-Manifest',(Format-Argument $Manifest)
     )
-    if ($RerankManifest) { $argv += @('-RerankManifest', (Format-Argument $RerankManifest)) }
     # always: "" (none) would be the default again
     $argv += @('-MixedModel', (Format-Argument $MixedModel))
     if ($NameDictionary) { $argv += @('-NameDictionary', (Format-Argument $NameDictionary)) }
@@ -1167,46 +1126,6 @@ foreach ($c in $copies) {
     }
 }
 
-# The reranker and llama.cpp's DLLs go together into rerank\ (it loads them
-# from its own directory); when a running reranker locks them, the whole set
-# goes into rerank_<sha256 of the exe>\ and config exe follows.
-$RerankInstalled = $null
-$RerankManifestInstalled = $null
-if ($RerankItem) {
-    $RerankFiles = @(Get-Item -LiteralPath $RerankSrc) +
-                   @(Get-ChildItem -LiteralPath $SourceDir -File -Filter '*.dll' |
-                     Where-Object { $_.Name -match '^(llama|ggml)' })
-    $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $RerankSrc).Hash.Substring(0, 12).ToLowerInvariant()
-    $placed = $false
-    foreach ($dir in @((Join-Path $InstallDir 'rerank'), (Join-Path $InstallDir "rerank_$hash"))) {
-        New-Item -ItemType Directory -Force -Path $dir | Out-Null
-        try {
-            foreach ($file in $RerankFiles) {
-                Copy-InstallFile -Source $file.FullName -Destination (Join-Path $dir $file.Name) | Out-Null
-            }
-            $RerankInstalled = Join-Path $dir $RerankExe
-            $placed = $true
-            break
-        } catch {
-            Write-Log WARN "rerank files in $dir are locked: $_"
-        }
-    }
-    if (-not $placed) { Write-Log ERROR 'could not place the reranker'; exit 50 }
-    $RerankModelDir = Join-Path $InstallDir 'models\rerank'
-    New-Item -ItemType Directory -Force -Path $RerankModelDir | Out-Null
-    $RerankManifestInstalled = Join-Path $RerankModelDir $RerankItem.Name
-    try {
-        Copy-InstallFile -Source $RerankItem.FullName -Destination $RerankManifestInstalled | Out-Null
-        foreach ($f in $RerankModelFiles) {
-            $dst = Join-Path $RerankModelDir $f
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
-            Copy-InstallFile -Source (Join-Path $RerankItem.Directory.FullName $f) -Destination $dst | Out-Null
-        }
-    } catch {
-        Write-Log ERROR "copy failed (rerank model): $_"; exit 50
-    }
-}
-
 # Mixed input: read when the IME activates, so a file in use is not locked.
 $MixedInstalled = $null
 $NamesInstalled = $null
@@ -1327,13 +1246,13 @@ shift_8 = "（"
 shift_9 = "）"
 "@
     Write-Utf8Lines -Path $ConfigPath -Lines ($DefaultConfig -split "`r?`n")
-    if ($RerankInstalled -or $RewriteInstalled -or $MixedInstalled -or $NamesInstalled -or $LexiconInstalled -or $AnalyzerInstalled -or $CorrectorInstalled) {
-        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RerankManifestPath $RerankManifestInstalled -RerankExePath $RerankInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
+    if ($RewriteInstalled -or $MixedInstalled -or $NamesInstalled -or $LexiconInstalled -or $AnalyzerInstalled -or $CorrectorInstalled) {
+        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
     }
     Write-Log INFO "wrote default config: $ConfigPath"
 } else {
     try {
-        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RerankManifestPath $RerankManifestInstalled -RerankExePath $RerankInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
+        Update-ExistingConfig -ConfigPath $ConfigPath -ManifestPath $InstalledManifest -EnginePath $EngineInstalled -RewriteExePath $RewriteInstalled -MixedModelPath $MixedInstalled -NameDictionaryPath $NamesInstalled -LexiconPath $LexiconInstalled -AnalyzerPath $AnalyzerInstalled -CorrectorPath $CorrectorInstalled
         Write-Log INFO "updated engine config: $ConfigPath"
     } catch {
         Write-Log WARN "config exists but engine update failed (preserved): $ConfigPath : $_"
@@ -1358,9 +1277,6 @@ if ($MixedInstalled) { $Installed += "mixed_model = $(ConvertTo-TomlPath $MixedI
 if ($NamesInstalled) { $Installed += "name_dictionary_file = $(ConvertTo-TomlPath $NamesInstalled)" }
 if ($LexiconInstalled) { $Installed += @('[lexicon]', "file = $(ConvertTo-TomlPath $LexiconInstalled)") }
 if ($RewriteInstalled) { $Installed += @('[rewriter]', "exe = $(ConvertTo-TomlPath $RewriteInstalled)") }
-if ($RerankInstalled) {
-    $Installed += @('[rerank]', "manifest = $(ConvertTo-TomlPath $RerankManifestInstalled)", "exe = $(ConvertTo-TomlPath $RerankInstalled)")
-}
 try {
     Write-Utf8Lines -Path (Join-Path $InstallDir 'installed.toml') -Lines $Installed
     Write-Log INFO "wrote $(Join-Path $InstallDir 'installed.toml')"
@@ -1477,8 +1393,8 @@ if (-not $NoElevate) {
 }
 
 # ---- what earlier installs left ----
-$InstalledFiles = @($CoreInstalled, $ShimInstalled, $CheckInstalled, $EngineInstalled, $RewriteInstalled, $RerankInstalled,
-                    $RerankManifestInstalled, $InstalledManifest, $LexiconInstalled, $AnalyzerInstalled, $NamesInstalled,
+$InstalledFiles = @($CoreInstalled, $ShimInstalled, $CheckInstalled, $EngineInstalled, $RewriteInstalled,
+                    $InstalledManifest, $LexiconInstalled, $AnalyzerInstalled, $NamesInstalled,
                     $CorrectorInstalled)
 # the install's own files too: an uninstall before left the settings GUI it
 # found open to be deleted at the restart, which would take the new one

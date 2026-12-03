@@ -4,7 +4,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 version.workspace = true
-description = "The named pipes the shared `setsuna-engine serve` and `setsuna-rerank serve` processes listen on for every app of a Windows login: their names, the Win32 calls of both ends and the server loop."
+description = "The named pipe the shared `setsuna-engine serve` process listens on for every app of a Windows login: its name, the Win32 calls of both ends and the server loop."
 
 [lib]
 name = "setsuna_pipe"

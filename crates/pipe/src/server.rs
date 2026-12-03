@@ -46,7 +46,7 @@ pub trait Service {
 }
 
 pub struct ServeOptions {
-    /// The pipe's name (`crate::rerank_pipe_name`, `crate::engine_pipe_name`).
+    /// The pipe's name (`crate::engine_pipe_name`).
     pub pipe_name: String,
     /// The user the pipe is open to.
     pub user_sid: String,
@@ -55,7 +55,7 @@ pub struct ServeOptions {
     /// File the server's messages are appended to; else stderr (a server
     /// the IME starts has none).
     pub log: Option<PathBuf>,
-    /// What the messages start with, e.g. `setsuna-rerank serve`.
+    /// What the messages start with, e.g. `setsuna-engine serve`.
     pub label: &'static str,
 }
 

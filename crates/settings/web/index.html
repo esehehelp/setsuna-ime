@@ -429,13 +429,6 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
     <div class="control" data-switch="frontend.mark_uncertain"></div>
   </div>
-  <div class="row" data-desktop>
-    <div class="text">
-      <div class="title">リランク完了までライブ変換の更新を待つ</div>
-      <div class="desc">LM リランカーの使用時、入力が止まってから並べ替えが完了するまで（最長 0.25 秒）変換表示の更新を待ち、先頭候補が 2 度切り替わるちらつきを抑えます。</div>
-    </div>
-    <div class="control" id="defer_switch"></div>
-  </div>
 </div>
 <div class="group">
 <h2>読み補正モデル</h2>
@@ -832,10 +825,6 @@ const NAME_CASES = [["off", "オフ"], ["proper", "固有名詞"], ["acronyms", 
 const WINDOW_THEMES = [["auto", "自動"], ["setsuna", "ライト"], ["setsuna-dark", "ダーク"], ["classic", "クラシック"]];
 
 function renderWindow() {
-  $("defer_switch").replaceChildren(toggle(cfg.rerank.defer_ms > 0, (v) => {
-    cfg.rerank.defer_ms = v ? 250 : 0;
-    changed();
-  }));
   const w = cfg.ui.candidate_window;
   const seg = $("window_theme");
   seg.replaceChildren(...WINDOW_THEMES.map(([value, label]) => {

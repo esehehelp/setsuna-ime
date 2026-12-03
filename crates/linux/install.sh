@@ -26,13 +26,11 @@
 #   --no-corrector          do not download the reading corrector (models.json's
 #                           `corrector`: a reading with a slip converted as it
 #                           reads it)
-#   --rerank-manifest <m>   also the reranker's LM (an LM scorer manifest, the
-#                           weights and tokenizer it names): candidates are reranked
 #   --name-dictionary <tsv> also mixed input's Latin names dictionary
 #   --no-register           install only; leave fcitx5 as it is
 #   --root <dir>            install under <dir> (staging, tests): no root
 #                           needed, implies --no-register
-# A reranker model, names dictionary, lexicon, analyzer or reading corrector
+# A names dictionary, lexicon, analyzer or reading corrector
 # installed before stays when this install does not bring one
 # (--no-dictionaries, --no-corrector, a failed download, the option not given
 # again).
@@ -40,10 +38,9 @@
 # Layout:
 #   <fcitx5 addon dir>/setsuna.so
 #   /usr/share/fcitx5/{addon,inputmethod,themes}/, /usr/share/icons/hicolor/scalable/apps/setsuna*.svg
-#   /usr/lib/setsuna-ime/  the engine, reranker and rewriter daemons,
-#                          llama.cpp's libraries, mixed/, models/onnx/, licenses/,
+#   /usr/lib/setsuna-ime/  the engine and rewriter daemons,
+#                          mixed/, models/onnx/, licenses/,
 #                          uninstall.sh, installed-files
-#   /usr/lib/setsuna-ime/models/rerank/<manifest> + its weights (and tokenizer)  (with --rerank-manifest)
 #   /usr/lib/setsuna-ime/names/latin-names.tsv  (with --name-dictionary)
 #   /usr/lib/setsuna-ime/lexicon/words.lexicon  (downloaded, or --lexicon)
 #   /usr/lib/setsuna-ime/analyzer/<manifest> + its dictionary and alternates  (downloaded, or --analyzer)
@@ -75,7 +72,6 @@ model=
 archive=
 register=1
 root=
-rerank_manifest=
 name_dictionary=
 lexicon=
 analyzer=
@@ -95,7 +91,6 @@ while (($#)); do
         --precision) precision=${2:?}; shift 2 ;;
         --model) model=${2:?}; shift 2 ;;
         --archive) archive=${2:?}; shift 2 ;;
-        --rerank-manifest) rerank_manifest=${2:?}; shift 2 ;;
         --name-dictionary) name_dictionary=${2:?}; shift 2 ;;
         --lexicon) lexicon=${2:?}; shift 2 ;;
         --analyzer) analyzer=${2:?}; shift 2 ;;
@@ -134,33 +129,6 @@ for d in /usr/lib/fcitx5 /usr/lib64/fcitx5 /usr/lib/*/fcitx5; do
 done
 [[ -n $addon_dir ]] || fail 10 "fcitx5 not found: install fcitx5 first"
 
-# The reranker's LM: its manifest, the weights file it names and the LM's own
-# tokenizer when it names one, relative to it (copied to the same relative
-# paths, so the manifest resolves).
-rerank_files=()
-if [[ -n $rerank_manifest ]]; then
-    [[ -f $rerank_manifest ]] || fail 30 "rerank manifest not found: $rerank_manifest"
-    for key in weights tokenizer; do
-        if command -v jq >/dev/null; then
-            f=$(jq -r ".$key.path // empty" "$rerank_manifest") ||
-                fail 30 "rerank manifest is not JSON: $rerank_manifest"
-        else
-            # the "path" inside the key's object (neither object nests another)
-            f=$(tr -d '\n' <"$rerank_manifest" |
-                sed -n 's/.*"'"$key"'"[[:space:]]*:[[:space:]]*{[^}]*"path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
-        fi
-        if [[ -z $f ]]; then
-            [[ $key == tokenizer ]] && continue
-            fail 30 "cannot read the weights path: $rerank_manifest"
-        fi
-        if [[ $f == /* || $f =~ (^|/)\.\.(/|$) ]]; then
-            fail 30 "rerank manifest $key path leaves the artifact directory: $f"
-        fi
-        [[ -f $(dirname "$rerank_manifest")/$f ]] ||
-            fail 30 "rerank $key not found: $(dirname "$rerank_manifest")/$f"
-        rerank_files+=("$f")
-    done
-fi
 if [[ -n $name_dictionary && ! -f $name_dictionary ]]; then
     fail 30 "names dictionary not found: $name_dictionary"
 fi
@@ -495,17 +463,6 @@ if [[ -f $src/bin/setsuna-settings ]]; then
         put "$src/bin/setsuna-settings" /usr/bin/setsuna-settings 755
     fi
 fi
-if [[ -n $rerank_manifest ]]; then
-    # one LM: the reranker reads the only manifest there. The one given is
-    # kept aside first: it may be the installed one the old ones' removal
-    # takes (an install again with its own --rerank-manifest)
-    cp -- "$rerank_manifest" "$work/rerank.manifest.json"
-    rm -f -- "$root$module"/models/rerank/*manifest.json
-    put "$work/rerank.manifest.json" "$module/models/rerank/$(basename "$rerank_manifest")" 644
-    for f in "${rerank_files[@]}"; do
-        put "$(dirname "$rerank_manifest")/$f" "$module/models/rerank/$f" 644
-    done
-fi
 if [[ -n $name_dictionary ]]; then
     put "$name_dictionary" "$module/names/latin-names.tsv" 644
 fi
@@ -521,14 +478,13 @@ if [[ -n $analyzer ]]; then
     done
 fi
 # Files of the previous install that this one no longer has (another model);
-# its reranker model, names dictionary, lexicon and analyzer stay unless
+# its names dictionary, lexicon and analyzer stay unless
 # replaced.
 if [[ -f $root$module/installed-files ]]; then
     while IFS= read -r f; do
         [[ $f == /* && ! -d $root$f ]] || continue
         printf '%s\n' "${installed[@]}" | grep -qxF -- "$f" && continue
-        if [[ ($f == "$module"/models/rerank/* && -z $rerank_manifest) ||
-            ($f == "$module"/names/* && -z $name_dictionary) ||
+        if [[ ($f == "$module"/names/* && -z $name_dictionary) ||
             ($f == "$module"/lexicon/* && $have_lexicon == 0) ||
             ($f == "$module"/analyzer/* && $have_analyzer == 0) ||
             ($f == "$module"/corrector/* && $have_corrector == 0) ]] && [[ -f $root$f ]]; then

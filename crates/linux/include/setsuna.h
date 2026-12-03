@@ -54,7 +54,7 @@ typedef struct {
 } SetsunaView;
 
 /* Load config.toml and spawn the daemons it asks for (the engine; the
- * reranker and rewriter when set up). `module_dir` (may be NULL) is searched
+ * rewriter when set up). `module_dir` (may be NULL) is searched
  * last for them and the models. A failure there leaves the defaults; NULL
  * only when not even they could be set up (every call then does nothing and
  * setsuna_session_view returns NULL). */
