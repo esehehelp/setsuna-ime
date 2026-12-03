@@ -4,8 +4,6 @@
 //! the logits are reduced to that in one pass (log-sum-exp, then a top-k of
 //! the log-probs) instead of materializing the whole (T, V) log-softmax.
 
-use std::time::Instant;
-
 use anyhow::Result;
 
 use crate::pipeline::ctc_score::TokenLogProbs;
@@ -164,10 +162,6 @@ pub fn frame_reading(
 /// `proposal.native`), fed one row at its actual length.
 pub struct ProposalRunner {
     encoder: Box<NativeEncoder>,
-    /// The last `run`'s time in the encoder (its logits) and in reducing the logits to the frames' top-k, in ms (the
-    /// engine's perf split of the proposal stage; `ort_ms` in the daemon's perf, the name it has always had).
-    pub last_ort_ms: f64,
-    pub last_reduce_ms: f64,
     /// The vocabulary id of each logit column (ascending, the blank among them) when the graph writes only those
     /// (manifest `proposal.logit_ids`; a reading corrector's only); none: a column an id.
     logit_ids: Option<Vec<u32>>,
@@ -177,8 +171,6 @@ impl ProposalRunner {
     pub fn new(encoder: Box<NativeEncoder>) -> Self {
         Self {
             encoder,
-            last_ort_ms: 0.0,
-            last_reduce_ms: 0.0,
             logit_ids: None,
         }
     }
@@ -220,182 +212,116 @@ impl ProposalRunner {
         encoded: (Vec<i64>, Vec<i64>, usize),
         vocab_blacklist: &[u32],
         top_k: usize,
-        reduce: FrameReduce,
         greedy: bool,
     ) -> Result<ProposalOutput> {
         self.whole_vocabulary()?;
         let vocab = tokenizer.vocab_size();
-        // Fast fused path: parallel head GEMM + online LSE + top-k without materializing the (T, V) logits buffer.
-        #[allow(unpredictable_function_pointer_comparisons)]
-        let is_peaked = reduce.lse == (crate::pipeline::lse::peaked as fn(&[f32]) -> f32);
-        if is_peaked {
-            let (mut ids, mask, actual) = encoded;
-            anyhow::ensure!(
-                ids.len() >= actual,
-                "{} ids for an input of {actual}",
-                ids.len()
-            );
-            ids.truncate(actual);
-            anyhow::ensure!(
-                mask.len() >= actual && mask[..actual].iter().all(|&m| m == 1),
-                "the native encoder takes a row without padding"
-            );
-            anyhow::ensure!(
-                self.encoder.config().vocab == vocab && self.encoder.logit_width() == Some(vocab),
-                "native encoder logits {:?} wide over {} tokens, the tokenizer's vocabulary {} (columns {vocab})",
-                self.encoder.logit_width(),
-                self.encoder.config().vocab,
-                vocab
-            );
-            anyhow::ensure!(
-                (tokenizer.blank_id as usize) < vocab,
-                "blank_id {} out of range for vocab {vocab}",
-                tokenizer.blank_id
-            );
-            let k = top_k.max(2).min(vocab.max(1));
-            let t0 = Instant::now();
-            if let Some(reduced) =
-                self.encoder
-                    .logits_reduced(&ids, vocab_blacklist, tokenizer.blank_id, k, greedy)?
-            {
-                self.last_ort_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                self.last_reduce_ms = 0.0;
-                if greedy {
-                    let mut near_tie = false;
-                    let mut frames = Vec::with_capacity(actual);
-                    for (top, _, top1_id, _, top2) in &reduced {
-                        if top.is_empty() {
-                            near_tie = true;
-                            break;
-                        }
-                        let gap = -*top2;
-                        if gap > 0.0 && gap <= 1e-4 {
-                            near_tie = true;
-                            break;
-                        }
-                        frames.push(ProposalFrame {
-                            top1_id: *top1_id,
-                            top1_log_prob: 0.0,
-                            top2_log_prob: f32::NEG_INFINITY,
-                        });
+        let reduce = FrameReduce::default();
+        let (mut ids, mask, actual) = encoded;
+        anyhow::ensure!(
+            ids.len() >= actual,
+            "{} ids for an input of {actual}",
+            ids.len()
+        );
+        ids.truncate(actual);
+        anyhow::ensure!(
+            mask.len() >= actual && mask[..actual].iter().all(|&m| m == 1),
+            "the native encoder takes a row without padding"
+        );
+        anyhow::ensure!(
+            self.encoder.config().vocab == vocab && self.encoder.logit_width() == Some(vocab),
+            "native encoder logits {:?} wide over {} tokens, the tokenizer's vocabulary {} (columns {vocab})",
+            self.encoder.logit_width(),
+            self.encoder.config().vocab,
+            vocab
+        );
+        anyhow::ensure!(
+            (tokenizer.blank_id as usize) < vocab,
+            "blank_id {} out of range for vocab {vocab}",
+            tokenizer.blank_id
+        );
+        let k = top_k.max(2).min(vocab.max(1));
+        if let Some(reduced) =
+            self.encoder
+                .logits_reduced(&ids, vocab_blacklist, tokenizer.blank_id, k, greedy)?
+        {
+            if greedy {
+                let mut near_tie = false;
+                let mut frames = Vec::with_capacity(actual);
+                for (top, _, top1_id, _, top2) in &reduced {
+                    if top.is_empty() {
+                        near_tie = true;
+                        break;
                     }
-                    if !near_tie {
-                        return Ok(ProposalOutput {
-                            steps: Vec::new(),
-                            frames,
-                            input_len: actual,
-                        });
+                    let gap = -*top2;
+                    if gap > 0.0 && gap <= 1e-4 {
+                        near_tie = true;
+                        break;
                     }
-                } else {
-                    let mut steps = Vec::with_capacity(actual);
-                    let mut frames = Vec::with_capacity(actual);
-                    for (top, blank, top1_id, top1_lp, top2_lp) in reduced {
-                        let (id1, lp1) = if top.is_empty() {
-                            (0, f32::NEG_INFINITY)
-                        } else {
-                            (top1_id, top1_lp)
-                        };
-                        let lp2 = if vocab == 1 { lp1 } else { top2_lp };
-                        frames.push(ProposalFrame {
-                            top1_id: id1,
-                            top1_log_prob: lp1,
-                            top2_log_prob: lp2,
-                        });
-                        steps.push(FrameLogProbs { top, blank });
-                    }
+                    frames.push(ProposalFrame {
+                        top1_id: *top1_id,
+                        top1_log_prob: 0.0,
+                        top2_log_prob: f32::NEG_INFINITY,
+                    });
+                }
+                if !near_tie {
                     return Ok(ProposalOutput {
-                        steps,
+                        steps: Vec::new(),
                         frames,
                         input_len: actual,
                     });
                 }
-            }
-            // Non-finite logits or greedy near-tie: re-run unfused fallback cleanly.
-            return self.forward(
-                tokenizer,
-                (ids, mask, actual),
-                vocab,
-                |flat, actual, vocab| {
-                    if greedy {
-                        greedy_from_logits(
-                            flat,
-                            actual,
-                            vocab,
-                            vocab_blacklist,
-                            tokenizer.blank_id,
-                            top_k,
-                            reduce,
-                        )
-                    } else {
-                        log_probs_with(
-                            flat,
-                            actual,
-                            vocab,
-                            vocab_blacklist,
-                            tokenizer.blank_id,
-                            top_k,
-                            reduce,
-                        )
-                    }
-                },
-            );
-        }
-        self.forward(tokenizer, encoded, vocab, |flat, actual, vocab| {
-            if greedy {
-                greedy_from_logits(
-                    flat,
-                    actual,
-                    vocab,
-                    vocab_blacklist,
-                    tokenizer.blank_id,
-                    top_k,
-                    reduce,
-                )
             } else {
-                log_probs_with(
-                    flat,
-                    actual,
-                    vocab,
-                    vocab_blacklist,
-                    tokenizer.blank_id,
-                    top_k,
-                    reduce,
-                )
+                let mut steps = Vec::with_capacity(actual);
+                let mut frames = Vec::with_capacity(actual);
+                for (top, blank, top1_id, top1_lp, top2_lp) in reduced {
+                    let (id1, lp1) = if top.is_empty() {
+                        (0, f32::NEG_INFINITY)
+                    } else {
+                        (top1_id, top1_lp)
+                    };
+                    let lp2 = if vocab == 1 { lp1 } else { top2_lp };
+                    frames.push(ProposalFrame {
+                        top1_id: id1,
+                        top1_log_prob: lp1,
+                        top2_log_prob: lp2,
+                    });
+                    steps.push(FrameLogProbs { top, blank });
+                }
+                return Ok(ProposalOutput {
+                    steps,
+                    frames,
+                    input_len: actual,
+                });
             }
-        })
-    }
-
-    /// The graph run as [`Self::run`] runs it, each frame reduced to the log-probs of the blank and of `ids` (sorted,
-    /// distinct; blacklisted ones -inf) instead of its top-k: what a CTC forward over sequences of those ids reads
-    /// (`ctc_score`). The reduce time is the gathering's.
-    pub fn token_log_probs(
-        &mut self,
-        tokenizer: &SharedCharTokenizer,
-        encoded: (Vec<i64>, Vec<i64>, usize),
-        vocab_blacklist: &[u32],
-        ids: &[u32],
-        reduce: FrameReduce,
-    ) -> Result<TokenLogProbs> {
-        anyhow::ensure!(
-            ids.iter().all(|&id| (id as usize) < tokenizer.vocab_size()),
-            "a token id to score is out of the vocabulary ({} tokens)",
-            tokenizer.vocab_size()
-        );
-        self.whole_vocabulary()?;
+        }
+        // Non-finite logits or greedy near-tie: re-run unfused fallback cleanly.
         self.forward(
             tokenizer,
-            encoded,
-            tokenizer.vocab_size(),
+            (ids, mask, actual),
+            vocab,
             |flat, actual, vocab| {
-                gather_log_probs(
-                    flat,
-                    actual,
-                    vocab,
-                    vocab_blacklist,
-                    tokenizer.blank_id,
-                    ids,
-                    reduce,
-                )
+                if greedy {
+                    greedy_from_logits(
+                        flat,
+                        actual,
+                        vocab,
+                        vocab_blacklist,
+                        tokenizer.blank_id,
+                        top_k,
+                        reduce,
+                    )
+                } else {
+                    log_probs_with(
+                        flat,
+                        actual,
+                        vocab,
+                        vocab_blacklist,
+                        tokenizer.blank_id,
+                        top_k,
+                        reduce,
+                    )
+                }
             },
         )
     }
@@ -466,23 +392,19 @@ impl ProposalRunner {
             "blank_id {} out of range for vocab {width}",
             tokenizer.blank_id
         );
-        let t0 = Instant::now();
         let flat = enc.logits(&ids)?;
         anyhow::ensure!(
             flat.len() >= actual * width,
             "proposal logits buffer {} too small for {actual}x{width}",
             flat.len()
         );
-        self.last_ort_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let reduce_t0 = Instant::now();
-        let reduced = reduce(&flat, actual, width);
-        self.last_reduce_ms = reduce_t0.elapsed().as_secs_f64() * 1000.0;
-        Ok(reduced)
+        Ok(reduce(&flat, actual, width))
     }
 }
 
 /// Per frame, the log-softmax of the blank and of `ids` (sorted, distinct; each below `vocab`), the row normalized as
 /// [`log_probs_with`] normalizes it (the blacklisted ids in its sum, themselves -inf).
+#[cfg(test)]
 pub fn gather_log_probs(
     flat: &[f32],
     actual: usize,

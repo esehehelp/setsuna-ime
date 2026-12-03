@@ -203,7 +203,6 @@ pub struct Lexicon {
     ids: usize,
     /// It holds the commoner words only (`build_partial`).
     partial: bool,
-    connection_weight: f32,
     /// Byte offsets of key_off, key_blob, key_first, entry, reading_blob,
     /// by_reading, context, connection.
     at: [usize; 8],
@@ -268,7 +267,6 @@ impl Lexicon {
                 entries: p.len(),
                 ids: p.ids(),
                 partial: u32_at(28) & FLAG_PARTIAL != 0,
-                connection_weight: CONNECTION_WEIGHT,
                 at: [0; 8],
                 packed: Some(p),
                 bytes,
@@ -303,7 +301,6 @@ impl Lexicon {
             entries,
             ids,
             partial,
-            connection_weight: CONNECTION_WEIGHT,
             at,
             packed: None,
         })
@@ -322,14 +319,6 @@ impl Lexicon {
         self.partial
     }
 
-    /// Weigh the connection table's costs by `w` instead of
-    /// `CONNECTION_WEIGHT` (for evaluations).
-    pub fn set_connection_weight(&mut self, w: f32) {
-        self.connection_weight = w;
-        // another lexicon to what caches its costs by its id
-        self.id = NEXT_LEXICON_ID.fetch_add(1, Ordering::Relaxed);
-    }
-
     /// The cost of a word with left id `lid` after one with right id `rid`.
     fn connection(&self, rid: u16, lid: u16) -> f32 {
         let (r, l) = (rid as usize, lid as usize);
@@ -337,11 +326,11 @@ impl Lexicon {
             return 0.0;
         }
         if let Some(p) = &self.packed {
-            return p.connection(&self.bytes, r, l) / 100.0 * self.connection_weight;
+            return p.connection(&self.bytes, r, l) / 100.0 * CONNECTION_WEIGHT;
         }
         let o = self.at[7] + 2 * (r * self.ids + l);
         let c = i16::from_le_bytes(self.bytes[o..o + 2].try_into().unwrap());
-        f32::from(c) / 100.0 * self.connection_weight
+        f32::from(c) / 100.0 * CONNECTION_WEIGHT
     }
 
     pub fn len(&self) -> usize {

@@ -317,8 +317,8 @@ pub struct EngineCfg {
     pub top_k_per_step: Option<usize>,
     /// Maximum left-context characters fed to the model.
     pub max_context: Option<usize>,
-    /// Split bracket / annotation symbols out of the neural decoding span.
-    pub symbol_split: Option<bool>,
+    #[serde(default, skip_serializing)]
+    pub symbol_split: serde::de::IgnoredAny,
     /// Read each run of symbols in the reading as one token (models trained
     /// on rows with symbol tokens); wins over `symbol_split`.
     pub symbol_token: Option<bool>,
@@ -327,11 +327,8 @@ pub struct EngineCfg {
     /// Token IDs to forbid in the proposal output. `[]` clears a manifest's
     /// blacklist.
     pub vocab_blacklist: Option<Vec<u32>>,
-    /// Ask the engine for its output frame by frame (`--emit-frames`, this
-    /// many tokens per frame), for inspection tools such as the demo. Not
-    /// for the IME: it only costs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub emit_frames: Option<usize>,
+    #[serde(default, skip_serializing)]
+    pub emit_frames: serde::de::IgnoredAny,
     /// Analyzer manifest the engine loads (`--analyzer`): segment editing
     /// cuts a conversion by its words (`bunsetsu`). Empty = none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1821,7 +1818,6 @@ mixed_model = \"C:/p/mixed\"
         assert_eq!(c.engine.beam_width, Some(100));
         // Unset knobs are left to the manifest and the engine.
         assert_eq!(c.engine.top_k, None);
-        assert_eq!(c.engine.symbol_split, None);
         assert_eq!(c.engine.symbol_token, None);
         assert_eq!(c.engine.vocab_blacklist, None);
         assert_eq!(c.ui.candidate_window.font_face, "Meiryo UI");
@@ -1859,16 +1855,21 @@ mixed_model = \"C:/p/mixed\"
     }
 
     #[test]
-    fn parses_symbol_split() {
+    fn retired_engine_keys_still_parse() {
         let s = r#"
 [engine]
 symbol_split = true
 symbol_token = true
 digit_split = true
+emit_frames = 4
         "#;
         let c = Config::load_from_str(s).expect("parse");
-        assert_eq!(c.engine.symbol_split, Some(true));
         assert_eq!(c.engine.symbol_token, Some(true));
+        let saved = toml::to_string(&c).unwrap();
+        assert!(
+            !saved.contains("symbol_split") && !saved.contains("emit_frames"),
+            "{saved}"
+        );
     }
 
     #[test]

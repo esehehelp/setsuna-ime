@@ -29,8 +29,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-#[cfg(test)]
-use crate::moe_op::gemm_u8i8;
 use crate::moe_op::{detect_isa, dot, gelu, gemm_u8i8_f32, quantize_row, Epilogue, Isa, Packed};
 use crate::pipeline::ar::{StepModel, StepTop};
 use crate::pipeline::lse;
@@ -226,9 +224,6 @@ struct Linear8 {
     bias: Vec<f32>,
     out: usize,
     inp: usize,
-    /// the packed rows: `out` padded to 16s when blocked (zero rows; read by the step's timing)
-    #[cfg_attr(not(test), allow(dead_code))]
-    stride: usize,
 }
 
 #[derive(Default)]
@@ -259,7 +254,6 @@ impl Linear8 {
             bias: bias.map_or_else(|| vec![0.0; out], <[f32]>::to_vec),
             out,
             inp,
-            stride,
         }
     }
 
@@ -497,22 +491,12 @@ pub struct NativeSearch<'a> {
     cross_v: Vec<f32>,
     /// the best tokens a hypothesis gets
     k: usize,
-    /// with the script latent: added to the prior's logits (other, kanji, hiragana, katakana)
-    script_bias: [f32; 4],
     /// per layer, the keys and values of every position computed (rows of hidden)
     keys: Vec<Vec<f32>>,
     values: Vec<Vec<f32>>,
     /// per hypothesis of the last call: the arena rows of its prefix, and its own position's row
     prefix: Vec<Vec<u32>>,
     own: Vec<u32>,
-    /// the positions run
-    pub positions: usize,
-    /// the hypotheses run, summed over the positions
-    pub rows: usize,
-    /// time in the stages so far, ns: self-attention (its norm and Linears included), cross-attention, FFN, the
-    /// final norm and output projection, the log-softmax and best tokens (the scan), the script latent's terms
-    /// (research timing)
-    pub stage_ns: [u64; 6],
     s: Scratch,
 }
 
@@ -572,22 +556,12 @@ impl<'a> NativeSearch<'a> {
             cross_kt,
             cross_v,
             k: k.max(1),
-            script_bias: [0.0; 4],
             keys: vec![Vec::new(); l],
             values: vec![Vec::new(); l],
             prefix: Vec::new(),
             own: Vec::new(),
-            positions: 0,
-            rows: 0,
-            stage_ns: [0; 6],
             s: Scratch::default(),
         })
-    }
-
-    /// The preference among the scripts of a decoder with the script latent: `bias` added to the prior's logits of
-    /// other, kanji, hiragana, katakana at every position (zeros: none; a decoder without the latent ignores it).
-    pub fn set_script_bias(&mut self, bias: [f32; 4]) {
-        self.script_bias = bias;
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -643,14 +617,10 @@ impl<'a> NativeSearch<'a> {
             cross_tp,
             cross_v,
             k,
-            script_bias,
             keys,
             values,
             prefix: last_prefix,
             own: last_own,
-            positions,
-            rows,
-            stage_ns,
             s,
         } = self;
         let dec: &NativeDecoder = *dec;
@@ -709,11 +679,6 @@ impl<'a> NativeSearch<'a> {
         }
         let scale = 1.0 / (dh as f32).sqrt();
         for (l, layer) in dec.layers.iter().enumerate() {
-            let mut clock = std::time::Instant::now();
-            let mut lap = |stage: usize, clock: &mut std::time::Instant| {
-                stage_ns[stage] += clock.elapsed().as_nanos() as u64;
-                *clock = std::time::Instant::now();
-            };
             // causal self-attention: the prefix's keys and values, then the position's own
             layer_norm(&s.x, &layer.self_norm, eps, &mut s.h);
             layer.qkv.forward(isa, &s.h, n, &mut s.qkv, &mut s.lin);
@@ -748,7 +713,6 @@ impl<'a> NativeSearch<'a> {
             }
             layer.self_out.forward(isa, &s.o, n, &mut s.t, &mut s.lin);
             add(&mut s.x, &s.t);
-            lap(0, &mut clock);
             // cross-attention over the encoder's frames (one unpadded row: no frame masked), a head at a time for
             // every hypothesis: the scores (n, T) a key dimension at a time, the outputs a frame at a time, so each
             // pass updates n rows in turn instead of one row back to back
@@ -813,7 +777,6 @@ impl<'a> NativeSearch<'a> {
             }
             layer.cross_out.forward(isa, &s.o, n, &mut s.t, &mut s.lin);
             add(&mut s.x, &s.t);
-            lap(1, &mut clock);
             // the FFN
             layer_norm(&s.x, &layer.ffn_norm, eps, &mut s.h);
             layer.linear1.forward(isa, &s.h, n, &mut s.ff, &mut s.lin);
@@ -826,20 +789,15 @@ impl<'a> NativeSearch<'a> {
             }
             layer.linear2.forward(isa, &s.ff, n, &mut s.t, &mut s.lin);
             add(&mut s.x, &s.t);
-            lap(2, &mut clock);
         }
-        let clock = std::time::Instant::now();
         layer_norm(&s.x, &dec.final_norm, eps, &mut s.h);
         dec.head.forward(isa, &s.h, n, &mut s.logits, &mut s.lin);
-        stage_ns[3] += clock.elapsed().as_nanos() as u64;
-        let clock = std::time::Instant::now();
         let k = *k;
         let mut top = StepTop {
             k,
             ids: Vec::with_capacity(n * k),
             log_probs: Vec::with_capacity(n * k),
         };
-        let mut script_ns = 0u64;
         for i in 0..n {
             let row = &s.logits[i * v..(i + 1) * v];
             match &dec.script {
@@ -852,15 +810,11 @@ impl<'a> NativeSearch<'a> {
                     &mut top.log_probs,
                 ),
                 Some(head) => {
-                    // the script terms with the best tokens' scan (one pass since 2026-11-19), timed apart from the
-                    // rest (research timing)
-                    let t0 = std::time::Instant::now();
                     let h = &s.h[i * d..(i + 1) * d];
                     script_top_k(
                         row,
                         h,
                         head,
-                        script_bias,
                         forbidden,
                         k,
                         &mut s.row,
@@ -868,17 +822,11 @@ impl<'a> NativeSearch<'a> {
                         &mut top.ids,
                         &mut top.log_probs,
                     );
-                    script_ns += t0.elapsed().as_nanos() as u64;
                 }
             }
         }
-        let all = clock.elapsed().as_nanos() as u64;
-        stage_ns[5] += script_ns;
-        stage_ns[4] += all.saturating_sub(script_ns);
         *last_prefix = prefix;
         *last_own = own;
-        *positions = position + 1;
-        *rows += n;
         Ok(top)
     }
 }
@@ -1032,14 +980,8 @@ fn top_k_log_probs(
 /// applied), `h` its final state, `bias` the search's on the prior; the scores (log-probabilities of each token's
 /// better reading) into `out`.
 #[inline(always)]
-fn script_scores(
-    logits: &[f32],
-    h: &[f32],
-    head: &ScriptHead,
-    bias: &[f32; 4],
-    out: &mut Vec<f32>,
-) {
-    let log_pz = script_prior(h, head, bias);
+fn script_scores(logits: &[f32], h: &[f32], head: &ScriptHead, out: &mut Vec<f32>) {
+    let log_pz = script_prior(h, head);
     // every value is written below: the buffer kept at the row's length, not zeroed each row (32 KB a hypothesis)
     out.resize(logits.len(), 0.0);
     #[cfg(target_arch = "x86_64")]
@@ -1065,7 +1007,6 @@ fn script_top_k(
     logits: &[f32],
     h: &[f32],
     head: &ScriptHead,
-    bias: &[f32; 4],
     forbidden: &[bool],
     k: usize,
     row: &mut Vec<f32>,
@@ -1075,7 +1016,7 @@ fn script_top_k(
 ) {
     #[cfg(target_arch = "x86_64")]
     if lse::avx512f() || crate::cpu::avx2() {
-        let log_pz = script_prior(h, head, bias);
+        let log_pz = script_prior(h, head);
         buf.clear();
         // SAFETY: the CPU has AVX-512 F, or AVX2 and FMA
         unsafe {
@@ -1087,17 +1028,17 @@ fn script_top_k(
         }
         return push_top(buf, k, ids, log_probs, 0.0);
     }
-    script_scores(logits, h, head, bias, row);
+    script_scores(logits, h, head, row);
     top_k_shifted(row, forbidden, k, buf, ids, log_probs, 0.0);
 }
 
 /// The script classes' log-probabilities from a row's final state `h`, the search's `bias` added to the logits.
 #[inline(always)]
-fn script_prior(h: &[f32], head: &ScriptHead, bias: &[f32; 4]) -> [f32; 4] {
+fn script_prior(h: &[f32], head: &ScriptHead) -> [f32; 4] {
     let d = h.len();
     let mut p = [0f32; 4];
     for (z, pz) in p.iter_mut().enumerate() {
-        *pz = dot(h, &head.prior_w[z * d..(z + 1) * d]) + head.prior_b[z] + bias[z];
+        *pz = dot(h, &head.prior_w[z * d..(z + 1) * d]) + head.prior_b[z];
     }
     let m = p.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let lse_p = m + p.iter().map(|&x| (x - m).exp()).sum::<f32>().ln();
@@ -2151,13 +2092,7 @@ mod tests {
     }
 
     /// The script latent's scores in f64 from the reference's state and logits (the export's `script_scores`).
-    fn reference_script(
-        c: &NativeConfig,
-        w: &Weights,
-        last: &[f64],
-        logits: &[f64],
-        bias: [f32; 4],
-    ) -> Vec<f64> {
+    fn reference_script(c: &NativeConfig, w: &Weights, last: &[f64], logits: &[f64]) -> Vec<f64> {
         let (d, v) = (c.hidden, c.vocab);
         let pw = w.f32("script_prior.weight", &[4, d]).unwrap();
         let pb = w.f32("script_prior.bias", &[4]).unwrap();
@@ -2168,10 +2103,7 @@ mod tests {
             m + xs.iter().map(|x| (x - m).exp()).sum::<f64>().ln()
         };
         let p: Vec<f64> = (0..4)
-            .map(|z| {
-                (0..d).map(|e| last[e] * pw[z * d + e] as f64).sum::<f64>()
-                    + (pb[z] + bias[z]) as f64
-            })
+            .map(|z| (0..d).map(|e| last[e] * pw[z * d + e] as f64).sum::<f64>() + pb[z] as f64)
             .collect();
         let lp = lse(&p);
         let scaled =
@@ -2217,9 +2149,8 @@ mod tests {
         let (ck, cv) = (rng.vec(n, 1.0), rng.vec(n, 1.0));
         let mut forbidden = vec![false; c.vocab];
         forbidden[0] = true;
-        let (k, bias) = (5, [0.0, 0.5, 2.0, -1.0]);
+        let k = 5;
         let mut search = NativeSearch::new(&dec, &ck, cv.clone(), t, k).unwrap();
-        search.set_script_bias(bias);
         let steps: [(&[usize], &[u32]); 3] =
             [(&[], &[3]), (&[0, 0], &[7, 9]), (&[1, 0, 1], &[11, 12, 13])];
         let mut prefixes: Vec<Vec<u32>> = vec![vec![]];
@@ -2237,7 +2168,7 @@ mod tests {
             let top = search.step(parents, tokens, position, &forbidden).unwrap();
             for (i, pre) in prefixes.iter().enumerate() {
                 let (last, logits) = reference_parts(&c, &w, &ck, &cv, t, pre);
-                let want = reference_script(&c, &w, &last, &logits, bias);
+                let want = reference_script(&c, &w, &last, &logits);
                 let ids = &top.ids[i * k..(i + 1) * k];
                 let lps = &top.log_probs[i * k..(i + 1) * k];
                 assert!(lps.windows(2).all(|p| p[0] >= p[1]));
@@ -2260,16 +2191,10 @@ mod tests {
             worst < 0.05,
             "native script scores off the f64 reference by {worst}"
         );
-        // a large hiragana bias: the best token is a hiragana one (class 2: id mod 4 == 2)
-        let mut search = NativeSearch::new(&dec, &ck, cv.clone(), t, k).unwrap();
-        search.set_script_bias([0.0, 0.0, 30.0, 0.0]);
-        let top = search.step(&[], &[3], 0, &forbidden).unwrap();
-        assert_eq!(top.ids[0] % 4, 2, "{:?}", top.ids);
         // the same weights without the latent: plain log-probabilities, the bias ignored
         let plain = NativeDecoder::new(config(), &w).unwrap();
         assert!(!plain.script());
         let mut search = NativeSearch::new(&plain, &ck, cv.clone(), t, k).unwrap();
-        search.set_script_bias([0.0, 0.0, 30.0, 0.0]);
         let top = search.step(&[], &[3], 0, &forbidden).unwrap();
         let want = reference(&config(), &w, &ck, &cv, t, &[3]);
         for (&id, &lp) in top.ids.iter().zip(&top.log_probs) {
@@ -2387,7 +2312,6 @@ mod tests {
             worst < 0.05,
             "native log-probs off the f64 decoder by {worst}"
         );
-        assert_eq!(search.positions, 3);
     }
 
     /// The best tokens of rows of the export's vocabulary size against a sort: peaked and flat rows, ties, forbidden
@@ -2445,16 +2369,11 @@ mod tests {
     }
 
     /// The script scores as written first (a branch and a table read a token, the class sums in id order).
-    fn script_scores_by_token(
-        logits: &[f32],
-        h: &[f32],
-        head: &ScriptHead,
-        bias: &[f32; 4],
-    ) -> Vec<f32> {
+    fn script_scores_by_token(logits: &[f32], h: &[f32], head: &ScriptHead) -> Vec<f32> {
         let (v, d) = (logits.len(), h.len());
         let mut p = [0f32; 4];
         for (z, pz) in p.iter_mut().enumerate() {
-            *pz = dot(h, &head.prior_w[z * d..(z + 1) * d]) + head.prior_b[z] + bias[z];
+            *pz = dot(h, &head.prior_w[z * d..(z + 1) * d]) + head.prior_b[z];
         }
         let m = p.iter().copied().fold(f32::NEG_INFINITY, f32::max);
         let lse_p = m + p.iter().map(|&x| (x - m).exp()).sum::<f32>().ln();
@@ -2644,35 +2563,28 @@ mod tests {
                 classes.clone(),
             );
             for row in &rows {
-                for bias in [[0.0f32; 4], [0.0, 0.5, 2.0, -1.0]] {
-                    let want = script_scores_by_token(row, &h, &head, &bias);
-                    // the CPU's path, and the lanes (the path without AVX-512)
-                    let mut got = Vec::new();
-                    script_scores(row, &h, &head, &bias, &mut got);
-                    let mut lanes = vec![0f32; v];
-                    class_terms_lanes(row, &head, script_prior(&h, &head, &bias), &mut lanes);
-                    // the AVX2 level's intrinsics where this CPU has AVX2 (else the lanes again)
-                    let mut wide = lanes.clone();
-                    #[cfg(target_arch = "x86_64")]
-                    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-                        // SAFETY: the CPU has AVX2 and FMA
-                        unsafe {
-                            script_x86::class_terms_avx2(
-                                row,
-                                &head,
-                                script_prior(&h, &head, &bias),
-                                &mut wide,
-                            )
-                        };
-                    }
-                    for got in [&got[..], &lanes[..], &wide[..]] {
-                        assert_eq!(got.len(), v);
-                        for (y, (&a, &b)) in got.iter().zip(&want).enumerate() {
-                            assert!(
-                                (a - b).abs() <= 1e-5 * (1.0 + b.abs()),
-                                "token {y}: {a} against {b}"
-                            );
-                        }
+                let want = script_scores_by_token(row, &h, &head);
+                // the CPU's path, and the lanes (the path without AVX-512)
+                let mut got = Vec::new();
+                script_scores(row, &h, &head, &mut got);
+                let mut lanes = vec![0f32; v];
+                class_terms_lanes(row, &head, script_prior(&h, &head), &mut lanes);
+                // the AVX2 level's intrinsics where this CPU has AVX2 (else the lanes again)
+                let mut wide = lanes.clone();
+                #[cfg(target_arch = "x86_64")]
+                if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                    // SAFETY: the CPU has AVX2 and FMA
+                    unsafe {
+                        script_x86::class_terms_avx2(row, &head, script_prior(&h, &head), &mut wide)
+                    };
+                }
+                for got in [&got[..], &lanes[..], &wide[..]] {
+                    assert_eq!(got.len(), v);
+                    for (y, (&a, &b)) in got.iter().zip(&want).enumerate() {
+                        assert!(
+                            (a - b).abs() <= 1e-5 * (1.0 + b.abs()),
+                            "token {y}: {a} against {b}"
+                        );
                     }
                 }
             }
@@ -2701,158 +2613,44 @@ mod tests {
         let forbidden: Vec<bool> = (0..v).map(|y| y % 7 == 3 || y == 8003).collect();
         let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         for row in &rows {
-            for bias in [[0.0f32; 4], [0.0, 0.5, 2.0, -1.0]] {
-                for k in [1usize, 8, 16] {
-                    let mut scores = Vec::new();
-                    script_scores(row, &h, &head, &bias, &mut scores);
-                    let (mut buf, mut ids, mut lps) = (Vec::new(), Vec::new(), Vec::new());
-                    top_k_shifted(&scores, &forbidden, k, &mut buf, &mut ids, &mut lps, 0.0);
-                    let (mut scratch, mut got_ids, mut got_lps) =
-                        (Vec::new(), Vec::new(), Vec::new());
-                    script_top_k(
-                        row,
-                        &h,
-                        &head,
-                        &bias,
-                        &forbidden,
-                        k,
-                        &mut scratch,
-                        &mut buf,
-                        &mut got_ids,
-                        &mut got_lps,
-                    );
-                    assert_eq!(got_ids, ids, "k {k}");
-                    assert_eq!(bits(&got_lps), bits(&lps), "k {k}");
-                    // the AVX2 level's, where this CPU has AVX2
-                    #[cfg(target_arch = "x86_64")]
-                    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-                        let pz = script_prior(&h, &head, &bias);
-                        let mut wide = vec![0f32; v];
-                        let (mut want, mut got) = (Vec::new(), Vec::new());
-                        // SAFETY: the CPU has AVX2 and FMA
-                        unsafe {
-                            script_x86::class_terms_avx2(row, &head, pz, &mut wide);
-                            script_x86::script_top_avx2(row, &head, pz, &forbidden, k, &mut got);
-                        }
-                        top_k_scan(&wide, &forbidden, k, &mut want);
-                        let pairs = |b: &[(f32, u32)]| {
-                            b.iter()
-                                .map(|&(x, id)| (x.to_bits(), id))
-                                .collect::<Vec<_>>()
-                        };
-                        assert_eq!(pairs(&got), pairs(&want), "AVX2, k {k}");
-                    }
-                }
-            }
-        }
-    }
-
-    /// Research timing on an export's native step (SETSUNA_AR_NATIVE_FILE=<.safetensors>; skipped without it): N
-    /// hypotheses (1, 8, 20) for 24 positions over 60 random frames, 20 searches each after one to warm up; the us a
-    /// position, and a hypothesis-position, in each stage. Run with --ignored --nocapture on one core.
-    #[test]
-    #[ignore]
-    fn time_the_step() {
-        let Some(path) = std::env::var_os("SETSUNA_AR_NATIVE_FILE") else {
-            eprintln!("SETSUNA_AR_NATIVE_FILE not set");
-            return;
-        };
-        let dec = NativeDecoder::load(Path::new(&path)).unwrap();
-        let c = dec.config.clone();
-        let (t, positions, searches) = (60, 24, 20);
-        let mut rng = Rng(5);
-        let len = c.layers * c.heads * t * c.head_dim;
-        let (ck, cv) = (rng.vec(len, 1.0), rng.vec(len, 1.0));
-        let forbidden = vec![false; c.vocab];
-        eprintln!(
-            "isa {:?}, vocab {}, hidden {}, ffn {}",
-            dec.isa, c.vocab, c.hidden, c.ffn
-        );
-        for n in [1usize, 8, 20] {
-            let mut stages = [0u64; 6];
-            let mut total = 0u128;
-            for run in 0..=searches {
-                let mut search = NativeSearch::new(&dec, &ck, cv.clone(), t, 16).unwrap();
-                let t0 = std::time::Instant::now();
-                search.step(&[], &[c.bos_id], 0, &forbidden).unwrap();
-                for p in 1..positions {
-                    let parents: Vec<usize> = if p == 1 {
-                        vec![0; n]
-                    } else {
-                        (0..n).rev().collect()
-                    };
-                    let tokens: Vec<u32> = (0..n).map(|i| 10 + ((i + p) % 50) as u32).collect();
-                    search.step(&parents, &tokens, p, &forbidden).unwrap();
-                }
-                if run > 0 {
-                    total += t0.elapsed().as_nanos();
-                    for (a, b) in stages.iter_mut().zip(search.stage_ns) {
-                        *a += b;
-                    }
-                }
-            }
-            let per = (searches * positions) as f64 * 1000.0;
-            eprintln!(
-                "N {n:2}: {:7.1} us a position ({:5.2} a hypothesis-position); self {:6.1} cross {:6.1} ffn {:6.1} \
-                 head {:6.1} top {:6.1} script {:6.1}",
-                total as f64 / per,
-                total as f64 / per / n as f64,
-                stages[0] as f64 / per,
-                stages[1] as f64 / per,
-                stages[2] as f64 / per,
-                stages[3] as f64 / per,
-                stages[4] as f64 / per,
-                stages[5] as f64 / per,
-            );
-        }
-
-        // the parts alone, compiled as the step is: us a call
-        #[cfg(target_arch = "x86_64")]
-        #[target_feature(enable = "avx512f,avx512bw,avx2,fma")]
-        unsafe fn parts(dec: &NativeDecoder, n: usize, reps: usize) -> [f64; 5] {
-            let c = &dec.config;
-            let mut rng = Rng(9);
-            let h = rng.vec(n * c.hidden, 1.0);
-            let (mut y, mut logits, mut lin) = (Vec::new(), Vec::new(), LinScratch::default());
-            let forbidden = vec![false; c.vocab];
-            let time = |f: &mut dyn FnMut()| {
-                let t0 = std::time::Instant::now();
-                for _ in 0..reps {
-                    f();
-                }
-                t0.elapsed().as_nanos() as f64 / reps as f64 / 1000.0
-            };
-            let head = time(&mut || dec.head.forward(dec.isa, &h, n, &mut logits, &mut lin));
-            let qkv = time(&mut || dec.layers[0].qkv.forward(dec.isa, &h, n, &mut y, &mut lin));
-            let row = logits[..c.vocab].to_vec();
-            let lse_row = time(&mut || {
-                std::hint::black_box(row_lse(&row));
-            });
-            let (mut buf, mut ids, mut lps) = (Vec::new(), Vec::new(), Vec::new());
-            let top = time(&mut || {
-                ids.clear();
-                lps.clear();
-                top_k_log_probs(&row, &forbidden, 16, &mut buf, &mut ids, &mut lps);
-            });
-            let mut gemm_acc = vec![0i32; n * dec.head.stride];
-            let q = vec![128u8; n * c.hidden];
-            let gemm = time(&mut || gemm_u8i8(dec.isa, &q, n, &dec.head.w, &mut gemm_acc));
-            [head, gemm, qkv, lse_row, top]
-        }
-        // `parts` is compiled for AVX-512 F and BW with AVX2 and FMA: all four checked
-        #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx512f")
-            && is_x86_feature_detected!("avx512bw")
-            && is_x86_feature_detected!("avx2")
-            && is_x86_feature_detected!("fma")
-        {
-            for n in [1usize, 20] {
-                // SAFETY: the CPU supports the target features.
-                let [head, gemm, qkv, lse_row, top] = unsafe { parts(&dec, n, 2000) };
-                eprintln!(
-                    "parts, {n} rows: head {head:.1} us (its GEMM {gemm:.1}), qkv {qkv:.2}; a row: log-sum-exp \
-                     {lse_row:.2}, best 16 {top:.2}"
+            for k in [1usize, 8, 16] {
+                let mut scores = Vec::new();
+                script_scores(row, &h, &head, &mut scores);
+                let (mut buf, mut ids, mut lps) = (Vec::new(), Vec::new(), Vec::new());
+                top_k_shifted(&scores, &forbidden, k, &mut buf, &mut ids, &mut lps, 0.0);
+                let (mut scratch, mut got_ids, mut got_lps) = (Vec::new(), Vec::new(), Vec::new());
+                script_top_k(
+                    row,
+                    &h,
+                    &head,
+                    &forbidden,
+                    k,
+                    &mut scratch,
+                    &mut buf,
+                    &mut got_ids,
+                    &mut got_lps,
                 );
+                assert_eq!(got_ids, ids, "k {k}");
+                assert_eq!(bits(&got_lps), bits(&lps), "k {k}");
+                // the AVX2 level's, where this CPU has AVX2
+                #[cfg(target_arch = "x86_64")]
+                if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+                    let pz = script_prior(&h, &head);
+                    let mut wide = vec![0f32; v];
+                    let (mut want, mut got) = (Vec::new(), Vec::new());
+                    // SAFETY: the CPU has AVX2 and FMA
+                    unsafe {
+                        script_x86::class_terms_avx2(row, &head, pz, &mut wide);
+                        script_x86::script_top_avx2(row, &head, pz, &forbidden, k, &mut got);
+                    }
+                    top_k_scan(&wide, &forbidden, k, &mut want);
+                    let pairs = |b: &[(f32, u32)]| {
+                        b.iter()
+                            .map(|&(x, id)| (x.to_bits(), id))
+                            .collect::<Vec<_>>()
+                    };
+                    assert_eq!(pairs(&got), pairs(&want), "AVX2, k {k}");
+                }
             }
         }
     }

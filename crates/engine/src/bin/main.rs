@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use setsuna_analyzer::{Analyzer, Token};
 use setsuna_artifact::{CtcNatManifest, DecodeDefaults};
 use setsuna_engine::candidate::identity_pos;
-use setsuna_engine::pipeline::correct::Correction;
-use setsuna_engine::session::{ConvertPerf, FrameView};
 use setsuna_engine::{Candidate, CandidateSource, ConversionRequest, EngineSession};
 
 #[derive(Parser, Debug)]
@@ -36,19 +34,6 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Convert a single reading and print candidates as JSON, then exit.
-    Convert {
-        #[command(flatten)]
-        engine: EngineArgs,
-        #[arg(long)]
-        reading: String,
-        #[arg(long, default_value = "")]
-        context: String,
-        /// Ask for more candidates of the same reading: the beam and the
-        /// candidate limit widened by 10 per step.
-        #[arg(long, default_value_t = 0)]
-        continue_beam: usize,
-    },
     /// Read JSONL requests from stdin, write JSONL responses to stdout.
     /// Stays alive until stdin closes.
     Daemon {
@@ -104,12 +89,6 @@ struct EngineArgs {
     #[arg(long, value_delimiter = ',', num_args = 0..=1)]
     vocab_blacklist: Option<Vec<u32>>,
 
-    /// Split the reading at bracket / annotation symbols, convert each kana
-    /// span separately, and splice the symbols back. `--symbol-split` alone
-    /// means true. Default false.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    symbol_split: Option<bool>,
-
     /// Read each run of symbols in the reading as one `◇` token (models
     /// trained on rows with symbol tokens) and put the runs back into the
     /// candidates; wins over symbol split. `--symbol-token` alone means
@@ -117,28 +96,11 @@ struct EngineArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     symbol_token: Option<bool>,
 
-    /// Map the candidates' punctuation and full-width ASCII the IME way
-    /// (`,` `.` -> `、` `。` but after a Latin letter or a digit, full-width
-    /// ASCII -> ASCII, `?` `!` -> full-width). Default false: a candidate is
-    /// the model's output as decoded. `--normalize-candidates` alone means
-    /// true.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    normalize_candidates: Option<bool>,
+    #[arg(long = "normalize-candidates", hide = true, num_args = 0..=1, default_missing_value = "true")]
+    _normalize_candidates: Option<bool>,
 
-    /// Include each candidate's score and source in each response.
-    #[arg(long, default_value_t = false)]
-    emit_meta: bool,
-
-    /// Include each candidate's CTC alignment (`candidate_reading_pos`: for
-    /// each char, the index of the reading char it was emitted at).
-    #[arg(long, default_value_t = false)]
-    emit_alignment: bool,
-
-    /// Include the model's output frame by frame (`frames`: the input token,
-    /// the blank's probability and the N most probable other tokens), for
-    /// inspection. Default 0: left out.
-    #[arg(long, default_value_t = 0)]
-    emit_frames: usize,
+    #[arg(long = "emit-alignment", hide = true)]
+    _emit_alignment: bool,
 
     /// Analyzer manifest: answer `analyze` requests with its analysis.
     /// Loaded after the ready line; a request before it is ready is answered
@@ -170,12 +132,8 @@ impl EngineArgs {
             top_k_per_step: self.top_k_per_step,
             max_context: self.max_context,
             vocab_blacklist: self.vocab_blacklist.clone(),
-            symbol_split: self.symbol_split,
             symbol_token: self.symbol_token,
-            normalize_candidates: self.normalize_candidates,
-            // the corrector's own manifest's (or --corrector-threshold, SETSUNA_CORRECTOR_THRESHOLD), not a
-            // conversion knob
-            corrector_threshold: None,
+            ..DecodeDefaults::default()
         }
     }
 }
@@ -183,14 +141,13 @@ impl EngineArgs {
 fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
     let manifest = CtcNatManifest::load(&args.manifest)
         .with_context(|| format!("load manifest {}", args.manifest.display()))?;
-    let mut session = EngineSession::from_manifest_with_corrector(
+    let session = EngineSession::from_manifest_with_corrector(
         &manifest,
         &args.explicit_knobs(),
         args.corrector.as_deref(),
         args.corrector_threshold,
     )
     .with_context(|| format!("load engine from {}", args.manifest.display()))?;
-    session.inspect = args.emit_frames;
     // One line with every resolved decode setting, so a run can be compared
     // against another by what the engine actually used, not by its argv.
     let cfg = &session.config;
@@ -208,9 +165,7 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
         "top_k_per_step": cfg.top_k_per_step,
         "max_context": cfg.max_context,
         "vocab_blacklist": cfg.vocab_blacklist,
-        "symbol_split": cfg.symbol_split,
         "symbol_token": cfg.symbol_token,
-        "normalize_candidates": cfg.normalize_candidates,
     });
     eprintln!("[engine] effective {effective}");
     // the manifest's load refuses a package without the native weights, and those are int8
@@ -221,13 +176,9 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
 /// One request's answer (`decode_one`).
 struct Decoded {
     cands: Vec<Candidate>,
-    perf: Option<ConvertPerf>,
-    frames: Option<Vec<FrameView>>,
     /// The reading corrector's reading, when it changed the one requested
     /// (both were converted, their candidates merged).
     corrected_reading: Option<String>,
-    /// What the reading corrector made of the reading, when there is one.
-    correction: Option<Correction>,
 }
 
 fn decode_one(
@@ -242,14 +193,10 @@ fn decode_one(
             score: 0.0,
             source: CandidateSource::Fallback,
             reading_pos: Vec::new(),
-            parts: None,
         };
         return Ok(Decoded {
             cands: vec![empty],
-            perf: None,
-            frames: None,
             corrected_reading: None,
-            correction: None,
         });
     }
     let set = session.convert(ConversionRequest {
@@ -264,7 +211,6 @@ fn decode_one(
             score: 0.0,
             source: CandidateSource::Fallback,
             reading_pos: identity_pos(reading),
-            parts: None,
         });
     }
     if session.config.beam_width <= 1 && continue_beam == 0 {
@@ -272,14 +218,7 @@ fn decode_one(
     }
     Ok(Decoded {
         cands,
-        perf: Some(set.perf),
-        frames: set.frames,
-        corrected_reading: set
-            .correction
-            .as_ref()
-            .filter(|c| c.changed)
-            .map(|c| c.reading.clone()),
-        correction: set.correction,
+        corrected_reading: set.correction.filter(|c| c.changed).map(|c| c.reading),
     })
 }
 
@@ -325,20 +264,10 @@ struct Response<'a> {
     /// fallback candidates score 0.0.
     candidate_scores: Vec<f32>,
     engine_ms: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    perf: Option<PerfResponse>,
-    /// Per-candidate score and source, aligned with `candidates`. Present
-    /// only when `--emit-meta` is set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    candidate_meta: Option<Vec<CandidateMetaJson>>,
     /// Per-candidate reading positions, aligned with `candidates` (one per
     /// char; empty when unknown). Present only when `--emit-alignment` is set.
     #[serde(skip_serializing_if = "Option::is_none")]
     candidate_reading_pos: Option<Vec<Vec<u32>>>,
-    /// The model's output frame by frame. Present only with `--emit-frames`
-    /// (and not for a reading split at symbols).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    frames: Option<Vec<FrameView>>,
     /// The reading corrector's reading, when it changed the one requested:
     /// `candidates` then holds both readings' (`candidate_reading_pos` still
     /// on the reading requested).
@@ -353,15 +282,9 @@ impl<'a> Response<'a> {
         id: u64,
         cands: Vec<Candidate>,
         engine_ms: f64,
-        perf: Option<PerfResponse>,
-        meta: bool,
-        alignment: bool,
-        frames: Option<Vec<FrameView>>,
         corrected_reading: Option<String>,
     ) -> Self {
-        let candidate_meta = meta.then(|| cands.iter().map(CandidateMetaJson::from).collect());
-        let candidate_reading_pos =
-            alignment.then(|| cands.iter().map(|c| c.reading_pos.clone()).collect());
+        let candidate_reading_pos = Some(cands.iter().map(|c| c.reading_pos.clone()).collect());
         let (candidates, candidate_scores) = cands
             .into_iter()
             .map(|c| (c.text, finite_score(c.score)))
@@ -371,10 +294,7 @@ impl<'a> Response<'a> {
             candidates,
             candidate_scores,
             engine_ms,
-            perf,
-            candidate_meta,
             candidate_reading_pos,
-            frames,
             corrected_reading,
             error: None,
         }
@@ -386,27 +306,9 @@ impl<'a> Response<'a> {
             candidates: Vec::new(),
             candidate_scores: Vec::new(),
             engine_ms,
-            perf: None,
-            candidate_meta: None,
             candidate_reading_pos: None,
-            frames: None,
             corrected_reading: None,
             error: Some(error),
-        }
-    }
-}
-
-#[derive(Serialize, Debug)]
-struct CandidateMetaJson {
-    score: f32,
-    source: &'static str,
-}
-
-impl From<&Candidate> for CandidateMetaJson {
-    fn from(c: &Candidate) -> Self {
-        Self {
-            score: finite_score(c.score),
-            source: c.source.as_str(),
         }
     }
 }
@@ -422,60 +324,6 @@ fn finite_score(score: f32) -> f32 {
         f32::MAX
     } else {
         score
-    }
-}
-
-#[derive(Serialize, Debug)]
-struct PerfResponse {
-    input_len: usize,
-    proposal_ms: f64,
-    beam_ms: f64,
-    post_ms: f64,
-    /// The reading corrector's pass, and the other reading's conversion when it changed the reading (0 without it).
-    corrector_ms: f64,
-    other_reading_ms: f64,
-    total_ms: f64,
-    hyp_count: usize,
-    candidate_count: usize,
-    /// With a reading corrector: what it made of the reading.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    correction: Option<CorrectionJson>,
-}
-
-/// `pipeline::correct::Correction` as the response gives it: the log probabilities null when -inf (no alignment
-/// fits) or when the corrector did not run (a reading too long for one pass).
-#[derive(Serialize, Debug)]
-struct CorrectionJson {
-    reading: String,
-    changed: bool,
-    applied: bool,
-    score_fix: Option<f32>,
-    score_typed: Option<f32>,
-    margin: Option<f32>,
-}
-
-impl PerfResponse {
-    fn new(p: ConvertPerf, correction: Option<&Correction>) -> Self {
-        let finite = |x: f32| x.is_finite().then_some(x);
-        Self {
-            input_len: p.input_len,
-            proposal_ms: p.proposal_ms,
-            beam_ms: p.beam_ms,
-            post_ms: p.post_ms,
-            corrector_ms: p.corrector_ms,
-            other_reading_ms: p.other_reading_ms,
-            total_ms: p.total_ms,
-            hyp_count: p.hyp_count,
-            candidate_count: p.candidate_count,
-            correction: correction.map(|c| CorrectionJson {
-                reading: c.reading.clone(),
-                changed: c.changed,
-                applied: c.applied,
-                score_fix: finite(c.score_fix),
-                score_typed: finite(c.score_typed),
-                margin: c.margin(),
-            }),
-        }
     }
 }
 
@@ -629,8 +477,6 @@ fn tail(s: &str, max: usize) -> &str {
 /// A loaded session answering request lines, the daemon's and the server's.
 struct Daemon {
     session: EngineSession,
-    args: EngineArgs,
-    perf_enabled: bool,
     analyzer: Option<AnalyzerSlot>,
 }
 
@@ -647,12 +493,7 @@ impl Daemon {
             analyzer: args.analyzer.is_some(),
         })?;
         let analyzer = args.analyzer.clone().map(AnalyzerSlot::new);
-        let daemon = Self {
-            session,
-            args,
-            perf_enabled: env_flag("SETSUNA_PERF"),
-            analyzer,
-        };
+        let daemon = Self { session, analyzer };
         Ok((daemon, ready))
     }
 
@@ -692,22 +533,12 @@ impl Daemon {
         let result = decode_one(&mut self.session, context, reading, req.continue_beam);
         let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
         match result {
-            Ok(d) => {
-                let perf = d
-                    .perf
-                    .filter(|_| self.perf_enabled)
-                    .map(|p| PerfResponse::new(p, d.correction.as_ref()));
-                to_line(&Response::ok(
-                    req.id,
-                    d.cands,
-                    engine_ms,
-                    perf,
-                    self.args.emit_meta,
-                    self.args.emit_alignment,
-                    d.frames,
-                    d.corrected_reading,
-                ))
-            }
+            Ok(d) => to_line(&Response::ok(
+                req.id,
+                d.cands,
+                engine_ms,
+                d.corrected_reading,
+            )),
             Err(e) => to_line(&Response::err(req.id, engine_ms, &e.to_string())),
         }
     }
@@ -742,7 +573,6 @@ fn to_line(response: &Response) -> String {
 }
 
 fn run_daemon(args: EngineArgs) -> Result<()> {
-    pin_cpus();
     let (mut daemon, ready) = Daemon::load(args)?;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -805,7 +635,6 @@ fn run_serve(
     exit_after_secs: u64,
     log: Option<PathBuf>,
 ) -> Result<()> {
-    pin_cpus();
     let user = setsuna_pipe::win::user_sid().context("this process's user")?;
     let exit_after = std::time::Duration::from_secs(exit_after_secs);
     setsuna_pipe::server::serve(
@@ -823,65 +652,8 @@ fn run_serve(
     )
 }
 
-/// The daemon's threads on one L3 (`setsuna_engine::cpu`, with SETSUNA_CPU_AFFINITY=1), before the session starts
-/// any.
-fn pin_cpus() {
-    if let Some(cpus) = setsuna_engine::affinity::pin_to_one_l3() {
-        eprintln!("[engine] pinned to CPUs {cpus:?} (one L3)");
-    }
-}
-
-fn run_convert(
-    args: EngineArgs,
-    reading: String,
-    context: String,
-    continue_beam: usize,
-) -> Result<()> {
-    let (mut session, _) = build_session(&args)?;
-    let perf_enabled = env_flag("SETSUNA_PERF");
-    let t0 = Instant::now();
-    let d = decode_one(&mut session, &context, &reading, continue_beam)?;
-    let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let perf = d
-        .perf
-        .filter(|_| perf_enabled)
-        .map(|p| PerfResponse::new(p, d.correction.as_ref()));
-    println!(
-        "{}",
-        serde_json::to_string(&Response::ok(
-            0,
-            d.cands,
-            engine_ms,
-            perf,
-            args.emit_meta,
-            args.emit_alignment,
-            d.frames,
-            d.corrected_reading,
-        ))?
-    );
-    Ok(())
-}
-
-fn env_flag(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .map(|v| {
-            matches!(
-                v.as_str(),
-                "1" | "true" | "TRUE" | "yes" | "YES" | "on" | "ON"
-            )
-        })
-        .unwrap_or(false)
-}
-
 fn main() -> Result<()> {
     match Cli::parse().command {
-        Command::Convert {
-            engine,
-            reading,
-            context,
-            continue_beam,
-        } => run_convert(engine, reading, context, continue_beam),
         Command::Daemon { engine } => run_daemon(engine),
         #[cfg(windows)]
         Command::Serve {
@@ -915,23 +687,39 @@ mod tests {
     }
 
     #[test]
-    fn meta_carries_score_and_source() {
+    fn every_answer_carries_its_reading_positions() {
         let cands = vec![Candidate {
             text: "天気".into(),
             score: -0.5,
             source: CandidateSource::Beam,
             reading_pos: vec![0, 2],
-            parts: None,
         }];
-        let resp = Response::ok(7, cands.clone(), 1.0, None, true, false, None, None);
-        let json = serde_json::to_value(&resp).unwrap();
+        let json = serde_json::to_value(Response::ok(7, cands, 1.0, None)).unwrap();
         assert_eq!(json["candidates"][0], "天気");
-        assert_eq!(json["candidate_meta"][0]["source"], "beam");
-        assert_eq!(json["candidate_meta"][0]["score"], -0.5);
-        assert!(json.get("candidate_reading_pos").is_none());
-        let json = serde_json::to_value(Response::ok(7, cands, 1.0, None, false, true, None, None))
-            .unwrap();
         assert_eq!(json["candidate_reading_pos"][0], serde_json::json!([0, 2]));
+        assert!(json.get("candidate_meta").is_none());
+        assert!(json.get("perf").is_none());
+    }
+
+    #[test]
+    fn flags_of_cores_before_this_engine_are_still_taken() {
+        let cli = Cli::try_parse_from([
+            "setsuna-engine",
+            "daemon",
+            "--manifest",
+            "m.json",
+            "--emit-alignment",
+            "--normalize-candidates",
+        ]);
+        assert!(cli.is_ok());
+        for gone in ["--emit-meta", "--emit-frames=4", "--symbol-split"] {
+            let cli =
+                Cli::try_parse_from(["setsuna-engine", "daemon", "--manifest", "m.json", gone]);
+            assert!(cli.is_err(), "{gone}");
+        }
+        assert!(
+            Cli::try_parse_from(["setsuna-engine", "convert", "--manifest", "m.json"]).is_err()
+        );
     }
 
     #[test]

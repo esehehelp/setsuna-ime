@@ -163,13 +163,13 @@ pub(crate) fn detect_isa() -> Isa {
 /// Whether the CPU has what `isa`'s kernels run (whatever SETSUNA_CPU_LEVEL caps): the safe entry points take an
 /// `Isa` from anywhere (a test's too), and one the CPU lacks would run instructions it does not have.
 pub(crate) fn supported(isa: Isa) -> bool {
-    use crate::cpu::{hardware, Level};
+    use crate::cpu::{level, Level};
     match isa {
-        Isa::Vnni512 => hardware() == Level::Avx512,
+        Isa::Vnni512 => level() == Level::Avx512,
         Isa::Vnni256 => crate::cpu::has_avx_vnni(),
-        Isa::Avx2 => hardware() >= Level::Avx2,
-        Isa::Avx => hardware() >= Level::Avx,
-        Isa::Dot => crate::cpu::has_dotprod(),
+        Isa::Avx2 => level() >= Level::Avx2,
+        Isa::Avx => level() >= Level::Avx,
+        Isa::Dot => crate::cpu::dotprod(),
         Isa::Plain => true,
     }
 }
@@ -562,7 +562,7 @@ pub(crate) type FrameReduction = (Vec<(u32, f32)>, f32, u32, f32, f32);
 /// Merge workers' summaries in any range order. Returns `(top, blank, top1_id, top1, top2)`
 /// per frame. `None` requests an unfused fallback (non-finite logits). Greedy scores are
 /// shifted by the best eligible logit, not normalized; the returned `top` has at most two entries.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn merge_partial_reduce(
     parts: &[Vec<PartialFrameReduce>],
     blacklist: &[u32],
@@ -2553,81 +2553,6 @@ impl MoeWeights {
             {
                 *ov = sh * sc * (a - zh * c) as f32 + b;
             }
-        }
-    }
-}
-
-/// Route a contiguous slice of `rows` rows of `x` (`rows * d`) into `out` (`rows * k`), writing
-/// each row's top-`k` `(expert_id, weight)` pairs with zero heap allocation (thread-safe for
-/// disjoint row ranges).
-#[allow(dead_code)]
-pub(crate) fn route_rows_slice(
-    x: &[f32],
-    router: &[f32],
-    e: usize,
-    d: usize,
-    k: usize,
-    out: &mut [(usize, f32)],
-) {
-    assert!((1..=e).contains(&k));
-    assert!(router.len() >= span(e, d));
-    let mut stack_logits = [0.0; 64];
-    let mut heap_logits;
-    let logits = if e <= stack_logits.len() {
-        &mut stack_logits[..e]
-    } else {
-        heap_logits = vec![0.0; e];
-        &mut heap_logits[..]
-    };
-    #[cfg(target_arch = "x86_64")]
-    let avx512 = crate::cpu::avx512();
-    for (r, xr) in x.chunks_exact(d).enumerate() {
-        let scalar_logits = |logits: &mut [f32]| {
-            for (l, wr) in logits.iter_mut().zip(router.chunks_exact(d)) {
-                *l = dot(xr, wr);
-            }
-        };
-        #[cfg(target_arch = "x86_64")]
-        if avx512 {
-            unsafe { x86::route_logits(xr, router, logits) };
-        } else {
-            scalar_logits(logits);
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        scalar_logits(logits);
-
-        let top = &mut out[r * k..(r + 1) * k];
-        let mut used = 0u64;
-        let mut z = 0.0;
-        let mut m = 0.0;
-        for i in 0..k {
-            let mut best = None;
-            for j in 0..e {
-                if if e <= 64 {
-                    used & (1u64 << j) != 0
-                } else {
-                    top[..i].iter().any(|&(id, _)| id == j)
-                } {
-                    continue;
-                }
-                match best {
-                    Some(b) if logits[b] >= logits[j] => {}
-                    _ => best = Some(j),
-                }
-            }
-            let j = best.unwrap();
-            if e <= 64 {
-                used |= 1u64 << j;
-            }
-            if i == 0 {
-                m = logits[j];
-            }
-            let p = (logits[j] - m).exp();
-            top[i] = (j, p);
-            z += p;
-        }
-        for (_, p) in top.iter_mut() {
-            *p /= z;
         }
     }
 }

@@ -165,14 +165,13 @@ pub struct DecodeDefaults {
     pub top_k_per_step: Option<usize>,
     pub max_context: Option<usize>,
     pub vocab_blacklist: Option<Vec<u32>>,
-    pub symbol_split: Option<bool>,
+    #[serde(default)]
+    pub symbol_split: serde::de::IgnoredAny,
     /// Each run of symbols in the reading read as one `◇` token (models
     /// trained on rows with symbol tokens); wins over `symbol_split`.
     pub symbol_token: Option<bool>,
-    /// Map the candidates' punctuation and full-width ASCII the IME way
-    /// (`normalize_candidate`); unset or false, a candidate is the model's
-    /// output as decoded (the research default).
-    pub normalize_candidates: Option<bool>,
+    #[serde(default)]
+    pub normalize_candidates: serde::de::IgnoredAny,
     /// A reading corrector's own manifest (an engine's corrector named by its
     /// manifest, not bundled): the margin log P(corrected) - log P(as typed)
     /// above which the corrected reading is converted first, as a bundled
@@ -905,7 +904,6 @@ mod tests {
         let d = &m.decode_defaults;
         assert_eq!(d.beam_width, Some(20));
         assert_eq!(d.vocab_blacklist, Some(vec![724, 730]));
-        assert_eq!(d.symbol_split, Some(true));
         assert_eq!(d.symbol_token, None);
         assert_eq!(d.top_k, None);
     }

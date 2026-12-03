@@ -24,5 +24,4 @@ pub mod lse;
 pub mod native_encoder;
 pub mod pool;
 pub mod proposal;
-pub mod symsplit;
 pub mod symtoken;

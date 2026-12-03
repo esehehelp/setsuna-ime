@@ -77,8 +77,6 @@ struct DaemonResponse {
     corrected_reading: Option<String>,
     #[serde(default)]
     engine_ms: Option<f64>,
-    #[serde(default)]
-    frames: Option<serde_json::Value>,
     /// An analysis's words, each text's.
     #[serde(default)]
     analyses: Option<Vec<Vec<Word>>>,
@@ -600,7 +598,6 @@ fn deliver(shared: &Shared, resp: DaemonResponse, inflight: Option<InFlight>, no
             scores: resp.candidate_scores,
             corrected_reading: resp.corrected_reading,
             engine_ms: resp.engine_ms,
-            frames: resp.frames,
             round_trip_ms,
         });
     }
@@ -885,13 +882,7 @@ fn corrector_of(cfg: &crate::config::EngineCfg) -> Option<&Path> {
 /// The flags after the manifest, `daemon`'s and `serve`'s: what changes the
 /// engine's answers, and so what a shared server is named by.
 fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        // segment editing cuts conversions by the CTC alignment
-        "--emit-alignment".into(),
-        // the IME shows punctuation and full-width ASCII normalized (the
-        // engine's default is the model's output as decoded)
-        "--normalize-candidates".into(),
-    ];
+    let mut args: Vec<String> = Vec::new();
     let c = engine_cfg;
     let mut flag = |name: &str, value: Option<String>| {
         if let Some(v) = value {
@@ -902,9 +893,7 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
     flag("top-k", c.top_k.map(|v| v.to_string()));
     flag("top-k-per-step", c.top_k_per_step.map(|v| v.to_string()));
     flag("max-context", c.max_context.map(|v| v.to_string()));
-    flag("symbol-split", c.symbol_split.map(|v| v.to_string()));
     flag("symbol-token", c.symbol_token.map(|v| v.to_string()));
-    flag("emit-frames", c.emit_frames.map(|v| v.to_string()));
     flag("analyzer", analyzer_of(c).map(|p| p.display().to_string()));
     flag(
         "corrector",
@@ -952,17 +941,10 @@ mod tests {
     fn daemon_args_pass_only_set_knobs() {
         assert_eq!(
             args_of(&EngineCfg::default()),
-            [
-                "daemon",
-                "--manifest",
-                "m.manifest.json",
-                "--emit-alignment",
-                "--normalize-candidates"
-            ]
+            ["daemon", "--manifest", "m.manifest.json",]
         );
         let cfg = EngineCfg {
             beam_width: Some(20),
-            symbol_split: Some(true),
             symbol_token: Some(true),
             vocab_blacklist: Some(vec![724, 730]),
             ..EngineCfg::default()
@@ -973,10 +955,7 @@ mod tests {
                 "daemon",
                 "--manifest",
                 "m.manifest.json",
-                "--emit-alignment",
-                "--normalize-candidates",
                 "--beam-width=20",
-                "--symbol-split=true",
                 "--symbol-token=true",
                 "--vocab-blacklist=724,730",
             ]

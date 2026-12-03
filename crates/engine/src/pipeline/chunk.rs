@@ -5,10 +5,11 @@
 //! too long into chunks; they are converted one after another with the
 //! output before each as its context.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 
-use crate::candidate::Candidate;
-use crate::pipeline::symsplit::{self, Seg, Vary};
+use crate::candidate::{Candidate, CandidateSource};
 use crate::pipeline::symtoken;
 
 /// Readings longer than this many chars are converted in chunks, and no
@@ -147,10 +148,74 @@ pub fn convert_chunks(
     context: &str,
     chunks: &[String],
     pool_limit: usize,
-    convert_chunk: impl FnMut(&str, &str) -> Result<Vec<Candidate>>,
+    mut convert_chunk: impl FnMut(&str, &str) -> Result<Vec<Candidate>>,
 ) -> Result<Vec<Candidate>> {
-    let segs: Vec<Seg> = chunks.iter().cloned().map(Seg::Kana).collect();
-    symsplit::splice(context, &segs, pool_limit, Vary::Last, convert_chunk)
+    let mut running_ctx = context.to_string();
+    let mut prefix = String::new();
+    let mut prefix_pos: Option<Vec<u32>> = Some(Vec::new());
+    let mut offset = 0u32;
+    let mut last: Option<(Vec<Candidate>, String, Option<Vec<u32>>, u32)> = None;
+    for chunk in chunks {
+        let prefix_before = prefix.clone();
+        let pos_before = prefix_pos.clone();
+        let cands = convert_chunk(&running_ctx, chunk)?;
+        let n = chunk.chars().count() as u32;
+        let (top1, top1_pos) = cands.first().map_or_else(
+            || (chunk.clone(), Some((offset..offset + n).collect())),
+            |c| (c.text.clone(), shifted(c, offset)),
+        );
+        prefix.push_str(&top1);
+        running_ctx.push_str(&top1);
+        match (prefix_pos.as_mut(), top1_pos) {
+            (Some(p), Some(t)) => p.extend(t),
+            _ => prefix_pos = None,
+        }
+        last = Some((cands, prefix_before, pos_before, offset));
+        offset += n;
+    }
+    let full = prefix;
+    let full_pos = prefix_pos;
+    let mut out: Vec<Candidate> = Vec::with_capacity(pool_limit);
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(full.clone());
+    let mut primary = last
+        .as_ref()
+        .and_then(|(c, _, _, _)| c.first().cloned())
+        .unwrap_or_else(|| Candidate {
+            text: String::new(),
+            score: 0.0,
+            source: CandidateSource::Fallback,
+            reading_pos: Vec::new(),
+        });
+    primary.text = full.clone();
+    primary.reading_pos = full_pos.clone().unwrap_or_default();
+    out.push(primary);
+    if let Some((cands, prefix_before, pos_before, last_offset)) = last {
+        for cand in cands.iter().skip(1) {
+            if out.len() >= pool_limit {
+                break;
+            }
+            let text = format!("{prefix_before}{}", cand.text);
+            if seen.insert(text.clone()) {
+                let mut spliced = cand.clone();
+                spliced.text = text;
+                spliced.reading_pos = match (&pos_before, shifted(cand, last_offset), &full_pos) {
+                    (Some(b), Some(m), Some(_)) => [b.as_slice(), &m].concat(),
+                    _ => Vec::new(),
+                };
+                out.push(spliced);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn shifted(c: &Candidate, offset: u32) -> Option<Vec<u32>> {
+    if c.text.is_empty() {
+        return Some(Vec::new());
+    }
+    (c.reading_pos.len() == c.text.chars().count())
+        .then(|| c.reading_pos.iter().map(|p| p + offset).collect())
 }
 
 #[cfg(test)]
@@ -174,11 +239,6 @@ mod tests {
         assert_eq!(chunks, ["a高", "橋b"]);
         assert!(split_with_tokens("高", 80, 2, false, |_| 3).is_err());
         assert_eq!(split_with_tokens("", 80, 0, false, |_| 1).unwrap(), [""]);
-        // Spliced symbols take no neural input slots.
-        assert_eq!(
-            split_with_tokens("（）", 80, 0, false, |_| 0).unwrap(),
-            ["（）"]
-        );
     }
 
     #[test]
@@ -287,7 +347,6 @@ mod tests {
             score: -1.0,
             source: CandidateSource::Beam,
             reading_pos: (0..text.chars().count() as u32).collect(),
-            parts: None,
         }
     }
 

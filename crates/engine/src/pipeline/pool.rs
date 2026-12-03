@@ -31,8 +31,8 @@ fn may_normalize(s: &str) -> bool {
 /// a whitespace-only text is empty either way. The flag says whether the text
 /// still has `raw`'s chars one for one (not when `normalize_candidate` changed
 /// their number, or the text was emptied).
-fn candidate_text(raw: String, normalize: bool) -> (String, bool) {
-    if normalize && may_normalize(&raw) {
+fn candidate_text(raw: String) -> (String, bool) {
+    if may_normalize(&raw) {
         let text = normalize_candidate(&raw);
         let same = text.chars().count() == raw.chars().count();
         (text, same)
@@ -52,11 +52,10 @@ fn aligned_text(
     tokens: &[u32],
     frames: &[u32],
     frame_reading: &[u32],
-    normalize: bool,
 ) -> (String, Vec<u32>) {
     // one frame a char of the decoded text
     let (raw, mut pos) = tokenizer.decode_aligned(tokens, frames);
-    let (text, aligned) = candidate_text(raw, normalize);
+    let (text, aligned) = candidate_text(raw);
     if aligned {
         let last = frame_reading.last().copied().unwrap_or(0);
         for p in pos.iter_mut() {
@@ -78,7 +77,6 @@ pub fn candidates(
     reading: &str,
     tokenizer: &SharedCharTokenizer,
     frame_reading: &[u32],
-    normalize: bool,
 ) -> Vec<Candidate> {
     let source = if greedy {
         CandidateSource::Greedy
@@ -89,8 +87,7 @@ pub fn candidates(
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<Candidate> = Vec::with_capacity(hyps.len());
     for h in hyps {
-        let (text, reading_pos) =
-            aligned_text(tokenizer, &h.tokens, &h.frames, frame_reading, normalize);
+        let (text, reading_pos) = aligned_text(tokenizer, &h.tokens, &h.frames, frame_reading);
         if text.is_empty() {
             continue;
         }
@@ -105,21 +102,18 @@ pub fn candidates(
                 score: h.score,
                 source,
                 reading_pos,
-                parts: None,
             });
         }
     }
     if out.is_empty() {
         let (tokens, frames) = proposal.collapsed_with_frames(tokenizer.blank_id);
-        let (greedy_text, reading_pos) =
-            aligned_text(tokenizer, &tokens, &frames, frame_reading, normalize);
+        let (greedy_text, reading_pos) = aligned_text(tokenizer, &tokens, &frames, frame_reading);
         if !greedy_text.is_empty() {
             out.push(Candidate {
                 text: greedy_text,
                 score: 0.0,
                 source: CandidateSource::Greedy,
                 reading_pos,
-                parts: None,
             });
         }
     }
@@ -137,7 +131,6 @@ pub fn fallback(reading: &str) -> Vec<Candidate> {
         score: 0.0,
         source: CandidateSource::Fallback,
         reading_pos: identity_pos(reading),
-        parts: None,
     }];
     let kata = hira_to_kata(reading);
     if kata != reading {
@@ -146,7 +139,6 @@ pub fn fallback(reading: &str) -> Vec<Candidate> {
             text: kata,
             score: 0.0,
             source: CandidateSource::Fallback,
-            parts: None,
         });
     }
     out
@@ -154,8 +146,8 @@ pub fn fallback(reading: &str) -> Vec<Candidate> {
 
 /// Text of an AR hypothesis's ids: decoded, normalized with `normalize`
 /// (else as decoded; a whitespace-only text is empty either way).
-pub fn ar_text(tokenizer: &SharedCharTokenizer, ids: &[u32], normalize: bool) -> String {
-    candidate_text(tokenizer.decode(ids), normalize).0
+pub fn ar_text(tokenizer: &SharedCharTokenizer, ids: &[u32]) -> String {
+    candidate_text(tokenizer.decode(ids)).0
 }
 
 fn hira_to_kata(s: &str) -> String {
@@ -229,29 +221,13 @@ mod tests {
         let tok = tokenizer();
         let mut h = beam(&[8, 7], -1.0);
         h.frames = vec![0, 2];
-        let out = candidates(
-            vec![h],
-            false,
-            &proposal(&[4]),
-            "ああい",
-            &tok,
-            FRAMES,
-            false,
-        );
+        let out = candidates(vec![h], false, &proposal(&[4]), "ああい", &tok, FRAMES);
         assert_eq!(
             (out[0].text.as_str(), out[0].reading_pos.clone()),
             ("亜い", vec![0, 2])
         );
         // fallbacks align char for char
-        let out = candidates(
-            Vec::new(),
-            false,
-            &proposal(&[4, 4]),
-            "あい",
-            &tok,
-            FRAMES,
-            false,
-        );
+        let out = candidates(Vec::new(), false, &proposal(&[4, 4]), "あい", &tok, FRAMES);
         assert_eq!(out[0].reading_pos, [0, 1]);
         assert_eq!(out[1].reading_pos, [0, 1]);
     }
@@ -260,7 +236,7 @@ mod tests {
     fn hypotheses_are_deduped_in_decode_order() {
         let tok = tokenizer();
         let hyps = vec![beam(&[6, 7], -1.0), beam(&[6, 7], -2.0), beam(&[7], -3.0)];
-        let out = candidates(hyps, false, &proposal(&[4]), "あい", &tok, FRAMES, false);
+        let out = candidates(hyps, false, &proposal(&[4]), "あい", &tok, FRAMES);
         let got: Vec<_> = out.iter().map(|c| (c.text.as_str(), c.score)).collect();
         assert_eq!(got, [("あい", -1.0), ("い", -3.0)]);
         assert!(out.iter().all(|c| c.source == CandidateSource::Beam));
@@ -289,7 +265,6 @@ mod tests {
                 "あい",
                 &tok,
                 FRAMES,
-                false,
             );
             let mut want: Vec<(String, f32)> = Vec::new();
             for h in &all[..count] {
@@ -314,7 +289,6 @@ mod tests {
             "あい",
             &tok,
             FRAMES,
-            false,
         );
         assert_eq!(out.len(), 1);
         assert_eq!(
@@ -330,7 +304,6 @@ mod tests {
             "あい",
             &tok,
             FRAMES,
-            false,
         );
         let texts: Vec<_> = out.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["あい", "アイ"]);
@@ -347,7 +320,6 @@ mod tests {
             "あ",
             &tok,
             FRAMES,
-            false,
         );
         assert_eq!(
             (out[0].text.as_str(), out[0].source),
@@ -363,38 +335,25 @@ mod tests {
             "[PAD]", "[UNK]", "[CLS]", "[SEP]", "[BLANK]", "[MASK]", "あ", ",", "Ａ", " ", "東京",
         ]);
         let frame_reading = [0, 0, 1, 2, 3];
-        let text = |tokens: &[u32], normalize: bool| {
+        let text = |tokens: &[u32]| {
             let frames: Vec<u32> = (1..=tokens.len() as u32).collect();
-            aligned_text(&tok, tokens, &frames, &frame_reading, normalize)
+            aligned_text(&tok, tokens, &frames, &frame_reading)
         };
-        // nothing to normalize: the text as decoded, either way
-        for normalize in [false, true] {
-            assert_eq!(
-                text(&[6, 10, 6], normalize),
-                ("あ東京あ".to_string(), vec![0, 1, 1, 2])
-            );
-            assert_eq!(text(&[9, 9], normalize), (String::new(), Vec::new()));
-            assert_eq!(text(&[], normalize), (String::new(), Vec::new()));
-            // a frame past the reading's takes its last position
-            assert_eq!(
-                aligned_text(&tok, &[6], &[9], &frame_reading, normalize),
-                ("あ".to_string(), vec![3])
-            );
-        }
         assert_eq!(
-            text(&[6, 7, 8], false),
-            ("あ,Ａ".to_string(), vec![0, 1, 2])
+            text(&[6, 10, 6]),
+            ("あ東京あ".to_string(), vec![0, 1, 1, 2])
         );
-        assert_eq!(text(&[6, 7, 8], true), ("あ、A".to_string(), vec![0, 1, 2]));
+        assert_eq!(text(&[9, 9]), (String::new(), Vec::new()));
+        assert_eq!(text(&[]), (String::new(), Vec::new()));
         assert_eq!(
-            text(&[8, 7, 9, 6], true),
-            ("A, あ".to_string(), vec![0, 1, 2, 3])
+            aligned_text(&tok, &[6], &[9], &frame_reading),
+            ("あ".to_string(), vec![3])
         );
-        assert_eq!(ar_text(&tok, &[6, 7, 8], true), "あ、A");
-        assert_eq!(ar_text(&tok, &[6, 7, 8], false), "あ,Ａ");
-        assert_eq!(ar_text(&tok, &[6, 10], true), "あ東京");
-        assert_eq!(ar_text(&tok, &[9], true), "");
-        assert_eq!(ar_text(&tok, &[9], false), "");
+        assert_eq!(text(&[6, 7, 8]), ("あ、A".to_string(), vec![0, 1, 2]));
+        assert_eq!(text(&[8, 7, 9, 6]), ("A, あ".to_string(), vec![0, 1, 2, 3]));
+        assert_eq!(ar_text(&tok, &[6, 7, 8]), "あ、A");
+        assert_eq!(ar_text(&tok, &[6, 10]), "あ東京");
+        assert_eq!(ar_text(&tok, &[9]), "");
     }
 
     /// `may_normalize` misses no char `normalize_candidate` changes: every
@@ -427,7 +386,7 @@ mod tests {
                     s.as_str()
                 };
                 assert_eq!(normalized, want, "{s:?}");
-                assert_eq!(candidate_text(s.clone(), true), candidate_text(s, false));
+                assert_eq!(candidate_text(s.clone()).0, want);
             }
         }
         // `,` `.` `?` `!` and the full-width forms

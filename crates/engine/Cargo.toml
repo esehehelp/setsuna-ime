@@ -20,20 +20,16 @@ setsuna-artifact = { path = "../artifact" }
 setsuna-analyzer = { path = "../analyzer" }
 anyhow.workspace = true
 clap = { workspace = true, features = ["derive"] }
-ndarray = "0.16"
 serde.workspace = true
 serde_json.workspace = true
-unicode-normalization = "0.1"
 
 # `serve`: the pipe shared with the IME's client (setsuna-core) and its server loop.
 [target.'cfg(windows)'.dependencies]
 setsuna-pipe = { path = "../pipe" }
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_System_SystemInformation",
-    "Win32_System_Threading",
-] }
 
 # `cpu`: the process's affinity (Linux); the daemon's exit (`_exit`)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+ndarray = "0.16"

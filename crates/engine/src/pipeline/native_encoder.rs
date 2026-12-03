@@ -24,8 +24,7 @@
     allow(dead_code, unused_imports, unused_mut, unused_variables)
 )]
 
-use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 
@@ -818,80 +817,11 @@ struct Scratch {
     head_masks: Vec<u16>,
 }
 
-/// The parts of a conversion [`Profile`] times.
-const PARTS: [&str; 16] = [
-    "input",
-    "ple_inject",
-    "qkv",
-    "attention",
-    "out_norm1",
-    "ffn",
-    "moe",
-    "norm2",
-    "final_norm",
-    "decoder_kv",
-    "decoder_self",
-    "decoder_cross",
-    "decoder_ffn",
-    "head_quantize",
-    "head_gemm",
-    "ar_cross",
-];
-
-/// SETSUNA_NATIVE_PROFILE=<path>: the time of each part of the computation ([`PARTS`]), summed over the conversions
-/// and written to <path> as JSON every 256 conversions and when the encoder is dropped (a research measure).
-struct Profile {
-    path: PathBuf,
-    ms: [f64; PARTS.len()],
-    conversions: usize,
-    frames: usize,
-    last: Instant,
-}
-
-impl Profile {
-    fn from_env() -> Option<Self> {
-        let path = std::env::var_os("SETSUNA_NATIVE_PROFILE")?;
-        Some(Profile {
-            path: path.into(),
-            ms: [0.0; PARTS.len()],
-            conversions: 0,
-            frames: 0,
-            last: Instant::now(),
-        })
-    }
-
-    /// The time since the last lap (or `start`) to `part`.
-    fn lap(&mut self, part: usize) {
-        let now = Instant::now();
-        self.ms[part] += (now - self.last).as_secs_f64() * 1000.0;
-        self.last = now;
-    }
-
-    fn write(&self) {
-        let parts: serde_json::Map<String, serde_json::Value> = PARTS
-            .iter()
-            .zip(self.ms)
-            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
-            .collect();
-        let body = serde_json::json!({"conversions": self.conversions, "frames": self.frames, "ms": parts});
-        // a research file: a failed write loses the measure, not the conversion
-        let _ = std::fs::write(&self.path, body.to_string());
-    }
-}
-
-/// `p.lap(part)` when profiling.
-fn lap(p: &mut Option<Profile>, part: usize) {
-    if let Some(p) = p.as_mut() {
-        p.lap(part);
-    }
-}
-
 /// The encoder's weights, prepacked.
 pub struct NativeEncoder {
     /// Read only ([`NativeEncoder::config`]): the kernels index the weights
     /// by the sizes checked against them when loaded.
     config: EncoderConfig,
-    profile: Option<Profile>,
     isa: Isa,
     /// the input rows: the token embedding, or the tied head's rows
     embedding: Table8,
@@ -1155,21 +1085,8 @@ impl NativeEncoder {
             final_norm: Norm::load(w, "final_norm", d)?,
             output,
             scratch: Scratch::default(),
-            profile: Profile::from_env(),
             config,
         })
-    }
-
-    /// The profile back after a conversion of `t` frames, written every 256 conversions.
-    fn profiled(&mut self, prof: Option<Profile>, t: usize) {
-        self.profile = prof.map(|mut p| {
-            p.conversions += 1;
-            p.frames += t;
-            if p.conversions % 256 == 0 {
-                p.write();
-            }
-            p
-        });
     }
 
     /// "ctc" or "ar_cross".
@@ -1200,15 +1117,7 @@ impl NativeEncoder {
             "this encoder's output is {}, not CTC logits",
             self.config.output
         );
-        let mut prof = self.profile.take();
-        let mut s = match self.encode(ids, &mut prof) {
-            Ok(x) => x,
-            Err(e) => {
-                // the profile kept: a refused request does not end it
-                self.profile = prof;
-                return Err(e);
-            }
-        };
+        let mut s = self.encode(ids)?;
         let t = ids.len();
         let Output::Ctc { decoder, head } = &self.output else {
             unreachable!()
@@ -1219,15 +1128,11 @@ impl NativeEncoder {
             self.config.hidden,
             self.config.norm_eps,
             &mut s,
-            &mut prof,
         );
         let sx = quantize_tensor(&s.x[..t * self.config.hidden], &mut s.q8);
-        lap(&mut prof, 13);
         let mut logits = Vec::new();
         head.forward(self.isa, &s.q8, t, sx, &mut s.acc, &mut logits);
-        lap(&mut prof, 14);
         self.scratch = s;
-        self.profiled(prof, t);
         Ok(logits)
     }
 
@@ -1247,14 +1152,7 @@ impl NativeEncoder {
             "this encoder's output is {}, not CTC logits",
             self.config.output
         );
-        let mut prof = self.profile.take();
-        let mut s = match self.encode(ids, &mut prof) {
-            Ok(x) => x,
-            Err(e) => {
-                self.profile = prof;
-                return Err(e);
-            }
-        };
+        let mut s = self.encode(ids)?;
         let t = ids.len();
         let Output::Ctc { decoder, head } = &self.output else {
             unreachable!()
@@ -1265,10 +1163,8 @@ impl NativeEncoder {
             self.config.hidden,
             self.config.norm_eps,
             &mut s,
-            &mut prof,
         );
         let sx = quantize_tensor(&s.x[..t * self.config.hidden], &mut s.q8);
-        lap(&mut prof, 13);
         let reduced = head.forward_reduce(
             self.isa,
             &s.q8,
@@ -1281,9 +1177,7 @@ impl NativeEncoder {
             &mut s.head_partial,
             &mut s.head_masks,
         );
-        lap(&mut prof, 14);
         self.scratch = s;
-        self.profiled(prof, t);
         Ok(reduced)
     }
 
@@ -1294,14 +1188,7 @@ impl NativeEncoder {
             "this encoder's output is {}, not the AR layers' keys and values",
             self.config.output
         );
-        let mut prof = self.profile.take();
-        let mut s = match self.encode(ids, &mut prof) {
-            Ok(x) => x,
-            Err(e) => {
-                self.profile = prof;
-                return Err(e);
-            }
-        };
+        let mut s = self.encode(ids)?;
         let t = ids.len();
         let Output::ArCross { c, kv } = &self.output else {
             unreachable!()
@@ -1323,18 +1210,13 @@ impl NativeEncoder {
                 }
             }
         }
-        lap(&mut prof, 15);
         self.scratch = s;
-        self.profiled(prof, t);
         Ok((ks, vs))
     }
 
     /// The encoder's frames (T, hidden) in `s.x`, and each frame's segment in `s.seg` (1 after the row's first [SEP];
     /// a row without one counts from its first frame).
-    fn encode(&mut self, ids: &[i64], prof: &mut Option<Profile>) -> Result<Scratch> {
-        if let Some(p) = prof.as_mut() {
-            p.last = Instant::now();
-        }
+    fn encode(&mut self, ids: &[i64]) -> Result<Scratch> {
         let c = &self.config;
         let (t, d) = (ids.len(), c.hidden);
         anyhow::ensure!(
@@ -1377,10 +1259,9 @@ impl NativeEncoder {
             r.bias(&s.seg, 0, c.heads, &mut bias);
         }
         let rel = self.relative.as_ref().map(|_| &bias[..]);
-        lap(prof, 0);
 
         if !c.int8_linears {
-            self.encode_q4g(t, d, rel, &mut s, prof);
+            self.encode_q4g(t, d, rel, &mut s);
             s.bias = bias;
             return Ok(s);
         }
@@ -1391,10 +1272,8 @@ impl NativeEncoder {
                 ple.gates[i].forward(isa, &s.x, &mut s.a, &mut s.lin);
                 ple.projs[i].forward(isa, &s.lookup, &mut s.b, &mut s.lin);
                 add_gated(&mut s.x, &s.a, &s.b);
-                lap(prof, 1);
             }
             layer.qkv.forward(isa, &s.x, &mut s.qkv, &mut s.lin);
-            lap(prof, 2);
             s.a.resize(t * d, 0.0);
             attention(
                 &s.qkv,
@@ -1414,7 +1293,6 @@ impl NativeEncoder {
                 &mut s.a,
                 &mut s.attn,
             );
-            lap(prof, 3);
             layer.out.forward(isa, &s.a, &mut s.b, &mut s.lin);
             s.h.resize(t * d, 0.0);
             add_layer_norm_here(
@@ -1426,18 +1304,15 @@ impl NativeEncoder {
                 &mut s.h,
                 None,
             );
-            lap(prof, 4);
             layer.ffn1.forward(isa, &s.h, &mut s.f, &mut s.lin);
             gelu_in_place(&mut s.f);
             layer.ffn2.forward(isa, &s.f, &mut s.b, &mut s.lin);
-            lap(prof, 5);
             if let Some(moe) = &layer.moe {
                 s.a.resize(t * d, 0.0);
                 moe.forward(&s.h, &mut s.a, &mut s.moe, &mut s.moe8);
                 for (bv, &mv) in s.b.iter_mut().zip(&s.a) {
                     *bv += mv;
                 }
-                lap(prof, 6);
             }
             add_layer_norm_here(
                 &s.h,
@@ -1448,7 +1323,6 @@ impl NativeEncoder {
                 &mut s.x,
                 None,
             );
-            lap(prof, 7);
         }
         s.h.resize(t * d, 0.0);
         add_layer_norm_here(
@@ -1462,20 +1336,12 @@ impl NativeEncoder {
         );
         std::mem::swap(&mut s.x, &mut s.h);
         s.bias = bias;
-        lap(prof, 8);
         Ok(s)
     }
 
     /// Single-threaded fused Q4G encoder stack: pre-quantizes PLE lookup once across all layers,
     /// shares post-norm1 quantization between shared FFN and MoE experts, and fuses GELU + quantization.
-    fn encode_q4g(
-        &self,
-        t: usize,
-        d: usize,
-        rel: Option<&[f32]>,
-        s: &mut Scratch,
-        prof: &mut Option<Profile>,
-    ) {
+    fn encode_q4g(&self, t: usize, d: usize, rel: Option<&[f32]>, s: &mut Scratch) {
         let c = &self.config;
         let eps = c.norm_eps;
 
@@ -1502,13 +1368,11 @@ impl NativeEncoder {
                 gate_q.forward_slice(&s.x[..t * d], &mut s.a[..t * d], &mut s.lin.group);
                 proj_q.forward_quantized(&s.ple_q, &s.ple_a, &s.ple_xs, t, &mut s.b[..t * d]);
                 add_gated(&mut s.x[..t * d], &s.a[..t * d], &s.b[..t * d]);
-                lap(prof, 1);
             }
             let Linear::Q4g(qkv_q) = &layer.qkv else {
                 unreachable!()
             };
             qkv_q.forward_slice(&s.x[..t * d], &mut s.qkv[..t * 3 * d], &mut s.lin.group);
-            lap(prof, 2);
 
             attention(
                 &s.qkv,
@@ -1528,7 +1392,6 @@ impl NativeEncoder {
                 &mut s.a,
                 &mut s.attn,
             );
-            lap(prof, 3);
 
             let Linear::Q4g(out_q) = &layer.out else {
                 unreachable!()
@@ -1549,7 +1412,6 @@ impl NativeEncoder {
                 &mut s.h[..t * d],
                 None,
             );
-            lap(prof, 4);
 
             s.f.resize(t * ffn1_q.n, 0.0);
             if let Some(Moe::Q4g(moe)) = &layer.moe {
@@ -1563,7 +1425,6 @@ impl NativeEncoder {
                         &mut s.b[..t * d],
                         &mut s.lin.group,
                     );
-                    lap(prof, 5);
                     moe.forward_quantized(
                         &s.h[..t * d],
                         &s.h_q,
@@ -1579,11 +1440,9 @@ impl NativeEncoder {
                         &mut s.b[..t * d],
                         &mut s.lin.group,
                     );
-                    lap(prof, 5);
                     moe.forward(&s.h[..t * d], &mut s.a[..t * d], &mut s.moe);
                 }
                 add_row_in_place(&mut s.b[..t * d], &s.a[..t * d]);
-                lap(prof, 6);
             } else {
                 ffn1_q.forward_slice(&s.h[..t * d], &mut s.f[..t * ffn1_q.n], &mut s.lin.group);
                 ffn2_q.forward_after_gelu(
@@ -1591,7 +1450,6 @@ impl NativeEncoder {
                     &mut s.b[..t * d],
                     &mut s.lin.group,
                 );
-                lap(prof, 5);
             }
             add_layer_norm_here(
                 &s.h[..t * d],
@@ -1602,7 +1460,6 @@ impl NativeEncoder {
                 &mut s.x[..t * d],
                 None,
             );
-            lap(prof, 7);
         }
         add_layer_norm_here(
             &s.x[..t * d],
@@ -1614,15 +1471,6 @@ impl NativeEncoder {
             None,
         );
         std::mem::swap(&mut s.x, &mut s.h);
-        lap(prof, 8);
-    }
-}
-
-impl Drop for NativeEncoder {
-    fn drop(&mut self) {
-        if let Some(p) = &self.profile {
-            p.write();
-        }
     }
 }
 
@@ -1692,14 +1540,7 @@ fn load_moe8(w: &Weights, name: &str, mc: &MoeConfig, d: usize) -> Result<MoeWei
 }
 
 /// The NAT decoder over the encoder's frames `s.x` (T, d), its output in `s.x`.
-fn decode(
-    isa: Isa,
-    dec: &Decoder,
-    d: usize,
-    eps: f32,
-    s: &mut Scratch,
-    prof: &mut Option<Profile>,
-) {
+fn decode(isa: Isa, dec: &Decoder, d: usize, eps: f32, s: &mut Scratch) {
     let t = s.seg.len();
     let heads = dec.c.heads;
     let dh = d / heads;
@@ -1729,7 +1570,6 @@ fn decode(
     let mut sum = std::mem::take(&mut s.sum);
     sum.resize(t * d, 0.0);
     s.h.resize(t * d, 0.0);
-    lap(prof, 9);
     for (i, layer) in dec.layers.iter().enumerate() {
         add_layer_norm_here(
             &x,
@@ -1762,7 +1602,6 @@ fn decode(
             &mut s.attn,
         );
         layer.self_out.forward(isa, &s.a, &mut skip, &mut s.lin);
-        lap(prof, 10);
         add_layer_norm_here(
             &x,
             Some(&skip),
@@ -1794,7 +1633,6 @@ fn decode(
             &mut s.attn,
         );
         layer.cross_out.forward(isa, &s.a, &mut skip, &mut s.lin);
-        lap(prof, 11);
         add_layer_norm_here(
             &x,
             Some(&skip),
@@ -1813,7 +1651,6 @@ fn decode(
             gelu_in_place(&mut s.f);
             layer.ffn2.forward(isa, &s.f, &mut skip, &mut s.lin);
         }
-        lap(prof, 12);
     }
     s.x.resize(t * d, 0.0);
     add_layer_norm_here(
@@ -1829,7 +1666,6 @@ fn decode(
     s.sum = sum;
     s.bias = self_bias;
     s.bias2 = cross_bias;
-    lap(prof, 12);
 }
 
 /// Whether the AVX2 and FMA paths run (`crate::cpu`): the attention, the GELU and the sigmoids then run compiled for
@@ -2998,273 +2834,5 @@ mod tests {
         t.add_row(1, &mut row);
         assert_eq!(row, [-64.0 + 63.5, -59.0]);
         assert!(Table8::load(&w, "t", 4, 1).is_err());
-    }
-
-    /// Research timing on an export's own encoder (SETSUNA_NATIVE_ENCODER_FILE=<.safetensors>; skipped without it):
-    /// whole conversions of 12, 30 and 60 frames, then each kernel on 30 frames of random activations (the layers'
-    /// Linears, the routed experts, the attention, the norms, the head), us a call, summed over the layers. Run with
-    /// --ignored --nocapture on one core (kairo/build.ps1 -Mode time).
-    #[test]
-    #[ignore]
-    fn time_the_encoder() {
-        let Some(path) = std::env::var_os("SETSUNA_NATIVE_ENCODER_FILE") else {
-            eprintln!("SETSUNA_NATIVE_ENCODER_FILE not set");
-            return;
-        };
-        // mode 5 keeps both packed and unpacked codes so the comparison below can time modes 0, 4, 5 and 6; the
-        // conversions are timed in the mode asked for (SETSUNA_TILE_MODE, else the default)
-        let asked = crate::group_q::tile_mode();
-        crate::group_q::TILE_MODE.store(5, std::sync::atomic::Ordering::Relaxed);
-        let mut enc = NativeEncoder::load(Path::new(&path)).unwrap();
-        crate::group_q::TILE_MODE.store(asked, std::sync::atomic::Ordering::Relaxed);
-        eprintln!(
-            "level {:?} (SETSUNA_CPU_LEVEL {:?})",
-            crate::cpu::level(),
-            std::env::var("SETSUNA_CPU_LEVEL").ok()
-        );
-        let c = enc.config.clone();
-        let time = |reps: usize, f: &mut dyn FnMut()| -> f64 {
-            for _ in 0..reps / 10 + 1 {
-                f();
-            }
-            let t0 = Instant::now();
-            for _ in 0..reps {
-                f();
-            }
-            t0.elapsed().as_secs_f64() * 1e6 / reps as f64
-        };
-        for t in [12usize, 30, 60] {
-            let ids: Vec<i64> = (0..t)
-                .map(|f| {
-                    if f == t / 3 {
-                        c.sep_id as i64
-                    } else {
-                        (splitmix64(f as u64) % (c.vocab as u64 - 10) + 10) as i64
-                    }
-                })
-                .collect();
-            let us = if c.output == "ctc" {
-                time(400, &mut || {
-                    std::hint::black_box(enc.logits(&ids).unwrap());
-                })
-            } else {
-                time(400, &mut || {
-                    std::hint::black_box(enc.cross(&ids).unwrap());
-                })
-            };
-            eprintln!("{t:2} frames: {us:7.1} us a conversion");
-        }
-        // with the caches flushed before each conversion (a 128 MB buffer read through), as the latency runs see
-        // them (1b20e28: the experts 0.33 ms a conversion there, 0.19 here warm), each tile mode at 30 frames
-        {
-            let flush = vec![1u8; 128 << 20];
-            let ids: Vec<i64> = (0..30)
-                .map(|f| {
-                    if f == 10 {
-                        c.sep_id as i64
-                    } else {
-                        (splitmix64(f as u64) % (c.vocab as u64 - 10) + 10) as i64
-                    }
-                })
-                .collect();
-            let ctc = c.output == "ctc";
-            for round in 0..2 {
-                for mode in [0u8, 4, 5, 6] {
-                    crate::group_q::TILE_MODE.store(mode, std::sync::atomic::Ordering::Relaxed);
-                    let mut total = 0f64;
-                    let reps = 60;
-                    for _ in 0..reps {
-                        let mut sum = 0u64;
-                        for line in flush.chunks(64) {
-                            sum = sum.wrapping_add(line[0] as u64);
-                        }
-                        std::hint::black_box(sum);
-                        let t0 = Instant::now();
-                        if ctc {
-                            std::hint::black_box(enc.logits(&ids).unwrap());
-                        } else {
-                            std::hint::black_box(enc.cross(&ids).unwrap());
-                        }
-                        total += t0.elapsed().as_secs_f64();
-                    }
-                    eprintln!(
-                        "cold, 30 frames, tile mode {mode} (round {round}): {:7.1} us a conversion",
-                        total * 1e6 / reps as f64
-                    );
-                }
-            }
-            crate::group_q::TILE_MODE.store(
-                crate::group_q::TILE_MODE_DEFAULT,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
-        let (t, d) = (30usize, c.hidden);
-        let mut seed = 17u64;
-        let mut rnd = |n: usize| -> Vec<f32> {
-            (0..n)
-                .map(|_| {
-                    seed = splitmix64(seed);
-                    ((seed >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0
-                })
-                .collect()
-        };
-        let x = rnd(t * 8 * d);
-        let (mut y, mut s, mut ms) = (
-            Vec::new(),
-            LinScratch::default(),
-            GroupMoeScratch::default(),
-        );
-        let mut parts: Vec<(String, f64)> = Vec::new();
-        let mut add = |name: &str, us: f64| match parts.iter_mut().find(|p| p.0 == name) {
-            Some(p) => p.1 += us,
-            None => parts.push((name.to_string(), us)),
-        };
-        for (l, layer) in enc.layers.iter().enumerate() {
-            for (name, q) in [
-                ("qkv", &layer.qkv),
-                ("out", &layer.out),
-                ("ffn1", &layer.ffn1),
-                ("ffn2", &layer.ffn2),
-            ] {
-                add(
-                    name,
-                    time(2000, &mut || {
-                        q.forward(enc.isa, &x[..t * q.k()], &mut y, &mut s)
-                    }),
-                );
-            }
-            if let Some(ple) = &enc.ple {
-                add(
-                    "ple_gate",
-                    time(2000, &mut || {
-                        ple.gates[l].forward(enc.isa, &x[..t * d], &mut y, &mut s)
-                    }),
-                );
-                add(
-                    "ple_proj",
-                    time(2000, &mut || {
-                        ple.projs[l].forward(enc.isa, &x[..t * ple.c.dim], &mut y, &mut s)
-                    }),
-                );
-            }
-            if let Some(Moe::Q4g(moe)) = &layer.moe {
-                y.resize(t * d, 0.0);
-                add(
-                    "moe",
-                    time(2000, &mut || {
-                        moe.forward(&x[..t * d], &mut y[..t * d], &mut ms)
-                    }),
-                );
-                let p = moe.time_parts(&x[..t * d], 2000);
-                for (name, us) in ["moe_route", "moe_l1", "moe_gelu", "moe_l2", "moe_add"]
-                    .iter()
-                    .zip(p)
-                {
-                    add(name, us);
-                }
-            }
-            let mut h = vec![0f32; t * d];
-            add(
-                "norm",
-                time(4000, &mut || {
-                    add_layer_norm_here(
-                        &x[..t * d],
-                        Some(&x[d..(t + 1) * d]),
-                        &layer.norm1.g,
-                        &layer.norm1.b,
-                        c.norm_eps,
-                        &mut h,
-                        None,
-                    )
-                }),
-            );
-            let qkv = rnd(t * 3 * d);
-            let bias = rnd(c.heads * t * t);
-            let mut a = vec![0f32; t * d];
-            let mut sa = AttentionScratch::default();
-            add(
-                "attention",
-                time(2000, &mut || {
-                    attention(
-                        &qkv,
-                        3 * d,
-                        0,
-                        &qkv,
-                        3 * d,
-                        d,
-                        &qkv,
-                        3 * d,
-                        2 * d,
-                        t,
-                        t,
-                        c.heads,
-                        d / c.heads,
-                        Some(&bias),
-                        &mut a,
-                        &mut sa,
-                    )
-                }),
-            );
-            let mut f = x[..t * layer.ffn1.n()].to_vec();
-            add("gelu", time(2000, &mut || gelu_in_place(&mut f)));
-        }
-        let mut q8 = Vec::new();
-        let mut acc = Vec::new();
-        match &enc.output {
-            Output::Ctc { head, .. } => {
-                add(
-                    "head_quantize",
-                    time(2000, &mut || {
-                        quantize_tensor(&x[..t * d], &mut q8);
-                    }),
-                );
-                let sx = quantize_tensor(&x[..t * d], &mut q8);
-                add(
-                    "head_gemm",
-                    time(1000, &mut || {
-                        head.forward(enc.isa, &q8, t, sx, &mut acc, &mut y)
-                    }),
-                );
-            }
-            Output::ArCross { kv, .. } => {
-                let sx = quantize_tensor(&x[..t * d], &mut q8);
-                for (k, v) in kv {
-                    add(
-                        "ar_kv",
-                        time(2000, &mut || {
-                            k.forward(enc.isa, &q8, t, sx, &mut acc, &mut y);
-                            v.forward(enc.isa, &q8, t, sx, &mut acc, &mut y);
-                        }),
-                    );
-                }
-            }
-        }
-        eprintln!("kernels on {t} frames, us a conversion (all layers):");
-        for (name, us) in &parts {
-            eprintln!("  {name:14} {us:8.2}");
-        }
-        // the 4-bit kernel's tiles side by side (group_q::TILE_MODE), each over all layers, twice in turn
-        use std::sync::atomic::Ordering::Relaxed;
-        for round in 0..2 {
-            for mode in [0u8, 4, 5, 6] {
-                crate::group_q::TILE_MODE.store(mode, Relaxed);
-                let (mut dense, mut experts) = (0f64, 0f64);
-                for layer in &enc.layers {
-                    for q in [&layer.qkv, &layer.out, &layer.ffn1, &layer.ffn2] {
-                        dense += time(1000, &mut || {
-                            q.forward(enc.isa, &x[..t * q.k()], &mut y, &mut s)
-                        });
-                    }
-                    if let Some(Moe::Q4g(moe)) = &layer.moe {
-                        y.resize(t * d, 0.0);
-                        experts += time(1000, &mut || {
-                            moe.forward(&x[..t * d], &mut y[..t * d], &mut ms)
-                        });
-                    }
-                }
-                eprintln!("tile mode {mode} (round {round}): dense Linears {dense:7.2} us, experts {experts:7.2} us");
-            }
-        }
-        crate::group_q::TILE_MODE.store(crate::group_q::TILE_MODE_DEFAULT, Relaxed);
     }
 }

@@ -175,7 +175,6 @@ mod tests {
             score: 0.0,
             source: CandidateSource::Beam,
             reading_pos: Vec::new(),
-            parts: None,
         }
     }
 

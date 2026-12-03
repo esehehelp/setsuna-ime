@@ -40,9 +40,6 @@ pub struct EngineResult {
     pub engine_ms: Option<f64>,
     /// From dispatch to the result arriving, queueing included.
     pub round_trip_ms: f64,
-    /// The model's output frame by frame, as the engine sent it, when asked
-    /// for (`EngineCfg::emit_frames`).
-    pub frames: Option<serde_json::Value>,
 }
 
 /// A word of the engine's analysis of a text (`--analyzer`).

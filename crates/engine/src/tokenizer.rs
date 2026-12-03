@@ -119,10 +119,6 @@ impl SharedCharTokenizer {
             .contains(&self.unk_id)
     }
 
-    pub fn encode_char(&self, ch: &str) -> u32 {
-        self.token_to_id.get(ch).copied().unwrap_or(self.unk_id)
-    }
-
     /// One char's token ids as the training rows read it
     /// (tests/fixtures/model_input): its own id
     /// when the vocabulary has it; else, with an input vocabulary (the rows

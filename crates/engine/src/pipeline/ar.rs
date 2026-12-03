@@ -15,8 +15,6 @@
 //! The step is the engine's own implementation (`ar_native`, the manifest's `ar_decoder.native`), which keeps its
 //! cache its own way.
 
-use std::time::Instant;
-
 use anyhow::Result;
 
 use crate::pipeline::ar_native::{NativeDecoder, NativeSearch};
@@ -75,10 +73,6 @@ pub struct ArSearch {
     /// not) are dropped, so fewer hypotheses live (and run the step graph) where the model is sure; None keeps the
     /// full beam.
     pub margin: Option<f32>,
-    /// With the script latent (`ArSpec::script`): added to the prior's logits of the classes other, kanji,
-    /// hiragana, katakana at every position (a preference for a script where the model may choose one); zeros:
-    /// none. Ignored for a model without the latent.
-    pub script_bias: [f32; 4],
 }
 
 /// Beam search over `model` (see the module docs); closed hypotheses best first, at most `max(beam, want)`; when
@@ -194,73 +188,6 @@ pub struct ArRunner {
     encoder: Box<NativeEncoder>,
     step: NativeDecoder,
     pub spec: ArSpec,
-    /// The last `run`'s time in the encoder and in the search (the step and the cache), in ms, and the
-    /// positions it took.
-    pub last_encoder_ms: f64,
-    pub last_search_ms: f64,
-    pub last_positions: usize,
-    profile: Option<ArProfile>,
-}
-
-/// SETSUNA_AR_PROFILE=<path>: the native step's time by part (self-attention, cross-attention, FFN, output
-/// projection, the best tokens' scan, the script latent's terms, and the search's own rest), the positions and the
-/// hypotheses run, summed over the conversions and written to <path> as JSON every 256 conversions and when the
-/// runner is dropped (a research measure).
-struct ArProfile {
-    path: std::path::PathBuf,
-    ms: [f64; 7],
-    conversions: usize,
-    positions: usize,
-    rows: usize,
-}
-
-const AR_PARTS: [&str; 7] = ["self", "cross", "ffn", "head", "top", "script", "search"];
-
-impl ArProfile {
-    fn from_env() -> Option<Self> {
-        let path = std::env::var_os("SETSUNA_AR_PROFILE")?;
-        Some(ArProfile {
-            path: path.into(),
-            ms: [0.0; 7],
-            conversions: 0,
-            positions: 0,
-            rows: 0,
-        })
-    }
-
-    fn add(&mut self, stage_ns: [u64; 6], search_ms: f64, positions: usize, rows: usize) {
-        let mut parts = 0.0;
-        for (m, ns) in self.ms.iter_mut().zip(stage_ns) {
-            let ms = ns as f64 / 1e6;
-            *m += ms;
-            parts += ms;
-        }
-        self.ms[6] += (search_ms - parts).max(0.0);
-        self.conversions += 1;
-        self.positions += positions;
-        self.rows += rows;
-        if self.conversions % 256 == 0 {
-            self.write();
-        }
-    }
-
-    fn write(&self) {
-        let parts: serde_json::Map<String, serde_json::Value> = AR_PARTS
-            .iter()
-            .zip(self.ms)
-            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
-            .collect();
-        let body = serde_json::json!({"conversions": self.conversions, "positions": self.positions,
-                                      "rows": self.rows, "ms": parts});
-        // a research file: a failed write loses the measure, not the conversion
-        let _ = std::fs::write(&self.path, body.to_string());
-    }
-}
-
-impl Drop for ArProfile {
-    fn drop(&mut self) {
-        self.write();
-    }
 }
 
 impl ArRunner {
@@ -269,10 +196,6 @@ impl ArRunner {
             encoder,
             step,
             spec,
-            last_encoder_ms: 0.0,
-            last_search_ms: 0.0,
-            last_positions: 0,
-            profile: ArProfile::from_env(),
         }
     }
 
@@ -286,7 +209,6 @@ impl ArRunner {
         let (mut ids, mut mask, actual) = encoded;
         ids.truncate(actual);
         mask.truncate(actual);
-        let t0 = Instant::now();
         let sp = self.spec;
         let enc = &mut self.encoder;
         anyhow::ensure!(
@@ -302,37 +224,18 @@ impl ArRunner {
             sp.head_dim
         );
         let (cross_k, cross_v) = enc.cross(&ids)?;
-        self.last_encoder_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = Instant::now();
         let mut s = search.clone();
         s.max_len = s.max_len.min(sp.max_positions - 1);
         s.top_k = s.top_k.min(sp.top_k);
-        let hyps = {
-            {
-                let dec = &mut self.step;
-                anyhow::ensure!(
-                    dec.script() == sp.script,
-                    "the native AR step {} the script latent, the manifest {}",
-                    if dec.script() { "has" } else { "lacks" },
-                    if sp.script { "names it" } else { "does not" }
-                );
-                let mut model = NativeSearch::new(dec, &cross_k, cross_v, actual, s.top_k)?;
-                model.set_script_bias(s.script_bias);
-                let hyps = beam_search(&mut model, &s)?;
-                self.last_positions = model.positions;
-                if let Some(p) = self.profile.as_mut() {
-                    p.add(
-                        model.stage_ns,
-                        t1.elapsed().as_secs_f64() * 1000.0,
-                        model.positions,
-                        model.rows,
-                    );
-                }
-                hyps
-            }
-        };
-        self.last_search_ms = t1.elapsed().as_secs_f64() * 1000.0;
-        Ok(hyps)
+        let dec = &self.step;
+        anyhow::ensure!(
+            dec.script() == sp.script,
+            "the native AR step {} the script latent, the manifest {}",
+            if dec.script() { "has" } else { "lacks" },
+            if sp.script { "names it" } else { "does not" }
+        );
+        let mut model = NativeSearch::new(dec, &cross_k, cross_v, actual, s.top_k)?;
+        beam_search(&mut model, &s)
     }
 }
 
@@ -441,7 +344,6 @@ mod tests {
             want,
             forbidden: vec![0],
             margin: None,
-            script_bias: [0.0; 4],
         }
     }
 

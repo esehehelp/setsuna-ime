@@ -18,7 +18,6 @@
 //! words it lists for a reading of one word (`word_candidates`) and, for a
 //! reading of one or two kana, its one-char words (`char_words`); `split`
 //! where each char of a kanji run starts in its reading (`split_reading`).
-//! `SETSUNA_CONNECTION_WEIGHT` weighs the connection costs otherwise.
 
 use anyhow::{bail, Context, Result};
 use setsuna_core::lexicon::{Lexicon, CLASSES};
@@ -124,9 +123,5 @@ fn main() -> Result<()> {
 }
 
 fn open(path: &str) -> Result<Lexicon> {
-    let mut lex = Lexicon::open(std::path::Path::new(path))?;
-    if let Ok(w) = std::env::var("SETSUNA_CONNECTION_WEIGHT") {
-        lex.set_connection_weight(w.parse().context("SETSUNA_CONNECTION_WEIGHT")?);
-    }
-    Ok(lex)
+    Lexicon::open(std::path::Path::new(path))
 }

@@ -2499,8 +2499,6 @@ dependencies = [
  "setsuna-analyzer",
  "setsuna-artifact",
  "setsuna-pipe",
- "unicode-normalization",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
