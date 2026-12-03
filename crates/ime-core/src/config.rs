@@ -1395,10 +1395,6 @@ impl Config {
     }
 }
 
-/// Directory holding `config.toml` and the learning log: the app's own where
-/// it named one ([`set_app_dirs`]: Android), else `%APPDATA%\setsuna-ime`
-/// on Windows, `~/Library/Application Support/setsuna-ime` on macOS,
-/// `$XDG_CONFIG_HOME/setsuna-ime` (or `~/.config/setsuna-ime`) elsewhere.
 pub fn grant_app_containers(path: &Path) {
     #[cfg(windows)]
     {
