@@ -107,7 +107,7 @@ pub const WORDS_AT: usize = 5;
 /// lexicon's one-char words for it (`char_words`), however dear, after the
 /// first page of the list (`CHAR_WORDS_AT`, the candidate window's 9): あ
 /// listed 亜 亞 阿 有 在 合 and its kana, where a dictionary IME lists some
-/// forty kanji (user 2026-10-30).
+/// forty kanji.
 pub const CHAR_READING: usize = 2;
 pub const CHAR_WORDS: usize = 50;
 pub const CHAR_WORDS_AT: usize = 9;
@@ -829,8 +829,7 @@ impl Lexicon {
     /// 2026-11-10: "単語辞書だけ作るか。絶対に一文字の漢字とその読みを複数"),
     /// the file marked `partial`: the 3,700,000 words of lexicon-v1 are 232
     /// MB, those up to 15 (68,000: 京 12.7, 橋 13.0, 箸 12.2) and the 5,254
-    /// one-char kanji's 24,831 readings 3.9 MB without the connection table
-    /// (user 2026-11-10: 辞書でかいしインストールできなくない？).
+    /// one-char kanji's 24,831 readings 3.9 MB without the connection table.
     pub fn build_partial(table: &str, connection: Option<&str>, max_cost: f32) -> Result<Vec<u8>> {
         Self::build_with(table, connection, Some(max_cost), false)
     }

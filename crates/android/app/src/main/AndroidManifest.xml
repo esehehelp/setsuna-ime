@@ -13,9 +13,7 @@
         android:usesCleartextTraffic="false">
 
         <!-- the app's one screen, the settings with the app's state and
-             downloads (user 2026-11-11: "設定画面だけにしたら？"; a first
-             screen of its own was hidden behind the settings the keyboard's
-             gear had opened): the launcher's, the system's list of keyboards'
+             downloads: the launcher's, the system's list of keyboards'
              (method.xml) and the gear's -->
         <activity
             android:name=".SettingsActivity"

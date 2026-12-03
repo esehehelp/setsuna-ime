@@ -7,7 +7,7 @@
 //! (`EngineBridge::alt_for_space`), whose top stays first.
 //!
 //! ず and づ, which read the same, are put as the kana model reads them
-//! (`voicing`): つずく is converted as つづく (user 2026-11-10: ずとづの補正).
+//! (`voicing`): つずく is converted as つづく.
 
 use crate::composing_text::{romaji_units, UnitKind};
 use crate::mixed::MixedModel;

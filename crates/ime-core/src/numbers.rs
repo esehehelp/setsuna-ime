@@ -3,8 +3,7 @@
 //! rules are facts: era start years, numeral characters; no code taken):
 //!
 //! - digits: the dates they may be first (three or four digits: 1001 ->
-//!   10月1日, 10/1, 10/01; eight: 20261001 -> 2026/10/01, 2026年10月1日;
-//!   user 2026-11-10) and their times (10:01, 10時1分), then 1,234 /
+//!   10月1日, 10/1, 10/01; eight: 20261001 -> 2026/10/01, 2026年10月1日) and their times (10:01, 10時1分), then 1,234 /
 //!   １２３４ / 千二百三十四 / 一二三四 / 壱阡弐百参拾四 / 1万2345, circled
 //!   and Roman numerals for small ones (and the times of digits that are
 //!   no date: 2025, 20:25);
@@ -957,7 +956,6 @@ mod tests {
 
     #[test]
     fn digits_list_their_dates_first() {
-        // user 2026-11-10: 1001 is 10月1日 before anything else
         assert_eq!(
             candidates("1001")[..7],
             [

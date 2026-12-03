@@ -24,8 +24,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * The app's one screen (user 2026-11-11: "設定画面だけにしたら？", a first
- * screen of its own having been hidden behind this one): the desktop app's
+ * The app's one screen: the desktop app's
  * settings page (crates/settings/web/index.html, an asset) in a WebView. Its
  * messages go to [Native.settings], which answers the config's and the user
  * dictionary's as the desktop app does, on the app's own config.toml; the

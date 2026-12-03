@@ -12,8 +12,7 @@ import java.net.URL
 import java.security.MessageDigest
 
 /**
- * What the app downloads from Hugging Face (user 2026-11-10: the model the
- * APK carried did not come out of it on the phone): the conversion model
+ * What the app downloads from Hugging Face: the conversion model
  * with the reading corrector the catalog pins as `corrector`
  * (models/corrector/<name>/), and the reading lexicon with the analyzer, that
  * crates/tsf/models.json pins (assets/models.json, build.ps1 puts it there):

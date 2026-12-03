@@ -87,7 +87,7 @@ pub(super) fn order_candidates_with(
         // -> 74.8, its homophones 77.1 -> 73.7, probe_v6's 83.3 -> 75.0;
         // wiki_fresh_v4 82.3 -> 83.2). What the lexicon adds and orders below
         // it put more golds in the first 20 (AJIMEE 87.9 -> 91.2, its proper
-        // nouns 78.3 -> 83.3) either way (user 2026-11-15: それでok).
+        // nouns 78.3 -> 83.3) either way.
         let model_top = order.first().copied();
         let r: String = reading.iter().collect();
         let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
