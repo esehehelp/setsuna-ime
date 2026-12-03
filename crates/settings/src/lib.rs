@@ -18,6 +18,8 @@ use setsuna_core::learning::Learning;
 use setsuna_core::pinned::Pinned;
 use setsuna_core::user_dict::{self, Entry};
 
+const IMPORT_LIMIT: usize = 48 << 20;
+
 /// The version the page shows: the crate's and the commit built (build.rs).
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("SETSUNA_COMMIT"), ")");
 
@@ -113,7 +115,11 @@ fn dictionary(action: &str, message: &Value) -> Value {
             json!({"type": "dict", "entries": as_json(&user_dict::load(&path)), "status": status})
         }
         "dict_import" => {
-            let (entries, skipped) = user_dict::parse(message["text"].as_str().unwrap_or_default());
+            let text = message["text"].as_str().unwrap_or_default();
+            if text.len() > IMPORT_LIMIT {
+                return json!({"type": "dict", "status": "辞書ファイルが大きすぎます（16 MB まで）。"});
+            }
+            let (entries, skipped) = user_dict::parse(text);
             let status = if skipped.is_empty() {
                 format!(
                     "{} 件の単語を読み込みました。「辞書を保存」を押すと反映されます。",

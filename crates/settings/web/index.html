@@ -977,13 +977,17 @@ function renderRomaji() {
 $("romaji_table").addEventListener("change", (e) => {
   const value = e.target.value;
   const path = $("romaji_path");
-  cfg.frontend.romaji_table = value === "file" ? path.value.trim() : value;
   path.disabled = value !== "file";
+  const next = value === "file" ? path.value.trim() : value;
+  if (!next) return;
+  cfg.frontend.romaji_table = next;
   changed();
 });
 
 $("romaji_path").addEventListener("input", () => {
-  cfg.frontend.romaji_table = $("romaji_path").value.trim();
+  const next = $("romaji_path").value.trim();
+  if (!next) return;
+  cfg.frontend.romaji_table = next;
   changed();
 });
 
@@ -1276,6 +1280,11 @@ $("dict_import").addEventListener("click", () => $("dict_file").click());
 $("dict_file").addEventListener("change", async () => {
   const file = $("dict_file").files[0];
   if (!file) return;
+  if (file.size > 16 * 1024 * 1024) {
+    $("dict_file").value = "";
+    $("status").textContent = "辞書ファイルが大きすぎます（16 MB まで）。";
+    return;
+  }
   const bytes = new Uint8Array(await file.arrayBuffer());
   // UTF-16 by its BOM (MS-IME), else UTF-8, else Shift_JIS
   let text;
