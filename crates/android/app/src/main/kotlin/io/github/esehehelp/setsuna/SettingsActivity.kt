@@ -178,7 +178,7 @@ class SettingsActivity : Activity() {
                 ours.flattenToShortString()
         }
         val models = File(filesDir, "models")
-        val manifest = File(models, "onnx").listFiles()?.firstOrNull { it.name.endsWith("manifest.json") }
+        val manifest = converterDir(models).listFiles()?.firstOrNull { it.name.endsWith("manifest.json") }
         val lexicon = File(models, "lexicon").listFiles()?.firstOrNull { it.name.endsWith(".lexicon") }
         val analyzer = File(models, "analyzer").listFiles()?.firstOrNull {
             File(it, "analyzer.manifest.json").isFile

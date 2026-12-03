@@ -64,7 +64,7 @@
 #   <dir>\setsuna-rewrite.exe  (rewriter, when built; a content-addressed
 #                                            fallback when locked, config [rewriter] exe follows)
 #   <dir>\uninstall.ps1
-#   <dir>\models\onnx\<manifest> + the files it lists
+#   <dir>\models\converter\<manifest> + the files it lists
 #   <dir>\models\mixed\kana.tsv, latin.tsv, params.txt  (crates\ime-core\data\mixed,
 #                                  or -MixedModel <dir>)
 #   <dir>\models\names\<names dictionary>  (with -NameDictionary)
@@ -596,9 +596,13 @@ function Remove-StaleFiles {
         (-not $NoElevate -and $_.Name -eq $DllName) -or
         $_.Extension -eq '.lexicon' })
     $stale += @(Get-ChildItem -LiteralPath $InstallDir -Directory | Where-Object { $_.Name -match '^rerank(_[0-9a-f]{12})?$' })
-    foreach ($sub in 'models\onnx', 'models\lexicon', 'models\rerank', 'models\corrector') {
+    foreach ($sub in 'models\converter', 'models\lexicon', 'models\corrector') {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-ChildItem -LiteralPath $dir -File -Recurse) }
+    }
+    foreach ($sub in 'models\onnx', 'models\rerank') {
+        $dir = Join-Path $InstallDir $sub
+        if (Test-Path -LiteralPath $dir) { $stale += @(Get-Item -LiteralPath $dir) }
     }
     foreach ($sub in 'models\analyzer', 'models\corrector') {
         $dir = Join-Path $InstallDir $sub
@@ -845,7 +849,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Download') {
     # what an earlier install put in place is not downloaded again
     $Seeds = @($InstallDir, $UserDir) | ForEach-Object {
         $root = $_
-        @('onnx', 'lexicon', 'analyzer', 'corrector') | ForEach-Object { Join-Path $root "models\$_" }
+        @('converter', 'onnx', 'lexicon', 'analyzer', 'corrector') | ForEach-Object { Join-Path $root "models\$_" }
     }
     try {
         $Manifest = & (Join-Path $PSScriptRoot 'fetch-model.ps1') -Precision $ModelPrecision -Model $Model -SeedDir $Seeds
@@ -1013,7 +1017,7 @@ if (Test-VcRuntime) {
 
 # ---- copy files ----
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-$ModelDstDir = Join-Path $InstallDir 'models\onnx'
+$ModelDstDir = Join-Path $InstallDir 'models\converter'
 New-Item -ItemType Directory -Force -Path $ModelDstDir | Out-Null
 
 $InstalledManifest = Join-Path $ModelDstDir $ManifestItem.Name
@@ -1178,7 +1182,7 @@ Grant-AppContainerRead -Path $InstallDir -Directory
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 $ConfigPath = Join-Path $ConfigDir 'config.toml'
 if (-not (Test-Path -LiteralPath $ConfigPath)) {
-    $ModelConfigDir = (Join-Path $InstallDir 'models\onnx').Replace('\','/').Replace('"','\"')
+    $ModelConfigDir = (Join-Path $InstallDir 'models\converter').Replace('\','/').Replace('"','\"')
     $ModelConfigFile = (Join-Path $ModelConfigDir $ManifestItem.Name).Replace('\','/').Replace('"','\"')
     $EngineConfigExe = $EngineInstalled.Replace('\','/').Replace('"','\"')
     $DefaultConfig = @"
@@ -1404,7 +1408,7 @@ if ($UserDir -ne $InstallDir) {
     $old = @(Get-ChildItem -LiteralPath $UserDir -File -ErrorAction SilentlyContinue | Where-Object {
         $_.Name -match '^(setsuna_tsf.*\.dll|setsuna-tsf-check.*\.exe|setsuna-engine.*\.exe|setsuna-rewrite.*\.exe|setsuna-settings\.exe|onnxruntime.*\.dll|uninstall\.ps1|core\.txt\.new|.*\.lexicon)$' })
     $old += @(Get-ChildItem -LiteralPath $UserDir -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^rerank(_[0-9a-f]{12})?$' })
-    # models\ kind by kind (onnx, lexicon, analyzer, ...): one config.toml names keeps that kind alone
+    # models\ kind by kind (converter, lexicon, analyzer, ...): one config.toml names keeps that kind alone
     $userModels = Join-Path $UserDir 'models'
     $old += @(Get-ChildItem -LiteralPath $userModels -ErrorAction SilentlyContinue)
     foreach ($item in $old) {

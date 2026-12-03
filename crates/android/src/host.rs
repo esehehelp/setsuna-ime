@@ -22,7 +22,7 @@ pub struct Dirs {
     pub files: PathBuf,
     /// `ApplicationInfo.nativeLibraryDir`: [`ENGINE_LIB`].
     pub native_lib: PathBuf,
-    /// Where the models are: `models/onnx/<manifest>` and its files, the one
+    /// Where the models are: `models/converter/<manifest>` and its files, the one
     /// `models/lexicon/*.lexicon`, the one
     /// `models/analyzer/<name>/analyzer.manifest.json`, and
     /// `models/names/latin-names.tsv`.
@@ -54,10 +54,14 @@ pub fn export_files(files: &Path) {
 /// nothing: the engine in the native library directory,
 /// the analyzer, the reading lexicon and the Latin names dictionary under
 /// `data/models`, and the mixed input model in `files/mixed`. The model
-/// itself is found by the engine client in `data/models/onnx`.
+/// itself is found by the engine client in `data/models/converter`.
 pub fn with_app_defaults(mut cfg: Config, dirs: &Dirs) -> Config {
     let path = |p: PathBuf| p.to_string_lossy().into_owned();
     let models = dirs.data.join("models");
+    let (old, converter) = (models.join("onnx"), models.join("converter"));
+    if old.is_dir() && !converter.exists() {
+        let _ = std::fs::rename(&old, &converter);
+    }
     let e = &mut cfg.engine;
     if e.engine_exe.is_none() {
         e.engine_exe = Some(dirs.native_lib.join(ENGINE_LIB));
@@ -167,7 +171,7 @@ fn engine_key(cfg: &Config, data: &Path) -> String {
         }
     }
     let mut files = Vec::new();
-    for kind in ["onnx", "corrector", "analyzer"] {
+    for kind in ["converter", "corrector", "analyzer"] {
         walk(&data.join("models").join(kind), 3, &mut files);
     }
     files.sort();
@@ -350,8 +354,12 @@ mod tests {
         std::fs::write(models.join("lexicon/words.lexicon"), "LEXICON1").unwrap();
         std::fs::create_dir_all(dirs.files.join("mixed")).unwrap();
         std::fs::write(dirs.files.join("mixed/kana.tsv"), "").unwrap();
+        std::fs::create_dir_all(models.join("onnx")).unwrap();
+        std::fs::write(models.join("onnx/M.manifest.json"), "{}").unwrap();
 
         let cfg = with_app_defaults(Config::default(), &dirs);
+        assert!(models.join("converter/M.manifest.json").is_file());
+        assert!(!models.join("onnx").exists());
         assert_eq!(
             cfg.engine.engine_exe,
             Some(dirs.native_lib.join(ENGINE_LIB))
@@ -389,24 +397,24 @@ mod tests {
     #[test]
     fn a_model_replaced_in_place_changes_the_engine_key() {
         let root = temp("engine-key");
-        let onnx = root.join("models/onnx");
+        let converter = root.join("models/converter");
         let corrector = root.join("models/corrector/N-tiny");
-        std::fs::create_dir_all(&onnx).unwrap();
+        std::fs::create_dir_all(&converter).unwrap();
         std::fs::create_dir_all(&corrector).unwrap();
         let cfg = Config::default();
         let none = engine_key(&cfg, &root);
-        std::fs::write(onnx.join("M.manifest.json"), "{}").unwrap();
+        std::fs::write(converter.join("M.manifest.json"), "{}").unwrap();
         let model = engine_key(&cfg, &root);
         assert_ne!(none, model);
         assert_eq!(model, engine_key(&cfg, &root));
-        std::fs::write(onnx.join("M.manifest.json"), r#"{"v":2}"#).unwrap();
+        std::fs::write(converter.join("M.manifest.json"), r#"{"v":2}"#).unwrap();
         let replaced = engine_key(&cfg, &root);
         assert_ne!(model, replaced);
         std::fs::write(corrector.join("N-tiny.manifest.json"), "{}").unwrap();
         assert_ne!(replaced, engine_key(&cfg, &root));
         // what is no manifest (a weight file, a .part) changes nothing
         let with_corrector = engine_key(&cfg, &root);
-        std::fs::write(onnx.join("M.encoder.safetensors.part"), "x").unwrap();
+        std::fs::write(converter.join("M.encoder.safetensors.part"), "x").unwrap();
         assert_eq!(with_corrector, engine_key(&cfg, &root));
         let _ = std::fs::remove_dir_all(&root);
     }

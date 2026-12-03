@@ -84,7 +84,7 @@ mod tests {
     fn engine_name_is_pinned_and_counts_every_field() {
         let (user, manifest) = (
             "S-1-5-21-1-2-3-1001",
-            Path::new(r"C:\models\onnx\m.manifest.json"),
+            Path::new(r"C:\models\converter\m.manifest.json"),
         );
         let exe = r"c:\setsuna-ime\setsuna-engine.exe|1460736|1760000000000000000";
         let flags = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -93,7 +93,7 @@ mod tests {
         // change here splits servers between builds, so with PROTOCOL raised only
         assert_eq!(
             base,
-            r"\\.\pipe\setsuna-engine-eb7da22bd07a86800ab33d3b2ad3a113"
+            r"\\.\pipe\setsuna-engine-d3473825cc2171d7ca70f91ccb1a7cb6"
         );
         for other in [
             engine_pipe_name(user, manifest, exe, &flags(&[])),
@@ -112,7 +112,7 @@ mod tests {
         ] {
             assert_ne!(other, base);
         }
-        let upper = Path::new(r"C:\MODELS\onnx\M.manifest.json");
+        let upper = Path::new(r"C:\MODELS\converter\M.manifest.json");
         assert_eq!(
             engine_pipe_name(user, upper, exe, &flags(&["--emit-alignment"])),
             base

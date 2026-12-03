@@ -793,16 +793,16 @@ fn resolve_manifest(
     let root = dir.join("..").join("..");
     let mut dirs = vec![
         // Installed layout (the installer puts models alongside the module).
-        dir.join("models").join("onnx"),
-        dir.join("onnx"),
+        dir.join("models").join("converter"),
+        dir.join("converter"),
     ];
     // Dev/cargo layout (the module in `target/release`, models in
-    // `repo/local/models/onnx`); not for an elevated process, for which two
+    // `repo/local/models/converter`); not for an elevated process, for which two
     // levels above an install in Program Files is C:\, where any user may
     // make a folder
     if !crate::config::process_is_elevated() {
-        dirs.push(root.join("local").join("models").join("onnx"));
-        dirs.push(root.join("models").join("onnx"));
+        dirs.push(root.join("local").join("models").join("converter"));
+        dirs.push(root.join("models").join("converter"));
     }
     for d in &dirs {
         if let Some(p) = manifest_in_dir(d)? {
@@ -1279,7 +1279,7 @@ mod tests {
             resolve_manifest(&EngineCfg::default(), None, dir_env),
             Ok(Some(m))
         );
-        let installed = t.touch("dll/models/onnx/model.manifest.json");
+        let installed = t.touch("dll/models/converter/model.manifest.json");
         assert_eq!(
             resolve_manifest(&EngineCfg::default(), Some(&t.0.join("dll")), no_env),
             Ok(Some(installed))

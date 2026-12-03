@@ -1,6 +1,6 @@
 # Copy the models onto the phone adb sees, into the app's files directory,
 # where it looks for them (files/models):
-#   onnx/<manifest> and the files it lists
+#   converter/<manifest> and the files it lists
 #   lexicon/<lexicon>
 #   analyzer/<its directory's name>/analyzer.manifest.json and its files
 #   names/latin-names.tsv (mixed input's names: HTCondor, GitHub kept as
@@ -78,7 +78,7 @@ $m = Get-Item -LiteralPath $Manifest
 $j = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
 $names = @($m.Name, $j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
            $j.corrector.proposal.native.path)
-Add-Relative $m.Directory.FullName $names 'onnx'
+Add-Relative $m.Directory.FullName $names 'converter'
 
 if ($Lexicon) {
     $l = Get-Item -LiteralPath $Lexicon

@@ -273,7 +273,7 @@ sudo bash target/dist/install.sh --archive target/dist/setsuna-ime-*.tar.gz
 bash tests/model-download.sh
 ```
 
-開発中は `-DSETSUNA_MODULE_DIR=<repo>/target/release` を渡すと `target/release` のエンジンと `local/models/onnx` のモデルを参照します。モデル単体取得は `crates/linux/fetch-model.sh` を使用します。
+開発中は `-DSETSUNA_MODULE_DIR=<repo>/target/release` を渡すと `target/release` のエンジンと `local/models/converter` のモデルを参照します。モデル単体取得は `crates/linux/fetch-model.sh` を使用します。
 
 ### Android
 

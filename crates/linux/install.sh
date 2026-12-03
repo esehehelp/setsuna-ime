@@ -39,7 +39,7 @@
 #   <fcitx5 addon dir>/setsuna.so
 #   /usr/share/fcitx5/{addon,inputmethod,themes}/, /usr/share/icons/hicolor/scalable/apps/setsuna*.svg
 #   /usr/lib/setsuna-ime/  the engine and rewriter daemons,
-#                          mixed/, models/onnx/, licenses/,
+#                          mixed/, models/converter/, licenses/,
 #                          uninstall.sh, installed-files
 #   /usr/lib/setsuna-ime/names/latin-names.tsv  (with --name-dictionary)
 #   /usr/lib/setsuna-ime/lexicon/words.lexicon  (downloaded, or --lexicon)
@@ -273,12 +273,12 @@ fi
 [[ $repository =~ $repository_re && $revision =~ ^[a-f0-9]{40}$ ]] ||
     fail 30 "invalid model pins in the archive"
 manifest=
-model_files=() # the model's files, under models/onnx
+model_files=() # the model's files, under models/converter
 while IFS=$'\t' read -r p path size sha; do
     [[ $p == "$key" ]] || continue
     [[ $path =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $size =~ ^[1-9][0-9]*$ && $sha =~ ^[a-f0-9]{64}$ ]] ||
         fail 30 "invalid model pin: $path"
-    obtain model "$repository" "$revision" "$path" "$size" "$sha" "$module/models/onnx/$path" ||
+    obtain model "$repository" "$revision" "$path" "$size" "$sha" "$module/models/converter/$path" ||
         fail 30 "could not get the model"
     model_files+=("$path")
     [[ $path == *manifest.json ]] && manifest=$path
@@ -422,9 +422,9 @@ put "$src/addon/setsuna.so" "$addon_dir/setsuna.so" 755
 put_tree "$src/share" /usr/share
 put_tree "$src/module" "$module"
 # Another model's manifest would compete with this one (the engine reads the
-# only one in models/onnx), and its files would be kept for nothing (the
+# only one in models/converter), and its files would be kept for nothing (the
 # model before, on a change of the default).
-for m in "$root$module"/models/onnx/*; do
+for m in "$root$module"/models/converter/*; do
     [[ -f $m ]] || continue
     keep=0
     for f in "${model_files[@]}"; do

@@ -1167,9 +1167,9 @@ impl Config {
              [engine]\n\
              # Model artifact manifest written by export. Edit this to switch\n\
              # models without rebuilding or reinstalling.\n\
-             # model_manifest = \"models/onnx/model.manifest.json\"\n\
+             # model_manifest = \"models/converter/model.manifest.json\"\n\
              # Alternatively a directory holding exactly one `*.manifest.json`.\n\
-             # model_dir = \"models/onnx\"\n\
+             # model_dir = \"models/converter\"\n\
              # Optional explicit engine daemon executable.\n\
              # engine_exe = \"setsuna-engine.exe\"\n\
              # Decode knobs. An unset knob falls back to the manifest's\n\

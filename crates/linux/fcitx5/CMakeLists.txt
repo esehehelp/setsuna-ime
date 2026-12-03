@@ -7,7 +7,7 @@
 # The engine and models are looked for in SETSUNA_MODULE_DIR last (after
 # config.toml and the SETSUNA_* environment variables). For development,
 # point it at the cargo target dir: -DSETSUNA_MODULE_DIR=<repo>/target/release
-# finds target/release/setsuna-engine and <repo>/local/models/onnx.
+# finds target/release/setsuna-engine and <repo>/local/models/converter.
 #
 # The install puts the engine and rewriter daemons and the model
 # (SETSUNA_MODEL_MANIFEST) into SETSUNA_MODULE_DIR, where they are found with no
@@ -132,7 +132,7 @@ if(SETSUNA_MODEL_MANIFEST)
     setsuna_append_optional_manifest_file(model_files "${manifest_json}" ar_decoder native path)
     setsuna_append_optional_manifest_file(model_files "${manifest_json}" corrector proposal native path)
     list(REMOVE_DUPLICATES model_files)
-    set(model_dest "${SETSUNA_MODULE_DIR}/models/onnx")
+    set(model_dest "${SETSUNA_MODULE_DIR}/models/converter")
     # The engine reads the only manifest there: another model's is removed.
     install(CODE "
         file(GLOB old_manifests \"\$ENV{DESTDIR}${model_dest}/*manifest.json\")

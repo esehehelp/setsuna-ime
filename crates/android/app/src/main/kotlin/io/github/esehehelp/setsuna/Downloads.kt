@@ -20,15 +20,22 @@ import java.security.MessageDigest
  * one lexicon, the full one (28 MB packed; the partial one the model brought
  * before went: two downloads offered a lexicon each). Each file is checked by its
  * size and SHA-256 and put where setsuna-core looks for it, the app's
- * files/models: onnx/, lexicon/, analyzer/<name>/. The files arrive as
+ * files/models: converter/, lexicon/, analyzer/<name>/. The files arrive as
  * `.part` beside their place; once all of them are in, they are renamed into
  * place, each manifest last, and what each directory held before goes (the
- * engine takes the only manifest of onnx/, the session the only lexicon and
+ * engine takes the only manifest of converter/, the session the only lexicon and
  * analyzer). The engine starts again on the next field (`Host::configure`
  * sees the manifests changed).
  * A file installed already as pinned is not downloaded again. One download
  * at a time, on a thread of its own; [state] says how it goes.
  */
+internal fun converterDir(models: File): File {
+    val dir = File(models, "converter")
+    val old = File(models, "onnx")
+    if (!dir.exists() && old.isDirectory) old.renameTo(dir)
+    return dir
+}
+
 object Downloads {
     private const val TAG = "SetsunaDownloads"
 
@@ -106,9 +113,9 @@ object Downloads {
         val models = File(context.filesDir, "models")
         return when (what) {
             What.MODEL -> {
-                val onnx = File(models, "onnx")
+                val converter = converterDir(models)
                 val files = catalog.getJSONObject("variants").getJSONObject("int8").getJSONArray("files")
-                val model = part(catalog, files, onnx) { File(onnx, it) }
+                val model = part(catalog, files, converter) { File(converter, it) }
                 val parts = mutableListOf(model)
                 // the reading corrector, a few MB: its files under models/corrector/<its manifest's name>/
                 val corrector = catalog.optJSONObject("components")?.optJSONObject("corrector")
