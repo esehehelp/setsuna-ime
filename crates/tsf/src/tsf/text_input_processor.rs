@@ -62,6 +62,7 @@ pub(crate) struct Inner {
     pub(crate) thread_mgr_sink_cookie: Option<u32>,
     pub(crate) engine: EngineBridge,
     pub(crate) composition: Option<ITfComposition>,
+    pub(crate) preedit_attrs: bool,
     /// IME ON = romaji→hiragana conversion active; OFF = pass-through so the
     /// user can type English (including capital letters). Toggled by the
     /// on / off keys (`[frontend] toggle_keys`: Hankaku/Zenkaku, Alt+`) or
@@ -191,6 +192,7 @@ impl SetsunaTextService {
                 thread_mgr_sink_cookie: None,
                 engine: EngineBridge::new(None),
                 composition: None,
+                preedit_attrs: false,
                 enabled: true,
                 open_close: None,
                 mode: None,

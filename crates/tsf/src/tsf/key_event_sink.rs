@@ -615,6 +615,7 @@ pub(crate) fn apply_actions(
 
     let (
         composition_snapshot,
+        preedit_attrs_snapshot,
         client_id,
         atom_input,
         atom_converted,
@@ -624,6 +625,7 @@ pub(crate) fn apply_actions(
         let inner = service.inner.borrow();
         (
             inner.composition.clone(),
+            inner.preedit_attrs,
             inner.client_id,
             inner.atom_input,
             inner.atom_converted,
@@ -632,6 +634,7 @@ pub(crate) fn apply_actions(
         )
     };
     let composition_cell = Rc::new(RefCell::new(composition_snapshot));
+    let preedit_attrs = Rc::new(std::cell::Cell::new(preedit_attrs_snapshot));
     let composition_sink: ITfCompositionSink = service.cast_interface()?;
 
     let session_actions_snapshot: Vec<Action> = edit_actions.clone();
@@ -647,6 +650,7 @@ pub(crate) fn apply_actions(
             composition_sink,
             (atom_input, atom_converted, atom_uncertain),
             caret,
+            preedit_attrs.clone(),
         );
         let failed = session.panicked.clone();
         let edit_session: ITfEditSession = session.into();
@@ -674,6 +678,7 @@ pub(crate) fn apply_actions(
     {
         let mut inner = service.inner.borrow_mut();
         inner.composition = composition_cell.borrow().clone();
+        inner.preedit_attrs = preedit_attrs.get() && inner.composition.is_some();
         // Track the last-rendered preedit so the next apply_actions call
         // can dedup no-op SetText. Walk session_actions in order so the
         // latest UpdatePreedit / Commit wins.
