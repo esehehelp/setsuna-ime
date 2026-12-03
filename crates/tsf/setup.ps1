@@ -8,14 +8,12 @@
 #   & ([scriptblock]::Create((irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1))) -Model Diphylleia-v1.0-flash
 #   powershell -ExecutionPolicy Bypass -File setup.ps1 -Archive setsuna-ime-<version>-windows-x64.zip
 #
-# Options are install.ps1's (-ModelPrecision, -Model, -NameDictionary, -NoDictionaries, -Force, -NoElevate), and -Archive <zip> installs a local
+# Options are install.ps1's (-Model, -NameDictionary, -NoDictionaries, -Force, -NoElevate), and -Archive <zip> installs a local
 # release zip instead of the download. Under iex this runs in the caller's
 # session: it throws on failure instead of exiting. ASCII only, as iex reads
 # a download without knowing its encoding.
 
 param(
-    [ValidateSet('int8', 'fp32')]
-    [string]$ModelPrecision = 'int8',
     [string]$Model,
     [string]$NameDictionary,
     [string]$Archive,
@@ -26,7 +24,6 @@ param(
 
 function Install-SetsunaIme {
     param(
-        [string]$ModelPrecision,
         [string]$Model,
         [string]$NameDictionary,
         [string]$Archive,
@@ -71,7 +68,7 @@ function Install-SetsunaIme {
             Where-Object { Test-Path -LiteralPath $_ })
         if ($installer.Count -ne 1) { throw "not a Setsuna release zip: $zip" }
 
-        $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer[0], '-ModelPrecision', $ModelPrecision)
+        $argv = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $installer[0])
         if ($Model) { $argv += @('-Model', $Model) }
         if ($NameDictionary) { $argv += @('-NameDictionary', (Resolve-Path -LiteralPath $NameDictionary).Path) }
         if ($NoDictionaries) { $argv += '-NoDictionaries' }
@@ -86,5 +83,5 @@ function Install-SetsunaIme {
     }
 }
 
-Install-SetsunaIme -ModelPrecision $ModelPrecision -Model $Model -NameDictionary $NameDictionary `
+Install-SetsunaIme -Model $Model -NameDictionary $NameDictionary `
     -Archive $Archive -NoDictionaries:$NoDictionaries -Force:$Force -NoElevate:$NoElevate

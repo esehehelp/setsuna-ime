@@ -2,7 +2,6 @@
 # Setsuna IME installer for Linux (fcitx5). Run as root:
 #
 #   curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/install.sh | sudo bash
-#   curl -fsSL .../install.sh | sudo bash -s -- --precision fp32
 #
 # Downloads the release archive this script was made for (crates/linux/package.sh
 # fills in its SHA-256 below) and the conversion model, the reading lexicon and
@@ -12,7 +11,6 @@
 # left out with a warning (the IME converts without it; run again to retry).
 #
 # Options:
-#   --precision int8|fp32   the model (default int8)
 #   --model <name>          another model the archive pins (Bletilla-v0.1-small)
 #                           instead of its own
 #   --archive <file>        a local release archive instead of the download
@@ -67,7 +65,6 @@ VERSION=@VERSION@
 ARCHIVE_SHA256_X86_64=@ARCHIVE_SHA256_X86_64@
 RELEASES=https://github.com/esehehelp/setsuna-ime/releases/download
 
-precision=int8
 model=
 archive=
 register=1
@@ -88,7 +85,6 @@ fail() {
 
 while (($#)); do
     case $1 in
-        --precision) precision=${2:?}; shift 2 ;;
         --model) model=${2:?}; shift 2 ;;
         --archive) archive=${2:?}; shift 2 ;;
         --name-dictionary) name_dictionary=${2:?}; shift 2 ;;
@@ -102,7 +98,6 @@ while (($#)); do
         *) fail 1 "unknown argument: $1" ;;
     esac
 done
-[[ $precision == int8 || $precision == fp32 ]] || fail 1 "--precision must be int8 or fp32"
 [[ -z $model || $model =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail 1 "invalid --model: $model"
 if [[ -n $root ]]; then
     mkdir -p "$root"
@@ -263,12 +258,12 @@ obtain() {
 if [[ -z $model ]]; then
     repository=$(awk -F'\t' '$1 == "repository" { print $2 }' "$src/models.tsv")
     revision=$(awk -F'\t' '$1 == "revision" { print $2 }' "$src/models.tsv")
-    key=$precision
+    key=int8
 else
     repository=$(awk -F'\t' -v m="$model" '$1 == "model" && $2 == m { print $3 }' "$src/models.tsv")
     revision=$(awk -F'\t' -v m="$model" '$1 == "model" && $2 == m { print $4 }' "$src/models.tsv")
     [[ -n $repository ]] || fail 1 "the archive pins no model $model"
-    key=$model:$precision
+    key=$model:int8
 fi
 [[ $repository =~ $repository_re && $revision =~ ^[a-f0-9]{40}$ ]] ||
     fail 30 "invalid model pins in the archive"
@@ -283,7 +278,7 @@ while IFS=$'\t' read -r p path size sha; do
     model_files+=("$path")
     [[ $path == *manifest.json ]] && manifest=$path
 done <"$src/models.tsv"
-[[ -n $manifest ]] || fail 30 "the archive pins no $precision model"
+[[ -n $manifest ]] || fail 30 "the archive pins no int8 model"
 
 # component_dst <name> <entry> <path>: where a component's file goes. The
 # lexicon is words.lexicon; the analyzer's and the reading corrector's files
@@ -507,7 +502,7 @@ rmdir -- "$root/var/cache/setsuna-ime" 2>/dev/null || true
 if [[ -z $root ]] && command -v gtk-update-icon-cache >/dev/null && [[ -f /usr/share/icons/hicolor/index.theme ]]; then
     gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
 fi
-log "installed Setsuna $VERSION ($precision model) into ${root:-/}"
+log "installed Setsuna $VERSION into ${root:-/}"
 
 # Extract every double-quoted string from a busctl reply line (handling spaces
 # inside quotes and \" / \\ escapes) into the `busctl_strings` array.

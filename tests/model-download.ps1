@@ -252,7 +252,8 @@ $sets = (Get-Command $installer).ParameterSets
 Assert (@($sets | Where-Object { $_.Name -eq 'Download' -and $_.IsDefault }).Count -eq 1) 'installer defaults to download'
 $local = $sets | Where-Object { $_.Name -eq 'Local' }
 Assert (@($local.Parameters | Where-Object { $_.Name -eq 'Manifest' -and $_.IsMandatory }).Count -eq 1) 'local manifest remains supported'
-Assert (@($local.Parameters | Where-Object { $_.Name -eq 'ModelPrecision' }).Count -eq 0) 'local manifest and download precision are mutually exclusive'
+Assert (@($sets.Parameters | Where-Object { $_.Name -eq 'ModelPrecision' }).Count -eq 0) 'the installer has no precision to choose'
+Assert (@((Get-Command $fetch).Parameters.Keys | Where-Object { $_ -eq 'Precision' }).Count -eq 0) 'fetch-model has no precision to choose'
 Assert (@($local.Parameters | Where-Object { $_.Name -eq 'NoDictionaries' }).Count -eq 0) 'local manifest downloads no dictionaries'
 Assert (@($local.Parameters | Where-Object { $_.Name -eq 'Model' }).Count -eq 0) 'local manifest and a model by name are mutually exclusive'
 

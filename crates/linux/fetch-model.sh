@@ -8,7 +8,7 @@
 # Usage:
 #   crates/linux/fetch-model.sh
 #   crates/linux/fetch-model.sh --model Bletilla-v0.1-small
-#   crates/linux/fetch-model.sh --precision fp32 --cache-dir local/models/downloads
+#   crates/linux/fetch-model.sh --cache-dir local/models/downloads
 #
 # --base-url replaces https://huggingface.co (a mirror, or file:// in
 # tests/model-download.sh); the pinned sizes and SHA-256 are checked all the same.
@@ -16,7 +16,6 @@
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-precision=int8
 model=
 cache_dir=${XDG_CACHE_HOME:-$HOME/.cache}/setsuna-ime/models
 catalog=$here/../tsf/models.json
@@ -29,7 +28,6 @@ die() {
 
 while (($#)); do
     case $1 in
-        --precision) precision=${2:?}; shift 2 ;;
         --model) model=${2:?}; shift 2 ;;
         --cache-dir) cache_dir=${2:?}; shift 2 ;;
         --catalog) catalog=${2:?}; shift 2 ;;
@@ -38,7 +36,6 @@ while (($#)); do
         *) die "unknown argument: $1" ;;
     esac
 done
-[[ $precision == int8 || $precision == fp32 ]] || die "precision must be int8 or fp32"
 for tool in curl jq sha256sum; do
     command -v "$tool" >/dev/null || die "$tool is required"
 done
@@ -88,13 +85,13 @@ if [[ $schema != setsuna-model-download-v1 ||
     die "invalid model catalog (expected a repository and pinned commit)"
 fi
 check_path "$repository"
-[[ $(cat_q 'src.variants[$p] | type == "object"' --arg p "$precision") == true ]] ||
-    die "model catalog has no $precision variant"
-manifest_rel=$(cat_q 'src.variants[$p].manifest // ""' --arg p "$precision")
+[[ $(cat_q 'src.variants[$p] | type == "object"' --arg p int8) == true ]] ||
+    die "model catalog has no int8 variant"
+manifest_rel=$(cat_q 'src.variants[$p].manifest // ""' --arg p int8)
 check_path "$manifest_rel"
 
 specs=$(cat_q 'src.variants[$p].files[] | [.path, (.size | tostring), (.sha256 // "")] | @tsv' \
-    --arg p "$precision") ||
+    --arg p int8) ||
     die "invalid file specifications in the catalog"
 declare -A spec_size spec_sha
 while IFS=$'\t' read -r path size sha; do
@@ -141,7 +138,7 @@ fetch() {
 
 fetch "$manifest_rel"
 manifest_path=$dest/$manifest_rel
-if ! jq -e --arg p "$precision" \
+if ! jq -e --arg p int8 \
     '.schema == "neo-ime-ctc-nat-export-v1" and .proposal.precision == $p' \
     "$manifest_path" >/dev/null 2>&1; then
     die "downloaded manifest has an unsupported schema or precision"
@@ -175,5 +172,5 @@ done
 for rel in "${artifacts[@]}"; do
     fetch "$rel"
 done
-echo "model ready: $repository @ $revision ($precision)" >&2
+echo "model ready: $repository @ $revision" >&2
 echo "$manifest_path"

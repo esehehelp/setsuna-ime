@@ -12,14 +12,12 @@
 # Usage:
 #   pwsh -File crates/tsf/fetch-model.ps1
 #   pwsh -File crates/tsf/fetch-model.ps1 -Model Bletilla-v0.1-small
-#   pwsh -File crates/tsf/fetch-model.ps1 -Precision fp32 -CacheDir local/models/downloads
+#   pwsh -File crates/tsf/fetch-model.ps1 -CacheDir local/models/downloads
 #   pwsh -File crates/tsf/fetch-model.ps1 -Component lexicon
 
 #Requires -Version 5.1
 [CmdletBinding()]
 param(
-    [ValidateSet('int8', 'fp32')]
-    [string]$Precision = 'int8',
     # The model by its name: the catalog's own (the default) or one of its
     # `models`.
     [string]$Model,
@@ -83,8 +81,8 @@ if ($Component) {
     Assert-ArtifactPath $source.entry
     $files = $source.files
 } else {
-    $variant = $source.variants.$Precision
-    if (-not $variant) { throw "model catalog has no $Precision variant" }
+    $variant = $source.variants.int8
+    if (-not $variant) { throw "model catalog has no int8 variant" }
     Assert-ArtifactPath $variant.manifest
     $files = $variant.files
 }
@@ -176,7 +174,7 @@ if ($Component) {
 
 $manifestPath = Get-ArtifactFile $variant.manifest
 $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($manifest.schema -ne 'neo-ime-ctc-nat-export-v1' -or $manifest.proposal.precision -ne $Precision) {
+if ($manifest.schema -ne 'neo-ime-ctc-nat-export-v1' -or $manifest.proposal.precision -ne 'int8') {
     throw 'downloaded manifest has an unsupported schema or precision'
 }
 # All names remain relative to the manifest, including nested artifact paths.
@@ -200,5 +198,5 @@ foreach ($relative in $relativeFiles) {
     if (-not $specs.ContainsKey($relative)) { throw "manifest references an unpinned file: $relative" }
 }
 foreach ($relative in $relativeFiles) { Get-ArtifactFile $relative | Out-Null }
-Write-Host "model ready: $($source.repository) @ $($source.revision) ($Precision)"
+Write-Host "model ready: $($source.repository) @ $($source.revision)"
 return $manifestPath

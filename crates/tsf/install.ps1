@@ -3,7 +3,6 @@
 # Usage:
 #   pwsh -File crates\tsf\install.ps1                           # download pinned model, lexicon, analyzer + install
 #   pwsh -File crates\tsf\install.ps1 -NoDictionaries           # the model only
-#   pwsh -File crates\tsf\install.ps1 -ModelPrecision fp32      # download pinned fp32 model instead
 #   pwsh -File crates\tsf\install.ps1 -Model Bletilla-v0.1-small  # another model models.json pins
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m>             # local model, no download (UAC for regsvr32)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NoElevate  # files-only (CI)
@@ -102,9 +101,6 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Local')]
     [ValidateNotNullOrEmpty()]
     [string]$Manifest,
-    [Parameter(ParameterSetName = 'Download')]
-    [ValidateSet('int8', 'fp32')]
-    [string]$ModelPrecision = 'int8',
     # The model models.json pins by this name (default: its own).
     [Parameter(ParameterSetName = 'Download')]
     [string]$Model,
@@ -852,7 +848,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Download') {
         @('converter', 'onnx', 'lexicon', 'analyzer', 'corrector') | ForEach-Object { Join-Path $root "models\$_" }
     }
     try {
-        $Manifest = & (Join-Path $PSScriptRoot 'fetch-model.ps1') -Precision $ModelPrecision -Model $Model -SeedDir $Seeds
+        $Manifest = & (Join-Path $PSScriptRoot 'fetch-model.ps1') -Model $Model -SeedDir $Seeds
     } catch {
         Write-Log ERROR "model download failed: $_ (retry, or use -Manifest for a local artifact)"; exit 30
     }

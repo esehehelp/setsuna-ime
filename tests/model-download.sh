@@ -120,7 +120,10 @@ new_fixture model.safetensors
 edit_catalog '.variants.int8.files += [.variants.int8.files[1]]'
 assert_fails "refuses a duplicate file" "invalid or duplicate file specification"
 new_fixture model.safetensors
-assert_fails "refuses a missing variant" "no fp32 variant" --precision fp32
+edit_catalog 'del(.variants.int8)'
+assert_fails "refuses a catalog without the int8 model" "no int8 variant"
+new_fixture model.safetensors
+assert_fails "takes no precision" "unknown argument: --precision" --precision int8
 
 # Another model the catalog pins under `models`, by its name (--model): its
 # own repository, revision and variants; the catalog's own by its name.
