@@ -154,28 +154,6 @@ pub struct NativeEncoderArtifact {
     pub precision: String,
 }
 
-/// A CTC-CRF's transition table (the research export's): `a` ((V+1) x
-/// rank, the last row the start symbol) then `b` (V x rank), f32 little
-/// endian; ψ(c, d) = mean_j exp(a_cj + b_dj).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CrfArtifact {
-    pub path: PathBuf,
-    pub rank: usize,
-}
-
-/// Outside statistics the engine rescores a conversion's candidates with
-/// (each weighted by `decode_defaults`' `pair_weight` / `word_weight`):
-/// `pairs`, two-character counts (the research export's: magic
-/// `NIPAIRS1`, then the chars, row starts, columns and counts of a sparse
-/// count matrix); `words`, a (reading, word, count) TSV, the words NFKC.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RescoreArtifact {
-    pub pairs: Option<PathBuf>,
-    pub words: Option<PathBuf>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecialIds {
@@ -209,12 +187,6 @@ pub struct DecodeDefaults {
     /// (`normalize_candidate`); unset or false, a candidate is the model's
     /// output as decoded (the research default).
     pub normalize_candidates: Option<bool>,
-    /// Weight of the two-character term of the rescoring (`rescore.pairs`);
-    /// unset or 0, off.
-    pub pair_weight: Option<f32>,
-    /// Weight of the word term of the rescoring (`rescore.words`); unset or
-    /// 0, off.
-    pub word_weight: Option<f32>,
     /// A reading corrector's own manifest (an engine's corrector named by its
     /// manifest, not bundled): the margin log P(corrected) - log P(as typed)
     /// above which the corrected reading is converted first, as a bundled
@@ -254,13 +226,6 @@ struct CtcNatManifestFile {
     max_seq_len: usize,
     #[serde(default)]
     decode_defaults: DecodeDefaults,
-    /// The model's CTC-CRF transitions, when it has them: the beam search
-    /// adds them (decoding without them is another model).
-    #[serde(default)]
-    crf: Option<CrfArtifact>,
-    /// The candidates' rescoring tables.
-    #[serde(default)]
-    rescore: RescoreArtifact,
     /// A model decoded by its shallow AR decoder (the research export's AR
     /// form); the proposal graph is then its encoder graph.
     #[serde(default)]
@@ -285,7 +250,7 @@ pub struct CorrectorArtifact {
 }
 
 /// A manifest's reading corrector, resolved: a CTC-NAT manifest of its own (the converter's vocabulary, input
-/// vocabulary and special ids; no CRF, rescoring, AR decoder or corrector) and its threshold.
+/// vocabulary and special ids; no AR decoder or corrector) and its threshold.
 #[derive(Debug, Clone)]
 pub struct BundledCorrector {
     pub manifest: CtcNatManifest,
@@ -335,11 +300,9 @@ pub struct ArDecoderArtifact {
     pub script: Option<ScriptLatentArtifact>,
 }
 
-/// The longest input a manifest may say its model takes (tokens), and the
-/// highest CTC-CRF rank: past them a manifest is no model's (and the
-/// buffers sized by them would not fit).
+/// The longest input a manifest may say its model takes (tokens): past it a
+/// manifest is no model's (and the buffers sized by it would not fit).
 pub const MAX_SEQ_LEN: usize = 1 << 14;
-pub const MAX_CRF_RANK: usize = 4096;
 
 /// The classes of [`ScriptLatentArtifact`], in the order of its `script_bias`.
 pub const SCRIPT_CLASSES: [&str; 4] = ["other", "kanji", "hiragana", "katakana"];
@@ -399,11 +362,6 @@ pub struct CtcNatManifest {
     pub special_ids: SpecialIds,
     pub max_seq_len: usize,
     pub decode_defaults: DecodeDefaults,
-    /// The CTC-CRF table (path resolved) and its rank.
-    pub crf: Option<(PathBuf, usize)>,
-    /// The rescoring tables (`RescoreArtifact`), paths resolved.
-    pub rescore_pairs: Option<PathBuf>,
-    pub rescore_words: Option<PathBuf>,
     /// The AR decoder (`ArDecoderArtifact`), its step graph resolved.
     pub ar_decoder: Option<ArDecoder>,
     /// The reading corrector (`CorrectorArtifact`), its graph resolved.
@@ -450,14 +408,6 @@ impl CtcNatManifest {
             path.display(),
             file.max_seq_len
         );
-        if let Some(c) = &file.crf {
-            anyhow::ensure!(
-                (1..=MAX_CRF_RANK).contains(&c.rank),
-                "manifest {}: CRF rank {} out of 1..={MAX_CRF_RANK}",
-                path.display(),
-                c.rank
-            );
-        }
         let resolve = |p: &Path, what: &str| -> Result<PathBuf> {
             let full = file_within(path, p, what)?;
             // absolute, without `..`: on Windows the `\\?\` form, which ONNX
@@ -630,9 +580,6 @@ impl CtcNatManifest {
                         special_ids: file.special_ids,
                         max_seq_len: c.max_seq_len,
                         decode_defaults: c.decode_defaults.clone(),
-                        crf: None,
-                        rescore_pairs: None,
-                        rescore_words: None,
                         ar_decoder: None,
                         corrector: None,
                     },
@@ -656,23 +603,6 @@ impl CtcNatManifest {
             special_ids: file.special_ids,
             max_seq_len: file.max_seq_len,
             decode_defaults: file.decode_defaults,
-            crf: file
-                .crf
-                .as_ref()
-                .map(|c| resolve(&c.path, "CRF table").map(|p| (p, c.rank)))
-                .transpose()?,
-            rescore_pairs: file
-                .rescore
-                .pairs
-                .as_deref()
-                .map(|p| resolve(p, "rescore pairs"))
-                .transpose()?,
-            rescore_words: file
-                .rescore
-                .words
-                .as_deref()
-                .map(|p| resolve(p, "rescore words"))
-                .transpose()?,
             ar_decoder,
             corrector,
         })

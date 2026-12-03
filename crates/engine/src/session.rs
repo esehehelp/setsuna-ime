@@ -16,8 +16,8 @@ use crate::candidate::{Candidate, CandidateSource, ScoreParts};
 use crate::pipeline::artifact_load::Model;
 use crate::pipeline::proposal::FrameReduce;
 use crate::pipeline::{
-    ar, artifact_load, chunk, correct, ctc_score, decode, digitsplit, pool, proposal, rescore,
-    symsplit, symtoken,
+    ar, artifact_load, chunk, correct, ctc_score, decode, digitsplit, pool, proposal, symsplit,
+    symtoken,
 };
 use crate::tokenizer::SharedCharTokenizer;
 
@@ -33,8 +33,6 @@ pub struct ConvertPerf {
     pub reduce_ms: f64,
     pub beam_ms: f64,
     pub post_ms: f64,
-    /// The rescoring of the candidates (`pipeline::rescore`).
-    pub rescore_ms: f64,
     /// The fusion's scoring of the AR candidates by the CTC model: all of it,
     /// and its encoder alone; 0 without the fusion.
     pub fusion_ms: f64,
@@ -258,10 +256,6 @@ pub struct DecodeConfig {
     /// (`normalize_candidate`); off, a candidate is the model's output as
     /// decoded (the research default: what training and the bench compare).
     pub normalize_candidates: bool,
-    /// Weights of the rescoring's two-character and word terms
-    /// (`pipeline::rescore`); 0 leaves a term out (and its table unloaded).
-    pub pair_weight: f32,
-    pub word_weight: f32,
 }
 
 impl DecodeConfig {
@@ -290,8 +284,6 @@ impl DecodeConfig {
                 .normalize_candidates
                 .or(d.normalize_candidates)
                 .unwrap_or(false),
-            pair_weight: explicit.pair_weight.or(d.pair_weight).unwrap_or(0.0),
-            word_weight: explicit.word_weight.or(d.word_weight).unwrap_or(0.0),
         }
     }
 
@@ -321,10 +313,6 @@ pub struct EngineSession {
     /// (or both readings of a reading-corrected conversion) decodes again
     /// without re-running the encoder.
     last_proposals: ProposalCache,
-    /// The model's CTC-CRF transitions (manifest `crf`), added by the beam.
-    crf: Option<crate::pipeline::crf::CrfTables>,
-    /// The candidates' rescoring (manifest `rescore`), when a weight is set.
-    rescorer: Option<rescore::Rescorer>,
     /// The AR search's beam threshold (`RuntimeEnv::ar_margin`).
     ar_margin: Option<f32>,
     /// The AR search's preference among the scripts of a model with the script latent
@@ -477,19 +465,6 @@ impl EngineSession {
                 );
             }
         }
-        let crf = manifest
-            .crf
-            .as_ref()
-            .map(|(path, rank)| {
-                crate::pipeline::crf::CrfTables::load(path, *rank, tokenizer.vocab_size())
-            })
-            .transpose()?;
-        let rescorer = rescore::Rescorer::load(
-            manifest.rescore_pairs.as_deref(),
-            config.pair_weight,
-            manifest.rescore_words.as_deref(),
-            config.word_weight,
-        )?;
         let fusion = match &env.fusion_manifest {
             None => None,
             Some(path) => Some(Self::load_fusion(path, env, &tokenizer, &model, manifest)?),
@@ -534,8 +509,6 @@ impl EngineSession {
             inspect: 0,
             chunk_cache: HashMap::new(),
             last_proposals: ProposalCache::default(),
-            crf,
-            rescorer,
             ar_margin: env.ar_margin,
             script_bias: env.script_bias,
             fusion,
@@ -870,12 +843,6 @@ impl EngineSession {
         } else {
             self.convert_piece(request.context, request.reading)?
         };
-        if let Some(r) = &self.rescorer {
-            let t0 = Instant::now();
-            r.rescore(request.context, request.reading, &mut candidates);
-            perf.rescore_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            perf.total_ms += perf.rescore_ms;
-        }
         candidates.truncate(self.config.max_candidates);
         perf.candidate_count = candidates.len();
         Ok(CandidateSet {
@@ -1089,7 +1056,6 @@ impl EngineSession {
             self.tokenizer.blank_id,
             cfg.beam_width,
             cfg.top_k_per_step,
-            self.crf.as_ref(),
         );
         let beam_ms = beam_t0.elapsed().as_secs_f64() * 1000.0;
         let hyp_count = hyps.len();
@@ -1112,7 +1078,6 @@ impl EngineSession {
             reduce_ms,
             beam_ms,
             post_ms: post_t0.elapsed().as_secs_f64() * 1000.0,
-            rescore_ms: 0.0,
             fusion_ms: 0.0,
             fusion_ort_ms: 0.0,
             corrector_ms: 0.0,
@@ -1235,7 +1200,6 @@ impl EngineSession {
             reduce_ms: 0.0,
             beam_ms: search_ms,
             post_ms: post_t0.elapsed().as_secs_f64() * 1000.0,
-            rescore_ms: 0.0,
             fusion_ms,
             fusion_ort_ms,
             corrector_ms: 0.0,
@@ -1386,7 +1350,6 @@ mod tests {
         assert_eq!(cfg.max_context, 64);
         assert_eq!(cfg.top_k_per_step, 16);
         assert_eq!(cfg.pool_limit(), 10);
-        assert_eq!((cfg.pair_weight, cfg.word_weight), (0.0, 0.0));
     }
 
     #[test]

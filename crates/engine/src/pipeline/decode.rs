@@ -30,7 +30,6 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
-use crate::pipeline::crf::CrfTables;
 use crate::pipeline::proposal::{FrameLogProbs, ProposalOutput};
 
 const NEG_INF: f32 = f32::NEG_INFINITY;
@@ -492,7 +491,7 @@ impl BeamScratch {
     /// token its own), its score that path's. These are distinct prefixes; when more than `beam_width`, a new
     /// prefix whose path scores below the `beam_width`-th largest of them ranks below at least `beam_width`
     /// others whatever else merges, so the cut drops it: it is not built. The paths kept merge in the same order.
-    fn step_plain(&mut self, frame: &Frame, beam_width: usize, crf: Option<&CrfTables>) {
+    fn step_plain(&mut self, frame: &Frame, beam_width: usize) {
         let Self {
             trie,
             frame_list,
@@ -547,7 +546,7 @@ impl BeamScratch {
                     if c == frame.blank_id {
                         continue;
                     }
-                    let psi = crf.map_or(0.0, |t| t.log_psi(last, c));
+                    let psi = 0.0f32;
                     if last == Some(c) {
                         own = own.max(pnb + c_logp);
                     }
@@ -587,7 +586,7 @@ impl BeamScratch {
                 if c == frame.blank_id {
                     continue;
                 }
-                let psi = crf.map_or(0.0, |t| t.log_psi(last, c));
+                let psi = 0.0f32;
                 // (a bound means the lists were made)
                 if thr > NEG_INF
                     && !child_tokens[child_start[i] as usize..child_start[i + 1] as usize]
@@ -622,7 +621,7 @@ impl BeamScratch {
         }
     }
 
-    /// [`Self::step_plain`] for a frame whose candidates come best first, without a CRF: the same paths merged in
+    /// [`Self::step_plain`] for a frame whose candidates come best first: the same paths merged in
     /// the same order, found without going through every (prefix, token) pair. False, with no path merged, for a
     /// frame it does not take (the plain step does): no bound to compute, candidates out of order, twice in the
     /// frame, too many or with ids past the table, or a value that is NaN or +inf (which the plain step's order of
@@ -910,7 +909,19 @@ pub fn prefix_beam_search(
     beam_width: usize,
     top_k_per_step: usize,
 ) -> Vec<BeamHypothesis> {
-    prefix_beam_search_crf(steps, blank_id, beam_width, top_k_per_step, None)
+    let search = |scratch: &mut BeamScratch| {
+        prefix_beam_search_with_scratch(steps, blank_id, beam_width, top_k_per_step, scratch)
+    };
+    let on_thread = SCRATCH.try_with(|cell| {
+        let mut scratch = cell.try_borrow_mut().ok()?;
+        let hyps = search(&mut scratch);
+        scratch.release_if_large();
+        Some(hyps)
+    });
+    match on_thread {
+        Ok(Some(hyps)) => hyps,
+        _ => search(&mut BeamScratch::default()),
+    }
 }
 
 #[cfg(test)]
@@ -943,51 +954,14 @@ fn plain_steps_only() -> bool {
     false
 }
 
-/// [`prefix_beam_search`] with a CTC-CRF's transitions: a path that emits a
-/// new token `c` after the prefix's last token (the start symbol for the
-/// first) adds log ψ(last, c), so a hypothesis' score is its CTC mass times
-/// the transitions of its tokens (as the research side's reference decoder).
-///
-/// It works in the thread's scratch (its own, were that in use).
-pub fn prefix_beam_search_crf(
-    steps: &[FrameLogProbs],
-    blank_id: u32,
-    beam_width: usize,
-    top_k_per_step: usize,
-    crf: Option<&CrfTables>,
-) -> Vec<BeamHypothesis> {
-    let search = |scratch: &mut BeamScratch| {
-        prefix_beam_search_crf_with_scratch(
-            steps,
-            blank_id,
-            beam_width,
-            top_k_per_step,
-            crf,
-            scratch,
-        )
-    };
-    let on_thread = SCRATCH.try_with(|cell| {
-        let mut scratch = cell.try_borrow_mut().ok()?;
-        let hyps = search(&mut scratch);
-        scratch.release_if_large();
-        Some(hyps)
-    });
-    match on_thread {
-        Ok(Some(hyps)) => hyps,
-        // the thread's scratch in use, or gone with the thread's end
-        _ => search(&mut BeamScratch::default()),
-    }
-}
-
-/// [`prefix_beam_search_crf`] working in `scratch`, which a caller keeps
+/// [`prefix_beam_search`] working in `scratch`, which a caller keeps
 /// between searches (see [`BeamScratch`]); the result does not depend on what
 /// the scratch was used for before.
-pub fn prefix_beam_search_crf_with_scratch(
+pub fn prefix_beam_search_with_scratch(
     steps: &[FrameLogProbs],
     blank_id: u32,
     beam_width: usize,
     top_k_per_step: usize,
-    crf: Option<&CrfTables>,
     scratch: &mut BeamScratch,
 ) -> Vec<BeamHypothesis> {
     assert!(beam_width > 0, "beam_width must be positive");
@@ -1002,8 +976,8 @@ pub fn prefix_beam_search_crf_with_scratch(
             blank_id,
         };
         scratch.next.clear();
-        if !(crf.is_none() && scratch.step_ordered(&frame, beam_width)) {
-            scratch.step_plain(&frame, beam_width, crf);
+        if !scratch.step_ordered(&frame, beam_width) {
+            scratch.step_plain(&frame, beam_width);
         }
         scratch.cut(beam_width);
     }
@@ -1045,21 +1019,20 @@ pub fn collapse_with_frames(frame_ids: &[u32], blank_id: u32) -> (Vec<u32>, Vec<
 
 /// Decode the proposal: a true CTC greedy collapse when `beam_width <= 1`
 /// (per-frame argmax, then collapse; a width-1 prefix beam is NOT
-/// equivalent), prefix beam search otherwise (with the CTC-CRF's
-/// transitions when `crf` is given). The greedy hypothesis scores 0.
+/// equivalent), prefix beam search otherwise. The greedy hypothesis
+/// scores 0.
 ///
-/// The beam works in the thread's scratch ([`prefix_beam_search_crf`]).
+/// The beam works in the thread's scratch ([`prefix_beam_search`]).
 pub fn hypotheses(
     proposal: &ProposalOutput,
     blank_id: u32,
     beam_width: usize,
     top_k_per_step: usize,
-    crf: Option<&CrfTables>,
 ) -> Vec<BeamHypothesis> {
     if beam_width <= 1 {
         greedy_hypothesis(proposal, blank_id)
     } else {
-        prefix_beam_search_crf(&proposal.steps, blank_id, beam_width, top_k_per_step, crf)
+        prefix_beam_search(&proposal.steps, blank_id, beam_width, top_k_per_step)
     }
 }
 
@@ -1069,18 +1042,16 @@ pub fn hypotheses_with_scratch(
     blank_id: u32,
     beam_width: usize,
     top_k_per_step: usize,
-    crf: Option<&CrfTables>,
     scratch: &mut BeamScratch,
 ) -> Vec<BeamHypothesis> {
     if beam_width <= 1 {
         greedy_hypothesis(proposal, blank_id)
     } else {
-        prefix_beam_search_crf_with_scratch(
+        prefix_beam_search_with_scratch(
             &proposal.steps,
             blank_id,
             beam_width,
             top_k_per_step,
-            crf,
             scratch,
         )
     }
@@ -1416,33 +1387,6 @@ mod tests {
         let logits = arr2(&[[-3.0, -0.1], [-0.1, -3.0]]);
         let out = prefix_beam_search(&steps(&logits, 2), 0, 2, 0);
         assert!(!out.is_empty());
-    }
-
-    #[test]
-    fn crf_at_zero_is_the_plain_beam() {
-        // ψ = 1 everywhere: the same hypotheses and scores
-        let logits = arr2(&[[-0.5, -1.2, -2.0], [-1.0, -0.4, -2.5], [-0.3, -2.0, -1.1]]);
-        let crf = crate::pipeline::crf::CrfTables::from_tables(&[0.0; 4 * 2], &[0.0; 3 * 2], 2, 3);
-        let plain = prefix_beam_search(&steps(&logits, 3), 0, 4, 3);
-        let with = prefix_beam_search_crf(&steps(&logits, 3), 0, 4, 3, Some(&crf));
-        assert_eq!(plain.len(), with.len());
-        for (p, w) in plain.iter().zip(&with) {
-            assert_eq!(p.tokens, w.tokens);
-            assert!((p.score - w.score).abs() < 1e-5);
-        }
-    }
-
-    #[test]
-    fn crf_transition_reorders_the_beam() {
-        // [1, 2] wins by the frames; rank 1 with a_1 = -20 makes every
-        // token after 1 nearly impossible, so it loses
-        let logits = arr2(&[[-3.0, -0.1, -3.0], [-3.0, -3.0, -0.1]]);
-        let plain = prefix_beam_search(&steps(&logits, 3), 0, 4, 3);
-        assert_eq!(plain[0].tokens, vec![1, 2]);
-        let crf =
-            crate::pipeline::crf::CrfTables::from_tables(&[0.0, -20.0, 0.0, 0.0], &[0.0; 3], 1, 3);
-        let with = prefix_beam_search_crf(&steps(&logits, 3), 0, 4, 3, Some(&crf));
-        assert_ne!(with[0].tokens, vec![1, 2]);
     }
 
     #[test]
@@ -2004,20 +1948,10 @@ mod tests {
     }
 
     /// A search gives the same whatever its scratch held: one scratch through searches of every size (wide and
-    /// narrow beams, long and short inputs, with a CRF and without) against a new one each, and against the
+    /// narrow beams, long and short inputs) against a new one each, and against the
     /// thread's.
     #[test]
     fn a_scratch_is_reused_without_a_trace() {
-        let crf = crate::pipeline::crf::CrfTables::from_tables(
-            &(0..9 * 2)
-                .map(|i| (i % 5) as f32 * -0.3)
-                .collect::<Vec<_>>(),
-            &(0..8 * 2)
-                .map(|i| (i % 3) as f32 * -0.2)
-                .collect::<Vec<_>>(),
-            2,
-            8,
-        );
         let mut kept = BeamScratch::default();
         for seed in 1..=300u64 {
             let mut rng = Rng(seed.wrapping_mul(0xA24B_AED4_963E_E407));
@@ -2026,28 +1960,19 @@ mod tests {
                 let width = [2, 20, 300][rng.below(3)];
                 (peaky_steps(&mut rng, t_len, 16), 0, width, 16)
             } else {
-                let mut c = random_case(&mut rng, 4.0);
-                if seed % 5 == 0 {
-                    // the CRF's tables cover 8 tokens
-                    c.vocab = c.vocab.min(8);
-                    c.blank = rng.below(c.vocab) as u32;
-                    c.blacklist.clear();
-                    c.logits.truncate(c.t_len * c.vocab);
-                }
+                let c = random_case(&mut rng, 4.0);
                 (proposal_steps(&c), c.blank, c.beam_width, c.k)
             };
-            let crf = (seed % 5 == 0 && seed % 2 == 1).then_some(&crf);
-            let got = prefix_beam_search_crf_with_scratch(&steps, blank, width, k, crf, &mut kept);
-            let fresh = prefix_beam_search_crf_with_scratch(
+            let got = prefix_beam_search_with_scratch(&steps, blank, width, k, &mut kept);
+            let fresh = prefix_beam_search_with_scratch(
                 &steps,
                 blank,
                 width,
                 k,
-                crf,
                 &mut BeamScratch::default(),
             );
             assert_eq!(bits(&got), bits(&fresh), "seed {seed}");
-            let thread = prefix_beam_search_crf(&steps, blank, width, k, crf);
+            let thread = prefix_beam_search(&steps, blank, width, k);
             assert_eq!(bits(&got), bits(&thread), "seed {seed}: the thread's");
         }
     }
@@ -2068,8 +1993,8 @@ mod tests {
         );
         let mut scratch = BeamScratch::default();
         for width in [1, 2, 20] {
-            let want = hypotheses(&proposal, c.blank, width, c.k, None);
-            let got = hypotheses_with_scratch(&proposal, c.blank, width, c.k, None, &mut scratch);
+            let want = hypotheses(&proposal, c.blank, width, c.k);
+            let got = hypotheses_with_scratch(&proposal, c.blank, width, c.k, &mut scratch);
             assert_eq!(bits(&got), bits(&want), "width {width}");
         }
     }

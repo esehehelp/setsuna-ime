@@ -220,7 +220,7 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 
 - **プロセス共有（Windows）**: 通常アプリはログインごとに 1 つの共有サーバー（`setsuna-engine serve`）へ名前付きパイプで接続し、モデルや解析器辞書のメモリを共有します（無接続 10 分で終了）。AppContainer（スタートメニュー検索・ストアアプリ）は既存共有エンジンへの接続のみ行い、管理者権限アプリは専用子プロセスを使用します。
 - **マニフェスト駆動ロード**: すべてのモデルは `*.manifest.json` 経由で読み込みます（例は `tests/fixtures/`）。
-  - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults`・任意の CTC-CRF 遷移表（`crf`）やリスコア表（`rescore`）を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作し、ONNX グラフは読み込みません。
+  - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults` を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作し、ONNX グラフは読み込みません。
   - **解析器（`neo-ime-analyzer-export-v1`）**: `vibrato-zstd`（通常の vibrato 辞書 + 任意の別読み表 `alternates`）または省メモリな `vibrato-packed-zstd`（`vendor/vibrato-packed` + 符号表 `packed`）。
 
 ---

@@ -1,10 +1,8 @@
 //! The conversion pipeline, one module per stage:
 //!
-//!   proposal (encode + ONNX forward + log-softmax)
-//!   -> decode (greedy / prefix beam, with a CTC-CRF's transitions when the
-//!      artifact has them)
+//!   proposal (encode + forward + log-softmax)
+//!   -> decode (greedy / prefix beam)
 //!   -> pool (detokenize, normalize, dedup, fallback)
-//!   -> rescore (outside statistics, when the artifact has them)
 //!
 //! An AR model (`ar`, `ar_native`) takes the proposal's and the beam's place
 //! with its encoder and its search; its candidates may be scored by a CTC
@@ -21,7 +19,6 @@ pub mod ar_native;
 pub mod artifact_load;
 pub mod chunk;
 pub mod correct;
-pub mod crf;
 pub mod ctc_score;
 pub mod decode;
 pub mod digitsplit;
@@ -29,6 +26,5 @@ pub mod lse;
 pub mod native_encoder;
 pub mod pool;
 pub mod proposal;
-pub mod rescore;
 pub mod symsplit;
 pub mod symtoken;

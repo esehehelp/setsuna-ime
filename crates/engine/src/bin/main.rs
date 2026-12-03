@@ -138,16 +138,6 @@ struct EngineArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     normalize_candidates: Option<bool>,
 
-    /// Weight of the rescoring's two-character term (the manifest's
-    /// `rescore.pairs`); 0 turns it off. Default the manifest's, else 0.
-    #[arg(long)]
-    pair_weight: Option<f32>,
-
-    /// Weight of the rescoring's word term (the manifest's `rescore.words`);
-    /// 0 turns it off. Default the manifest's, else 0.
-    #[arg(long)]
-    word_weight: Option<f32>,
-
     /// Include each candidate's score and source in each response.
     #[arg(long, default_value_t = false)]
     emit_meta: bool,
@@ -197,8 +187,6 @@ impl EngineArgs {
             symbol_token: self.symbol_token,
             digit_split: self.digit_split,
             normalize_candidates: self.normalize_candidates,
-            pair_weight: self.pair_weight,
-            word_weight: self.word_weight,
             // the corrector's own manifest's (or --corrector-threshold, SETSUNA_CORRECTOR_THRESHOLD), not a
             // conversion knob
             corrector_threshold: None,
@@ -238,10 +226,6 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
         "symbol_token": cfg.symbol_token,
         "digit_split": cfg.digit_split,
         "normalize_candidates": cfg.normalize_candidates,
-        "pair_weight": cfg.pair_weight,
-        "word_weight": cfg.word_weight,
-        "rescore_pairs": manifest.rescore_pairs,
-        "rescore_words": manifest.rescore_words,
     });
     eprintln!("[engine] effective {effective}");
     // the manifest's load refuses a package without the native weights, and those are int8
@@ -462,7 +446,6 @@ struct PerfResponse {
     proposal_ms: f64,
     beam_ms: f64,
     post_ms: f64,
-    rescore_ms: f64,
     /// The reading corrector's pass, and the other reading's conversion when it changed the reading (0 without it).
     corrector_ms: f64,
     other_reading_ms: f64,
@@ -494,7 +477,6 @@ impl PerfResponse {
             proposal_ms: p.proposal_ms,
             beam_ms: p.beam_ms,
             post_ms: p.post_ms,
-            rescore_ms: p.rescore_ms,
             corrector_ms: p.corrector_ms,
             other_reading_ms: p.other_reading_ms,
             total_ms: p.total_ms,
