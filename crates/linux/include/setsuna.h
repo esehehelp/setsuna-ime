@@ -63,10 +63,6 @@ SetsunaSession *setsuna_session_new(const char *module_dir, SetsunaNotify notify
 /* Stop the daemons; no notify follows once this returns. */
 void setsuna_session_free(SetsunaSession *s);
 
-/* Reload config.toml if it changed (and restart daemons whose settings
- * changed or that exited). */
-void setsuna_session_configure(SetsunaSession *s);
-
 /* App-specific initial mode from [[apps]] (setsuna_session_configure_app). */
 #define SETSUNA_APP_START_KEEP 0
 #define SETSUNA_APP_START_ON 1
@@ -91,8 +87,6 @@ bool setsuna_session_key(SetsunaSession *s, uint32_t sym, uint32_t code,
                         uint32_t mods, uint32_t field, const char *before_caret);
 /* Apply the latest conversion result; true when the view changed. */
 bool setsuna_session_apply_async(SetsunaSession *s);
-/* Pick candidate `index` of the open list (moves the selection there). */
-bool setsuna_session_select(SetsunaSession *s, size_t index);
 /* Pick candidate `index` of the open list or suggestions and accept it:
  * commits it, or while editing segments fixes the focused segment and moves
  * to the next (committing after the last), matching digit keys. */
@@ -115,7 +109,6 @@ void setsuna_session_toggle(SetsunaSession *s);
 void setsuna_session_set_enabled(SetsunaSession *s, bool on);
 /* Whether the IME is on; off, every key goes to the app. */
 bool setsuna_session_enabled(const SetsunaSession *s);
-bool setsuna_session_has_engine(const SetsunaSession *s);
 /* Rewrite mode is on (a rewriter runs): the mode shows 直. */
 bool setsuna_session_rewrite_mode(const SetsunaSession *s);
 

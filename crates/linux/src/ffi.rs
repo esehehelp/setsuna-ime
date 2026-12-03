@@ -472,18 +472,6 @@ unsafe fn with_outer<R>(
     })
 }
 
-/// Reload `config.toml` if it changed (and restart daemons whose settings
-/// changed or that exited).
-///
-/// # Safety
-/// `s` is a live session.
-#[no_mangle]
-pub unsafe extern "C" fn setsuna_session_configure(s: *mut SetsunaSession) {
-    with_outer(s, (), |s| {
-        s.sync_config("", true);
-    });
-}
-
 /// `config.toml` over what the addon's install supplies, each where
 /// config.toml sets nothing (the Windows installer writes them into it): the
 /// mixed input model (`<module_dir>/mixed`), the Latin names dictionary
@@ -633,15 +621,6 @@ pub unsafe extern "C" fn setsuna_session_apply_async(s: *mut SetsunaSession) -> 
     with(s, false, |sess| sess.apply_async_result())
 }
 
-/// Pick candidate `index` of the open list (moves selection there).
-///
-/// # Safety
-/// `s` is a live session.
-#[no_mangle]
-pub unsafe extern "C" fn setsuna_session_select(s: *mut SetsunaSession, index: usize) -> bool {
-    with(s, false, |sess| sess.select(index))
-}
-
 /// Pick candidate `index` of the open list or suggestions and accept it
 /// (commits it, or fixes the focused segment and advances to the next).
 ///
@@ -724,15 +703,6 @@ pub unsafe extern "C" fn setsuna_session_toggle(s: *mut SetsunaSession) {
 #[no_mangle]
 pub unsafe extern "C" fn setsuna_session_set_enabled(s: *mut SetsunaSession, on: bool) {
     with(s, (), |sess| sess.set_enabled(on))
-}
-
-/// Whether the engine daemon was started (else raw hiragana only).
-///
-/// # Safety
-/// `s` is a live session.
-#[no_mangle]
-pub unsafe extern "C" fn setsuna_session_has_engine(s: *const SetsunaSession) -> bool {
-    guard(false, || s.as_ref().is_some_and(|s| s.session.has_client()))
 }
 
 #[cfg(test)]
@@ -847,7 +817,7 @@ mod tests {
             let v = &*setsuna_session_view(p);
             assert_eq!(strings(v.commits, v.n_commits), vec!["かな"]);
             assert_eq!(v.n_preedit, 0);
-            assert!(!setsuna_session_has_engine(p));
+            assert!(!(*p).session.has_client());
         }
     }
 
