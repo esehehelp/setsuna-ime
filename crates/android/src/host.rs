@@ -81,10 +81,13 @@ pub fn with_app_defaults(mut cfg: Config, dirs: &Dirs) -> Config {
         });
     }
     if cfg.lexicon.file.is_none() {
-        cfg.lexicon.file = the_one(&models.join("lexicon"), |p| {
+        let lexicon = the_one(&models.join("lexicon"), |p| {
             (p.is_file() && p.extension().is_some_and(|x| x == "lexicon")).then(|| p.to_path_buf())
-        })
-        .map(path);
+        });
+        if let Some(p) = &lexicon {
+            read_only(p);
+        }
+        cfg.lexicon.file = lexicon.map(path);
     }
     if cfg.frontend.mixed_model.is_none() {
         let mixed = dirs.files.join("mixed");
@@ -95,6 +98,17 @@ pub fn with_app_defaults(mut cfg: Config, dirs: &Dirs) -> Config {
         cfg.frontend.name_dictionary_file = names.is_file().then(|| path(names));
     }
     cfg
+}
+
+fn read_only(p: &Path) {
+    let Ok(meta) = std::fs::metadata(p) else {
+        return;
+    };
+    let mut perms = meta.permissions();
+    if !perms.readonly() {
+        perms.set_readonly(true);
+        let _ = std::fs::set_permissions(p, perms);
+    }
 }
 
 /// The one entry of `dir` that `pick` takes: none when there is none or
@@ -359,6 +373,10 @@ mod tests {
 
         let cfg = with_app_defaults(Config::default(), &dirs);
         assert!(models.join("converter/M.manifest.json").is_file());
+        assert!(std::fs::metadata(models.join("lexicon/words.lexicon"))
+            .unwrap()
+            .permissions()
+            .readonly());
         assert!(!models.join("onnx").exists());
         assert_eq!(
             cfg.engine.engine_exe,

@@ -152,8 +152,10 @@ pub const TYPED_COST: f32 = 1.0;
 pub const UNKNOWN_COST: f32 = 30.0;
 
 enum Bytes {
-    Mapped(memmap2::Mmap),
-    #[cfg_attr(not(test), allow(dead_code))]
+    Mapped {
+        map: memmap2::Mmap,
+        _file: std::fs::File,
+    },
     Owned(Vec<u8>),
 }
 
@@ -161,7 +163,7 @@ impl std::ops::Deref for Bytes {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match self {
-            Bytes::Mapped(m) => m,
+            Bytes::Mapped { map, .. } => map,
             Bytes::Owned(v) => v,
         }
     }
@@ -231,12 +233,18 @@ fn pad8(n: usize) -> usize {
 
 impl Lexicon {
     pub fn open(path: &Path) -> Result<Self> {
-        let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let file =
+            crate::data_file::open(path).with_context(|| format!("open {}", path.display()))?;
+        if crate::data_file::may_change(path) {
+            let bytes = crate::data_file::read_all(&file)
+                .with_context(|| format!("read {}", path.display()))?;
+            return Self::from_bytes(Bytes::Owned(bytes));
+        }
         // SAFETY: the lexicon is a read-only data file the IME installs; it
         // is not written while mapped.
         let map = unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("map {}", path.display()))?;
-        Self::from_bytes(Bytes::Mapped(map))
+        Self::from_bytes(Bytes::Mapped { map, _file: file })
     }
 
     fn from_bytes(bytes: Bytes) -> Result<Self> {

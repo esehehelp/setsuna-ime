@@ -208,7 +208,10 @@ fn write_words(out: &mut Vec<u8>, words: &[Word]) {
 
 enum Bytes {
     Owned(Vec<u8>),
-    Mapped(memmap2::Mmap),
+    Mapped {
+        map: memmap2::Mmap,
+        _file: std::fs::File,
+    },
 }
 
 impl std::ops::Deref for Bytes {
@@ -216,7 +219,7 @@ impl std::ops::Deref for Bytes {
     fn deref(&self) -> &[u8] {
         match self {
             Bytes::Owned(v) => v,
-            Bytes::Mapped(m) => m,
+            Bytes::Mapped { map, .. } => map,
         }
     }
 }
@@ -492,7 +495,7 @@ impl Tables {
     /// heap.
     #[cfg(test)]
     fn mapped(&self) -> bool {
-        matches!(self.bytes, Bytes::Mapped(_))
+        matches!(self.bytes, Bytes::Mapped { .. })
     }
 }
 
@@ -553,19 +556,35 @@ fn cache_file(cache: &Path, dir: &Path) -> Option<PathBuf> {
 }
 
 fn open(path: &Path) -> Result<Tables> {
-    let file = std::fs::File::open(path)?;
+    let file = crate::data_file::open(path)?;
+    if crate::data_file::may_change(path) {
+        return Tables::from_bytes(Bytes::Owned(crate::data_file::read_all(&file)?));
+    }
     // SAFETY: a file of the user's cache, written whole under another name
     // and moved to this one, never written again (a model of other files
     // has another name); read through bounds-checked slices, as the
     // lexicon is
     let map = unsafe { memmap2::Mmap::map(&file) }?;
-    Tables::from_bytes(Bytes::Mapped(map))
+    Tables::from_bytes(Bytes::Mapped { map, _file: file })
 }
 
 /// Put `bytes` at `path` for the next process: written under a name of
 /// this process's and moved there whole (another process may do the same
 /// at once: one of the moves wins); the blocks made before for the same
 /// directory go.
+fn read_only(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 fn publish(path: &Path, bytes: &[u8]) {
     let Some(dir) = path.parent() else {
         return;
@@ -574,7 +593,10 @@ fn publish(path: &Path, bytes: &[u8]) {
         return;
     }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_err() || std::fs::rename(&tmp, path).is_err() {
+    if std::fs::write(&tmp, bytes).is_err()
+        || read_only(&tmp).is_err()
+        || std::fs::rename(&tmp, path).is_err()
+    {
         let _ = std::fs::remove_file(&tmp);
         return;
     }

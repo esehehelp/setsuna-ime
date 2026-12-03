@@ -114,7 +114,7 @@ foreach ($f in $Files) {
     if ($LASTEXITCODE -ne 0) { throw "adb push $src failed ($LASTEXITCODE)" }
     $dir = $rel.Substring(0, $rel.LastIndexOf('/'))
     # the app reads the staged copy (world-readable, in a directory others may pass)
-    & $Adb shell "chmod 644 $staged && run-as $Package sh -c 'mkdir -p files/models/$dir && cp $staged files/models/$rel.new && mv files/models/$rel.new files/models/$rel'"
+    & $Adb shell "chmod 644 $staged && run-as $Package sh -c 'mkdir -p files/models/$dir && cp $staged files/models/$rel.new && mv -f files/models/$rel.new files/models/$rel'"
     $there = (& $Adb shell "run-as $Package stat -c %s files/models/$rel 2>/dev/null") -join ''
     & $Adb shell "rm -f $staged" | Out-Null
     if ($there -ne "$size") { throw "copy of $rel into the app failed" }
