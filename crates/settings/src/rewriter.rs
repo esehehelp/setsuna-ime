@@ -34,6 +34,7 @@ pub struct Rewriter {
     proxy: EventLoopProxy<UserEvent>,
     /// Set to give up the sign-in waiting for the browser.
     signing_in: Option<Arc<AtomicBool>>,
+    op: u64,
     /// The endpoint the page last named.
     last: Endpoint,
 }
@@ -44,6 +45,7 @@ impl Rewriter {
             store: setsuna_core::config::config_dir().map(Store::at),
             proxy,
             signing_in: None,
+            op: 0,
             last: endpoint_of(&Value::Null),
         }
     }
@@ -55,18 +57,21 @@ impl Rewriter {
                 json!({"type": "rewriter", "status": "設定ディレクトリが見つかりません。"}),
             );
         };
-        let endpoint = endpoint_of(msg);
-        self.last = endpoint.clone();
+        let endpoint = if msg.get("provider").is_some() {
+            self.last = endpoint_of(msg);
+            self.last.clone()
+        } else {
+            self.last.clone()
+        };
         let status = match action {
             "rewriter_state" => None,
             "sign_in" => Some(self.sign_in(&store, msg["new_account"].as_bool() == Some(true))),
             "cancel_sign_in" => {
-                if let Some(flag) = self.signing_in.take() {
-                    flag.store(true, Ordering::SeqCst);
-                }
+                self.next_op();
                 Some("サインインをキャンセルしました。".to_string())
             }
             "sign_out" => {
+                let op = self.next_op();
                 let proxy = self.proxy.clone();
                 std::thread::spawn(move || {
                     let agent = api::agent(Duration::from_secs(15));
@@ -76,7 +81,7 @@ impl Rewriter {
                         Err(e) => format!("サインアウトに失敗しました: {e:#}"),
                     };
                     let _ = proxy.send_event(UserEvent::Reply(json!({
-                        "type": "rewriter_refresh", "status": status,
+                        "type": "rewriter_refresh", "op": op, "status": status,
                     })));
                 });
                 return None;
@@ -93,27 +98,36 @@ impl Rewriter {
                     Some(format!("API キーを保存できません: {e:#}"))
                 } else {
                     let slot = api_key_slot(&endpoint.base_url);
-                    let r = store.update(|c| {
-                        if key.is_empty() {
-                            c.api_keys.remove(&slot);
-                        } else {
-                            c.api_keys.insert(slot.clone(), key.clone());
-                        }
-                        Ok(())
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        let r = store.update(|c| {
+                            if key.is_empty() {
+                                c.api_keys.remove(&slot);
+                            } else {
+                                c.api_keys.insert(slot.clone(), key.clone());
+                            }
+                            Ok(())
+                        });
+                        let status = match r {
+                            Ok(()) if key.is_empty() => "API キーを削除しました。".to_string(),
+                            Ok(()) => "API キーを保存しました。".to_string(),
+                            Err(e) => format!("API キーの保存に失敗しました: {e:#}"),
+                        };
+                        let _ = proxy.send_event(UserEvent::Reply(json!({
+                            "type": "rewriter_refresh", "status": status,
+                        })));
                     });
-                    Some(match r {
-                        Ok(()) if key.is_empty() => "API キーを削除しました。".to_string(),
-                        Ok(()) => "API キーを保存しました。".to_string(),
-                        Err(e) => format!("API キーの保存に失敗しました: {e:#}"),
-                    })
+                    return None;
                 }
             }
             "ack_plan_notice" => {
-                let _ = store.update(|c| {
-                    c.plan_notice_shown = true;
-                    Ok(())
+                std::thread::spawn(move || {
+                    let _ = store.update(|c| {
+                        c.plan_notice_shown = true;
+                        Ok(())
+                    });
                 });
-                None
+                return None;
             }
             "list_models" => {
                 let proxy = self.proxy.clone();
@@ -164,61 +178,78 @@ impl Rewriter {
     /// A thread's `rewriter_refresh`: the state as it is now, with the
     /// thread's status (and, after a sign-in, whether to show the notice).
     pub fn refreshed(&mut self, done: &Value) -> Value {
-        if done.get("signed_in").is_some() {
+        let current = done.get("op").is_none_or(|op| op.as_u64() == Some(self.op));
+        if current && done.get("signed_in").is_some() {
             self.signing_in = None;
         }
-        let status = done["status"].as_str().map(str::to_string);
+        let status = done["status"]
+            .as_str()
+            .filter(|_| current)
+            .map(str::to_string);
         let Some(store) = self.store.clone() else {
             return json!({"type": "rewriter", "status": status});
         };
         let mut state = self.state(&store, &self.last.clone(), status);
-        state["show_plan_notice"] = done["show_plan_notice"].clone();
+        if current {
+            state["show_plan_notice"] = done["show_plan_notice"].clone();
+        }
         state
+    }
+
+    fn next_op(&mut self) -> u64 {
+        if let Some(flag) = self.signing_in.take() {
+            flag.store(true, Ordering::SeqCst);
+        }
+        self.op += 1;
+        self.op
     }
 
     /// Open the authorization page and wait for the browser on a thread.
     fn sign_in(&mut self, store: &Store, new_account: bool) -> String {
-        if let Some(flag) = self.signing_in.take() {
-            flag.store(true, Ordering::SeqCst);
-        }
-        let client_id = if new_account {
-            None
-        } else {
-            store
-                .load()
-                .ok()
-                .and_then(|c| c.active_account().map(|a| a.client_id.clone()))
-        };
-        let pending = match oauth::begin(store, client_id.as_deref()) {
-            Ok(p) => p,
-            Err(e) => return format!("サインインを開始できませんでした: {e:#}"),
-        };
-        if let Err(e) = setsuna_rewrite::open_browser(&pending.url) {
-            return format!("ブラウザを開けませんでした: {e}");
-        }
-        self.signing_in = Some(pending.cancel_flag());
+        let op = self.next_op();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.signing_in = Some(cancel.clone());
         let proxy = self.proxy.clone();
+        let store = store.clone();
         std::thread::spawn(move || {
-            let agent = api::agent(Duration::from_secs(30));
-            let reply = match pending.finish(&agent, SIGN_IN_TIMEOUT) {
-                Ok(s) => json!({
-                    "type": "rewriter_refresh",
-                    "signed_in": true,
-                    "show_plan_notice": s.show_plan_notice,
-                    "status": if s.plan_usage {
-                        format!("{} としてサインインしました。", s.label)
-                    } else {
-                        format!("{} としてサインインしましたが、ChatGPT プランの利用が許可されていません。", s.label)
-                    },
-                }),
-                Err(e) => json!({
-                    "type": "rewriter_refresh",
-                    "signed_in": false,
-                    "status": match setsuna_rewrite::Coded::code_of(&e) {
-                        Some("declined") => "サインインが拒否されました。".to_string(),
-                        _ => format!("サインインに失敗しました: {e:#}"),
-                    },
-                }),
+            let failed = |status: String| {
+                json!({
+                    "type": "rewriter_refresh", "op": op, "signed_in": false, "status": status,
+                })
+            };
+            let client_id = if new_account {
+                None
+            } else {
+                store
+                    .load()
+                    .ok()
+                    .and_then(|c| c.active_account().map(|a| a.client_id.clone()))
+            };
+            let reply = match oauth::begin(&store, client_id.as_deref(), cancel) {
+                Err(e) => failed(format!("サインインを開始できませんでした: {e:#}")),
+                Ok(pending) => match setsuna_rewrite::open_browser(&pending.url) {
+                    Err(e) => failed(format!("ブラウザを開けませんでした: {e}")),
+                    Ok(()) => {
+                        let agent = api::agent(Duration::from_secs(30));
+                        match pending.finish(&agent, SIGN_IN_TIMEOUT) {
+                            Ok(s) => json!({
+                                "type": "rewriter_refresh",
+                                "op": op,
+                                "signed_in": true,
+                                "show_plan_notice": s.show_plan_notice,
+                                "status": if s.plan_usage {
+                                    format!("{} としてサインインしました。", s.label)
+                                } else {
+                                    format!("{} としてサインインしましたが、ChatGPT プランの利用が許可されていません。", s.label)
+                                },
+                            }),
+                            Err(e) => failed(match setsuna_rewrite::Coded::code_of(&e) {
+                                Some("declined") => "サインインが拒否されました。".to_string(),
+                                _ => format!("サインインに失敗しました: {e:#}"),
+                            }),
+                        }
+                    }
+                },
             };
             let _ = proxy.send_event(UserEvent::Reply(reply));
         });

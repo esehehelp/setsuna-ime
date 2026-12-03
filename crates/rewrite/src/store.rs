@@ -156,6 +156,16 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Credentials::default()),
             Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
         };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = std::fs::metadata(&path) {
+                if meta.permissions().mode() & 0o077 != 0 {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                        .with_context(|| format!("chmod {}", path.display()))?;
+                }
+            }
+        }
         let mut plain = unprotect(&bytes).with_context(|| format!("decrypt {}", path.display()))?;
         let creds =
             serde_json::from_slice(&plain).with_context(|| format!("parse {}", path.display()));

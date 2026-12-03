@@ -107,7 +107,11 @@ pub struct SignedIn {
 
 /// Start signing in: to the registration `client_id` again, or (`None`) a
 /// new one. The host ID is saved before the browser opens.
-pub fn begin(store: &Store, client_id: Option<&str>) -> Result<PendingSignIn> {
+pub fn begin(
+    store: &Store,
+    client_id: Option<&str>,
+    cancel: Arc<AtomicBool>,
+) -> Result<PendingSignIn> {
     let (host_id, hints) = store.update(|c| {
         if c.host_id.is_none() {
             c.host_id = Some(new_host_id()?);
@@ -169,7 +173,7 @@ pub fn begin(store: &Store, client_id: Option<&str>) -> Result<PendingSignIn> {
         client_id: client_id.map(str::to_string),
         expected_sub,
         store: store.clone(),
-        cancel: Arc::new(AtomicBool::new(false)),
+        cancel,
     })
 }
 
@@ -180,11 +184,6 @@ struct Callback {
 }
 
 impl PendingSignIn {
-    /// Set to give up waiting.
-    pub fn cancel_flag(&self) -> Arc<AtomicBool> {
-        self.cancel.clone()
-    }
-
     /// Wait for the browser (up to `timeout`), then exchange the code,
     /// check the tokens and save the account as the active one.
     pub fn finish(self, agent: &ureq::Agent, timeout: Duration) -> Result<SignedIn> {
@@ -225,6 +224,9 @@ impl PendingSignIn {
             .or_else(|| claims.name.clone())
             .unwrap_or_else(|| claims.sub.clone());
         let show_plan_notice = self.store.update(|c| {
+            if self.cancel.load(Ordering::SeqCst) {
+                bail!("sign-in cancelled");
+            }
             let account = ChatGptAccount {
                 client_id: client_id.clone(),
                 sub: claims.sub.clone(),
@@ -473,17 +475,20 @@ pub fn access_token(store: &Store, agent: &ureq::Agent) -> Result<String> {
     })
 }
 
-/// Sign the active account out: revoke the refresh token, then forget the
-/// tokens (keeping the registration for the next sign-in). `Ok(false)`:
+/// Sign the active account out: forget the tokens (keeping the registration
+/// for the next sign-in), then revoke the refresh token. `Ok(false)`:
 /// the revocation was not confirmed (the user can disconnect the app in
 /// ChatGPT's settings).
 pub fn sign_out(store: &Store, agent: &ureq::Agent) -> Result<bool> {
-    let (client_id, refresh) = {
-        let c = store.load()?;
-        match c.active_account() {
-            Some(a) => (a.client_id.clone(), a.refresh_token.clone()),
-            None => return Ok(true),
-        }
+    let forgotten = store.update(|c| {
+        Ok(c.active_account_mut().map(|a| {
+            a.access_token = None;
+            a.id_token = None;
+            (a.client_id.clone(), a.refresh_token.take())
+        }))
+    })?;
+    let Some((client_id, refresh)) = forgotten else {
+        return Ok(true);
     };
     let mut confirmed = refresh.is_none();
     if let Some(token) = refresh {
@@ -503,14 +508,6 @@ pub fn sign_out(store: &Store, agent: &ureq::Agent) -> Result<bool> {
             }
         }
     }
-    store.update(|c| {
-        if let Some(a) = c.chatgpt.iter_mut().find(|a| a.client_id == client_id) {
-            a.access_token = None;
-            a.refresh_token = None;
-            a.id_token = None;
-        }
-        Ok(())
-    })?;
     Ok(confirmed)
 }
 
@@ -602,6 +599,15 @@ fn verify_with(
 
     let claims: serde_json::Value =
         serde_json::from_slice(&B64.decode(p)?).context("ID token claims")?;
+    check_claims(claims, client_id, nonce, now)
+}
+
+fn check_claims(
+    claims: serde_json::Value,
+    client_id: &str,
+    nonce: Option<&str>,
+    now: i64,
+) -> Result<IdClaims> {
     if claims["iss"].as_str() != Some(ISSUER) {
         bail!("ID token issuer {:?}", claims["iss"]);
     }
@@ -612,6 +618,18 @@ fn verify_with(
     };
     if !aud_ok {
         bail!("ID token audience {:?} is not {client_id}", claims["aud"]);
+    }
+    let audiences = match &claims["aud"] {
+        serde_json::Value::Array(a) => a.len(),
+        _ => 1,
+    };
+    match claims["azp"].as_str() {
+        Some(azp) if azp != client_id => {
+            bail!("ID token authorized party {azp:?} is not {client_id}")
+        }
+        None if !claims["azp"].is_null() => bail!("ID token authorized party is not a string"),
+        None if audiences > 1 => bail!("ID token for several audiences names no authorized party"),
+        _ => {}
     }
     if claims["exp"].as_i64().unwrap_or(0) + 60 < now {
         bail!("the ID token expired");
@@ -643,7 +661,7 @@ mod tests {
     fn the_authorization_url_registers_a_new_client_with_pkce() {
         let dir = std::env::temp_dir().join(format!("setsuna-oauth-begin-{}", std::process::id()));
         let store = Store::at(&dir);
-        let pending = begin(&store, None).unwrap();
+        let pending = begin(&store, None, Arc::new(AtomicBool::new(false))).unwrap();
         let (base, query) = pending.url.split_once('?').unwrap();
         assert_eq!(base, AUTHORIZE_URL);
         let q: std::collections::HashMap<String, String> =
@@ -693,5 +711,76 @@ mod tests {
         let err =
             verify_with(&jwks, &format!("{none}.{claims}."), "oaiapp_1", None, 0).unwrap_err();
         assert!(err.to_string().contains("RS256"), "{err}");
+    }
+
+    #[test]
+    fn the_authorized_party_is_this_client() {
+        let claims = |aud: serde_json::Value, azp: Option<&str>| {
+            let mut c = serde_json::json!({
+                "iss": ISSUER, "aud": aud, "exp": 9_999_999_999i64, "sub": "u", "nonce": "n",
+            });
+            if let Some(azp) = azp {
+                c["azp"] = azp.into();
+            }
+            c
+        };
+        let check = |c| check_claims(c, "oaiapp_1", Some("n"), 0);
+        assert!(check(claims("oaiapp_1".into(), None)).is_ok());
+        assert!(check(claims("oaiapp_1".into(), Some("oaiapp_1"))).is_ok());
+        assert!(check(claims(serde_json::json!(["oaiapp_1"]), None)).is_ok());
+        assert!(check(claims(
+            serde_json::json!(["oaiapp_1", "other"]),
+            Some("oaiapp_1")
+        ))
+        .is_ok());
+        let err = check(claims(serde_json::json!(["oaiapp_1", "other"]), None)).unwrap_err();
+        assert!(err.to_string().contains("authorized party"), "{err}");
+        let err = check(claims("oaiapp_1".into(), Some("other"))).unwrap_err();
+        assert!(err.to_string().contains("authorized party"), "{err}");
+        let mut odd = claims("oaiapp_1".into(), None);
+        odd["azp"] = serde_json::json!(1);
+        assert!(check(odd).is_err());
+    }
+
+    #[test]
+    fn signing_out_forgets_the_tokens_before_it_revokes_them() {
+        let dir = std::env::temp_dir().join(format!("setsuna-oauth-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        store
+            .update(|c| {
+                c.chatgpt.push(ChatGptAccount {
+                    client_id: "oaiapp_1".into(),
+                    sub: "u".into(),
+                    id_token: Some("i".into()),
+                    access_token: Some("a".into()),
+                    ..Default::default()
+                });
+                c.active = Some("oaiapp_1".into());
+                Ok(())
+            })
+            .unwrap();
+        let agent = crate::api::agent(Duration::from_secs(1));
+        assert!(sign_out(&store, &agent).unwrap());
+        let c = store.load().unwrap();
+        let a = c.active_account().unwrap();
+        assert!(!a.signed_in());
+        assert_eq!(a.id_token, None);
+        assert_eq!(a.sub, "u");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_sign_in_saves_nothing() {
+        let dir = std::env::temp_dir().join(format!("setsuna-oauth-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Store::at(&dir);
+        let cancel = Arc::new(AtomicBool::new(true));
+        let pending = begin(&store, None, cancel).unwrap();
+        let agent = crate::api::agent(Duration::from_secs(1));
+        let err = pending.finish(&agent, Duration::from_secs(5)).unwrap_err();
+        assert!(err.to_string().contains("cancelled"), "{err}");
+        assert!(store.load().unwrap().chatgpt.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
