@@ -168,7 +168,7 @@ pub struct DecodeDefaults {
     #[serde(default)]
     pub symbol_split: serde::de::IgnoredAny,
     /// Each run of symbols in the reading read as one `◇` token (models
-    /// trained on rows with symbol tokens); wins over `symbol_split`.
+    /// trained on rows with symbol tokens).
     pub symbol_token: Option<bool>,
     #[serde(default)]
     pub normalize_candidates: serde::de::IgnoredAny,
@@ -270,8 +270,7 @@ pub struct ArDecoderArtifact {
     pub eos_id: u32,
     /// The best next tokens the step gives a hypothesis.
     pub top_k: usize,
-    /// The script latent at choice points (the research export's script scores): the step takes
-    /// `script_bias` (one number per class, in `classes`' order) added to the prior's logits of the classes.
+    /// The script latent at choice points (the research export's script scores).
     #[serde(default)]
     pub script: Option<ScriptLatentArtifact>,
 }
@@ -280,7 +279,7 @@ pub struct ArDecoderArtifact {
 /// manifest is no model's (and the buffers sized by it would not fit).
 pub const MAX_SEQ_LEN: usize = 1 << 14;
 
-/// The classes of [`ScriptLatentArtifact`], in the order of its `script_bias`.
+/// The classes of [`ScriptLatentArtifact`].
 pub const SCRIPT_CLASSES: [&str; 4] = ["other", "kanji", "hiragana", "katakana"];
 
 /// A model's script latent (`ar_decoder.script`).

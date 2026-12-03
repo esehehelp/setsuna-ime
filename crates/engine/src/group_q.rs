@@ -846,7 +846,7 @@ impl GroupWeights {
     }
 }
 
-/// The kernel for the engine's level (`crate::cpu`; SETSUNA_CPU_LEVEL caps it).
+/// The kernel for the engine's level (`crate::cpu`).
 fn detect() -> Path {
     #[cfg(target_arch = "x86_64")]
     {
@@ -1151,7 +1151,7 @@ mod x86 {
 
     /// `inner` with 256-bit tiles: up to 6 rows by one block with AVX-VNNI (12 sums, 2 codes, a broadcast; 5 with
     /// the codes read packed, their mask and unpacking a register more), 4 with AVX2 (its pair products a register
-    /// more each). The codes read packed as `super::tile_mode` says (5: for fewer than 6 rows; 6, the default: all).
+    /// more each), the codes read packed.
     macro_rules! inner256_fn {
         ($name:ident, $features:literal, $tile:ident, $rows:expr) => {
             #[target_feature(enable = $features)]
@@ -1189,7 +1189,7 @@ mod x86 {
 
     /// The AVX level's tile (Sandy and Ivy Bridge: 128-bit integers, no FMA): RT rows (up to 2) x one block, its 16
     /// outputs in four registers of 4, each group's sums by SSSE3's u8 x i8 pair products (exact for codes 0-15)
-    /// summed by pairs into 32 bits, scaled into y as `tile` does: the same bits. NIB: the codes read packed (the
+    /// summed by pairs into 32 bits, scaled into y: the same bits. The codes are read packed (the
     /// low nibbles of the block's first 16 bytes its outputs 0-3, of the next 16 its outputs 4-7, the high ones 8-11
     /// and 12-15).
     #[target_feature(enable = "avx,ssse3,sse4.1")]
@@ -1257,7 +1257,7 @@ mod x86 {
         }
     }
 
-    /// `inner` at the AVX level: 2 rows a tile, the codes read packed as `super::tile_mode` says.
+    /// `inner` at the AVX level: 2 rows a tile.
     #[target_feature(enable = "avx,ssse3,sse4.1")]
     pub(super) unsafe fn inner_avx(
         w: &GroupWeights,
@@ -1318,9 +1318,9 @@ mod x86 {
         (q as *const i32).read_unaligned()
     }
 
-    /// `tile` with the running float sums of every group in registers (RT x C of them beside the RT x C integer
-    /// sums, so fewer rows or blocks a tile), y written once at the end: the same operations in the same order.
-    /// With NIB the codes are read packed (32 bytes for each 64, half the bytes from memory) and unpacked in
+    /// RT rows x C output blocks with the running float sums of every group in registers (RT x C of them beside
+    /// the RT x C integer sums), y written once at the end: the same operations in the same order as
+    /// `forward_with`'s plain passes. The codes are read packed (32 bytes for each 64, half the bytes from memory) and unpacked in
     /// registers into the bytes `unpacked` holds.
     #[target_feature(enable = "avx512f,avx512bw,avx512vnni,avx2,fma")]
     unsafe fn tile_reg<const RT: usize, const C: usize, const PAIRED: bool>(

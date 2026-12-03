@@ -27,7 +27,7 @@ serde_json.workspace = true
 [target.'cfg(windows)'.dependencies]
 setsuna-pipe = { path = "../pipe" }
 
-# `cpu`: the process's affinity (Linux); the daemon's exit (`_exit`)
+# the daemon's exit (`_exit`)
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

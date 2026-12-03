@@ -1,9 +1,6 @@
 //! Engine session: a CTC-NAT artifact loaded through its manifest, its
 //! resolved decode settings, and the entry point that runs the conversion
 //! pipeline (`crate::pipeline`) for one request.
-//!
-//! The process environment is read in exactly one place, `RuntimeEnv::read`,
-//! when a session is created.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -75,30 +72,19 @@ pub struct DecodeConfig {
 }
 
 impl DecodeConfig {
-    /// Every knob: `explicit` value > the manifest's `decode_defaults` > the
-    /// engine default.
-    fn resolve(explicit: &DecodeDefaults, d: &DecodeDefaults) -> Self {
+    fn of(d: &DecodeDefaults) -> Self {
         Self {
-            beam_width: explicit.beam_width.or(d.beam_width).unwrap_or(1).max(1),
-            // 0 would underflow the per-step top-K selection in prefix beam.
-            top_k_per_step: explicit
-                .top_k_per_step
-                .or(d.top_k_per_step)
-                .unwrap_or(TOP_K_PER_STEP)
-                .max(1),
-            max_candidates: explicit.top_k.or(d.top_k).unwrap_or(5).max(1),
-            max_context: explicit.max_context.or(d.max_context).unwrap_or(64),
-            vocab_blacklist: explicit
-                .vocab_blacklist
-                .clone()
-                .or_else(|| d.vocab_blacklist.clone())
-                .unwrap_or_default(),
-            symbol_token: explicit.symbol_token.or(d.symbol_token).unwrap_or(false),
+            beam_width: d.beam_width.unwrap_or(1).max(1),
+            top_k_per_step: d.top_k_per_step.unwrap_or(TOP_K_PER_STEP).max(1),
+            max_candidates: d.top_k.unwrap_or(5).max(1),
+            max_context: d.max_context.unwrap_or(64),
+            vocab_blacklist: d.vocab_blacklist.clone().unwrap_or_default(),
+            symbol_token: d.symbol_token.unwrap_or(false),
         }
     }
 
     /// Candidates kept per span before the display cut: the whole beam, so a
-    /// symbol-split re-splice sees every hypothesis.
+    /// chunk's re-splice sees every hypothesis.
     fn pool_limit(&self) -> usize {
         self.beam_width.max(self.max_candidates)
     }
@@ -139,7 +125,7 @@ struct ProposalCache {
     settings: ProposalSettings,
 }
 
-/// What a proposal depends on besides its key (context, reading, greedy, inspect): the session's settings, which a
+/// What a proposal depends on besides its key (context, reading, greedy): the session's settings, which a
 /// caller of the library may change between conversions (the daemon never does).
 #[derive(Default, PartialEq)]
 struct ProposalSettings {
@@ -188,26 +174,19 @@ impl ProposalCache {
 const CHUNK_CACHE: usize = 64;
 
 impl EngineSession {
-    /// Load the artifact a CTC-NAT manifest names and resolve every decode
-    /// knob as: `explicit` value > the manifest's `decode_defaults` > engine
-    /// default.
-    pub fn from_manifest(manifest: &CtcNatManifest, explicit: &DecodeDefaults) -> Result<Self> {
-        Self::from_manifest_with_corrector(manifest, explicit, None, None)
+    pub fn from_manifest(manifest: &CtcNatManifest) -> Result<Self> {
+        Self::from_manifest_with_corrector(manifest, None, None)
     }
 
-    /// `from_manifest` with a reading corrector's manifest of its own (the daemon's `--corrector`), taken as
-    /// SETSUNA_CORRECTOR_MANIFEST is, and a threshold for the corrector there is (`--corrector-threshold`), taken
-    /// as SETSUNA_CORRECTOR_THRESHOLD is.
     pub fn from_manifest_with_corrector(
         manifest: &CtcNatManifest,
-        explicit: &DecodeDefaults,
         corrector: Option<&Path>,
         corrector_threshold: Option<f32>,
     ) -> Result<Self> {
         if corrector_threshold.is_some_and(f32::is_nan) {
             bail!("the reading corrector's threshold is not a number");
         }
-        let mut session = Self::build(manifest, explicit)?;
+        let mut session = Self::build(manifest)?;
         session.corrector = if let Some(path) = corrector {
             let m = CtcNatManifest::load(path).with_context(|| {
                 format!("load the reading corrector's manifest {}", path.display())
@@ -235,9 +214,9 @@ impl EngineSession {
             .map(|c| (c.manifest.as_path(), c.threshold))
     }
 
-    fn build(manifest: &CtcNatManifest, explicit: &DecodeDefaults) -> Result<Self> {
+    fn build(manifest: &CtcNatManifest) -> Result<Self> {
         let (tokenizer, model) = artifact_load::load(manifest)?;
-        let config = DecodeConfig::resolve(explicit, &manifest.decode_defaults);
+        let config = DecodeConfig::of(&manifest.decode_defaults);
         if config.symbol_token {
             let mut buf = [0u8; 4];
             let token: &str = symtoken::SYMBOL_TOKEN.encode_utf8(&mut buf);
@@ -267,7 +246,7 @@ impl EngineSession {
         })
     }
 
-    /// The reading corrector's session from its manifest (its own decode defaults; no fusion or corrector of its
+    /// The reading corrector's session from its manifest (its own decode defaults; no corrector of its
     /// own): a CTC model. Its vocabulary need not be the conversion model's: what it gives is a reading. `source`
     /// names it (its manifest, or a bundled corrector's graph).
     fn load_corrector(
@@ -276,7 +255,7 @@ impl EngineSession {
         threshold: f32,
     ) -> Result<Corrector> {
         let path = source;
-        let session = Self::build(corrector_manifest, &DecodeDefaults::default())
+        let session = Self::build(corrector_manifest)
             .with_context(|| format!("load the reading corrector from {}", path.display()))?;
         if !matches!(session.model, Model::Ctc(_)) {
             bail!(
@@ -344,20 +323,15 @@ impl EngineSession {
     /// Convert one request: the pipeline's candidates, cut to the display
     /// limit. A reading longer than a chunk (`chunk::MAX_CHUNK`, or what the
     /// model's sequence holds less [CLS] and [SEP]) is converted chunk by
-    /// chunk, a sentence after another. A reading
-    /// carrying bracket / annotation symbols, or chars the vocabulary has no
-    /// token for, goes through symbol split when it is enabled; with symbol
-    /// token, every run of symbols is read as one token instead. With digit
-    /// split, the runs of digits are cut out first and spliced back. A
+    /// chunk, a sentence after another. With symbol token, every run of
+    /// symbols is read as one token. A
     /// `continue_beam` request decodes with a wider beam and returns more
     /// candidates; which of them are new is the caller's to tell.
     ///
     /// With a reading corrector, the reading goes through it first: when it
     /// changes the reading, both readings are converted, the one it picks
     /// first (`pipeline::correct`), and their candidates merged, every
-    /// candidate's reading positions on the reading requested; the perf is
-    /// the first reading's with the corrector's and the other reading's time
-    /// added.
+    /// candidate's reading positions on the reading requested.
     pub fn convert(&mut self, request: ConversionRequest<'_>) -> Result<CandidateSet> {
         if self.corrector.is_none() {
             return self.convert_reading(request);
@@ -486,9 +460,8 @@ impl EngineSession {
     }
 
     /// A reading the model takes in one sequence: with symbol
-    /// token, one pass over it with its runs of symbols as tokens; else
-    /// through symbol split when it carries split chars, else one pass of
-    /// the pipeline. Candidates up to the pool limit.
+    /// token, one pass over it with its runs of symbols as tokens; else one
+    /// pass of the pipeline. Candidates up to the pool limit.
     fn convert_segment(&mut self, context: &str, reading: &str) -> Result<Vec<Candidate>> {
         if self.config.symbol_token {
             self.convert_tokenized(context, reading)
@@ -575,8 +548,8 @@ impl EngineSession {
     /// [`Self::convert_span`] for a model with an AR decoder (`pipeline::ar`): the encoder graph once, then the
     /// beam over the step graph (`beam_width` live hypotheses, `top_k_per_step` next tokens each, until the pool's
     /// worth closed), the hypotheses decoded best first (empty and duplicate texts dropped; the reading and its
-    /// katakana when nothing is left). The special ids but the end and the blacklist are never written. No frames to
-    /// inspect, no reading positions; the perf's proposal is the encoder, its beam the search.
+    /// katakana when nothing is left). The special ids but the end and the blacklist are never written. No reading
+    /// positions.
     fn convert_span_ar(&mut self, context: &str, reading: &str) -> Result<Vec<Candidate>> {
         let cfg = &self.config;
         let tok = &self.tokenizer;
@@ -645,76 +618,41 @@ mod tests {
 
     #[test]
     fn a_corrector_threshold_that_is_not_a_number_is_refused() {
-        let manifest = fixture_manifest();
-        let explicit = DecodeDefaults::default();
         let err =
-            EngineSession::from_manifest_with_corrector(&manifest, &explicit, None, Some(f32::NAN))
+            EngineSession::from_manifest_with_corrector(&fixture_manifest(), None, Some(f32::NAN))
                 .err()
                 .expect("refused");
         assert!(err.to_string().contains("threshold"), "{err:#}");
     }
 
     #[test]
-    fn explicit_beats_manifest_beats_default() {
-        let explicit = DecodeDefaults {
-            beam_width: Some(8),
-            ..DecodeDefaults::default()
-        };
+    fn the_manifest_beats_the_engine_default() {
         let manifest = DecodeDefaults {
             beam_width: Some(20),
             top_k: Some(10),
-            ..DecodeDefaults::default()
-        };
-        let cfg = DecodeConfig::resolve(&explicit, &manifest);
-        assert_eq!(cfg.beam_width, 8);
-        assert_eq!(cfg.max_candidates, 10);
-        assert!(!cfg.symbol_token);
-        assert_eq!(cfg.max_context, 64);
-        assert_eq!(cfg.top_k_per_step, 16);
-        assert_eq!(cfg.pool_limit(), 10);
-    }
-
-    #[test]
-    fn symbol_token_resolves_like_symbol_split() {
-        let on = DecodeDefaults {
+            vocab_blacklist: Some(vec![724]),
             symbol_token: Some(true),
             ..DecodeDefaults::default()
         };
-        let off = DecodeDefaults {
-            symbol_token: Some(false),
-            ..DecodeDefaults::default()
-        };
-        let none = DecodeDefaults::default();
-        assert!(DecodeConfig::resolve(&none, &on).symbol_token);
-        assert!(!DecodeConfig::resolve(&off, &on).symbol_token);
-        assert!(DecodeConfig::resolve(&on, &none).symbol_token);
-        assert!(!DecodeConfig::resolve(&none, &none).symbol_token);
-    }
-
-    #[test]
-    fn explicit_empty_blacklist_clears_the_manifest_one() {
-        let explicit = DecodeDefaults {
-            vocab_blacklist: Some(Vec::new()),
-            ..DecodeDefaults::default()
-        };
-        let manifest = DecodeDefaults {
-            vocab_blacklist: Some(vec![724]),
-            ..DecodeDefaults::default()
-        };
-        assert!(DecodeConfig::resolve(&explicit, &manifest)
-            .vocab_blacklist
-            .is_empty());
+        let cfg = DecodeConfig::of(&manifest);
+        assert_eq!((cfg.beam_width, cfg.max_candidates), (20, 10));
+        assert_eq!(cfg.vocab_blacklist, [724]);
+        assert!(cfg.symbol_token);
+        assert_eq!((cfg.max_context, cfg.top_k_per_step), (64, TOP_K_PER_STEP));
+        assert_eq!(cfg.pool_limit(), 20);
+        let none = DecodeConfig::of(&DecodeDefaults::default());
+        assert_eq!((none.beam_width, none.max_candidates), (1, 5));
+        assert!(!none.symbol_token && none.vocab_blacklist.is_empty());
     }
 
     #[test]
     fn zero_widths_are_clamped() {
-        let explicit = DecodeDefaults {
+        let cfg = DecodeConfig::of(&DecodeDefaults {
             beam_width: Some(0),
             top_k: Some(0),
             top_k_per_step: Some(0),
             ..DecodeDefaults::default()
-        };
-        let cfg = DecodeConfig::resolve(&explicit, &DecodeDefaults::default());
+        });
         assert_eq!(
             (cfg.beam_width, cfg.max_candidates, cfg.top_k_per_step),
             (1, 1, 1)
@@ -751,7 +689,7 @@ mod tests {
                 .map(|p| p.proposal.input_len),
             Some(2)
         );
-        // Greedy / inspect mismatches do not hit
+        // Greedy mismatches do not hit
         assert!(cache.get("ctx", "other", true).is_none());
         // Other settings empty it, the same ones keep it
         cache.settings(64, 16, &[]);

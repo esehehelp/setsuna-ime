@@ -179,7 +179,7 @@ pub struct ArSpec {
     /// The best next tokens the step graph gives a hypothesis (the search tries at most this many).
     pub top_k: usize,
     /// The script latent at choice points (the manifest's `ar_decoder.script`): the step scores each token by its
-    /// best class and takes `ArSearch::script_bias` (the step graph's `script_bias` input).
+    /// best class.
     pub script: bool,
 }
 

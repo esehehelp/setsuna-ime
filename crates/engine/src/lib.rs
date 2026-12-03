@@ -4,13 +4,12 @@
 //! A manifest-described model (its weights for the engine's own encoder, and
 //! an AR decoder's step when it has one) turns `[CLS] context [SEP] reading`
 //! into per-frame log-probabilities; CTC greedy / prefix beam decoding turns
-//! those into ranked candidates (or an AR decoder searches its own, which a
-//! CTC model may score too: the session's fusion). Dictionaries,
+//! those into ranked candidates (or an AR decoder searches its own). Dictionaries,
 //! language-model fusion and other IME policy belong to the host, not here.
 //!
 //! Modules:
 //!   - tokenizer: SharedCharTokenizer (`.vocab.hex.tsv` sidecar)
-//!   - pipeline: conversion stages (proposal, decode, pool, symsplit)
+//!   - pipeline: conversion stages (proposal, decode, pool, chunk, symtoken)
 //!   - normalize: full-width ASCII / punctuation normalization
 //!   - cpu: the vector instructions the kernels use, as the running CPU has them
 //!   - moe_op: the int8 GEMM (u8 x i8) and the MoE helpers the encoder's kernels share

@@ -125,8 +125,8 @@ impl Tokenized {
 
     /// A candidate of the tokenized reading as one of the reading: its text
     /// restored, and its reading positions (indices into `text`) moved to
-    /// the reading, a restored run's chars each at its own reading char (as
-    /// symbol split places a spliced symbol). Positions stay empty when the
+    /// the reading, a restored run's chars each at its own reading char.
+    /// Positions stay empty when the
     /// candidate has none.
     pub fn restore_candidate(&self, c: &Candidate) -> Candidate {
         let n = c.text.chars().count();

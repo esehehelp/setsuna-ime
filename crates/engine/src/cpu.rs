@@ -15,7 +15,7 @@ pub enum Level {
     Avx512,
 }
 
-/// The kernels' level: the CPU's, capped by SETSUNA_CPU_LEVEL.
+/// The kernels' level: the CPU's.
 pub fn level() -> Level {
     static LEVEL: OnceLock<Level> = OnceLock::new();
     *LEVEL.get_or_init(detected)
@@ -36,7 +36,7 @@ pub fn avx() -> bool {
     level() >= Level::Avx
 }
 
-/// ARMv8.2's dot products (SDOT / UDOT: aarch64 phones since about 2018), unless SETSUNA_CPU_LEVEL is `plain`.
+/// ARMv8.2's dot products (SDOT / UDOT: aarch64 phones since about 2018).
 pub fn dotprod() -> bool {
     static DOT: OnceLock<bool> = OnceLock::new();
     *DOT.get_or_init(|| {

@@ -3,7 +3,7 @@
 //! keys is caught while the reading is typed. Its greedy output is the corrected reading; how likely the model finds
 //! it and the reading as typed (`ctc_score`, both over the same frames) says how sure it is.
 //!
-//! The session (`EngineSession`, a research knob until it is measured) converts the corrected reading first when
+//! The session (`EngineSession`) converts the corrected reading first when
 //! the corrector changed the reading, the reading as typed can be an output of it on its frames (a reading with
 //! more doubled neighbours than spare frames cannot, so the model could not have left it alone) and log P(corrected)
 //! - log P(as typed) is above the threshold; else the reading as typed. Either way the other reading's best

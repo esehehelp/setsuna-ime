@@ -166,7 +166,7 @@ pub fn max(row: &[f32]) -> f32 {
     max_body(row)
 }
 
-/// Whether the AVX-512 paths run (`crate::cpu`: the CPU has AVX-512 and SETSUNA_CPU_LEVEL does not cap it below).
+/// Whether the AVX-512 paths run (`crate::cpu`: the CPU has AVX-512).
 pub(crate) fn avx512f() -> bool {
     crate::cpu::avx512()
 }

@@ -25,7 +25,7 @@ enum Isa {
 
 impl Isa {
     fn detect() -> Isa {
-        // the engine's level (`crate::cpu`; SETSUNA_CPU_LEVEL caps it)
+        // the engine's level (`crate::cpu`)
         if crate::cpu::avx512() {
             return Isa::Avx512;
         }

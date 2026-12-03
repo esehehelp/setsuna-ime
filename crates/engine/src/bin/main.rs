@@ -1,10 +1,8 @@
-//! setsuna-engine: CTC-NAT inference daemon / one-shot CLI (the engine's own implementation, no ONNX Runtime).
+//! setsuna-engine: CTC-NAT inference daemon (the engine's own implementation, no ONNX Runtime).
 //!
-//! Drives a `setsuna_engine::EngineSession` from JSONL stdio (daemon mode),
-//! a named pipe shared by every app of a Windows login (serve mode, the same
-//! lines) or a single CLI invocation (convert mode). Hosts (the IME frontend,
-//! the research bench) talk to the daemon only through this protocol; see
-//! `backend-manifest`. With `--analyzer`, the daemon also answers `analyze`
+//! Drives a `setsuna_engine::EngineSession` from JSONL stdio (daemon mode)
+//! or a named pipe shared by every app of a Windows login (serve mode, the same
+//! lines). With `--analyzer`, the daemon also answers `analyze`
 //! requests (text -> words with their readings, `setsuna_analyzer`), so the
 //! one process a login shares holds the analyzer's dictionary once.
 
@@ -17,7 +15,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use setsuna_analyzer::{Analyzer, Token};
-use setsuna_artifact::{CtcNatManifest, DecodeDefaults};
+use setsuna_artifact::CtcNatManifest;
 use setsuna_engine::candidate::identity_pos;
 use setsuna_engine::{Candidate, CandidateSource, ConversionRequest, EngineSession};
 
@@ -25,7 +23,7 @@ use setsuna_engine::{Candidate, CandidateSource, ConversionRequest, EngineSessio
 #[command(
     name = "setsuna-engine",
     version,
-    about = "Setsuna CTC-NAT inference engine: daemon or one-shot convert."
+    about = "Setsuna CTC-NAT inference engine daemon."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -59,42 +57,12 @@ enum Command {
     },
 }
 
-/// Decode knobs. Every knob is optional: a value given here wins, then the
-/// manifest's `decode_defaults`, then the engine default.
 #[derive(Parser, Debug, Clone)]
 struct EngineArgs {
     /// CTC-NAT artifact manifest. The weights and vocab are read from it;
     /// nothing is inferred from file names.
     #[arg(long)]
     manifest: PathBuf,
-
-    /// Beam width (1 = greedy). Default 1.
-    #[arg(long)]
-    beam_width: Option<usize>,
-
-    /// Max candidates returned per request. Default 5.
-    #[arg(long)]
-    top_k: Option<usize>,
-
-    /// Per-step expansion breadth in the prefix-beam loop. Default 16.
-    #[arg(long)]
-    top_k_per_step: Option<usize>,
-
-    /// Maximum left-context tokens fed to the model (a char the vocabulary lacks takes one a byte). Default 64.
-    #[arg(long)]
-    max_context: Option<usize>,
-
-    /// Comma-separated token IDs whose log-prob is forced to -inf before
-    /// decoding. The bare flag sets an empty list. Default none.
-    #[arg(long, value_delimiter = ',', num_args = 0..=1)]
-    vocab_blacklist: Option<Vec<u32>>,
-
-    /// Read each run of symbols in the reading as one `◇` token (models
-    /// trained on rows with symbol tokens) and put the runs back into the
-    /// candidates; wins over symbol split. `--symbol-token` alone means
-    /// true. Default false.
-    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
-    symbol_token: Option<bool>,
 
     #[arg(long = "normalize-candidates", hide = true, num_args = 0..=1, default_missing_value = "true")]
     _normalize_candidates: Option<bool>,
@@ -108,57 +76,36 @@ struct EngineArgs {
     #[arg(long)]
     analyzer: Option<PathBuf>,
 
-    /// A reading corrector's manifest, run before each conversion (as
-    /// SETSUNA_CORRECTOR_MANIFEST): a reading with a slip is converted as it
+    /// A reading corrector's manifest, run before each conversion: a reading with a slip is converted as it
     /// reads it, the reading as typed offered too. Default: the model's own
     /// corrector, if its manifest carries one.
     #[arg(long)]
     corrector: Option<PathBuf>,
 
     /// The margin log P(corrected) - log P(as typed) above which the reading
-    /// corrector's reading is converted first (as
-    /// SETSUNA_CORRECTOR_THRESHOLD): lower, and more slips are converted as
+    /// corrector's reading is converted first: lower, and more slips are converted as
     /// corrected, and more readings typed right are too. Default: the
     /// corrector's own (its manifest's).
     #[arg(long, allow_negative_numbers = true)]
     corrector_threshold: Option<f32>,
 }
 
-impl EngineArgs {
-    fn explicit_knobs(&self) -> DecodeDefaults {
-        DecodeDefaults {
-            beam_width: self.beam_width,
-            top_k: self.top_k,
-            top_k_per_step: self.top_k_per_step,
-            max_context: self.max_context,
-            vocab_blacklist: self.vocab_blacklist.clone(),
-            symbol_token: self.symbol_token,
-            ..DecodeDefaults::default()
-        }
-    }
-}
-
-fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
+fn build_session(args: &EngineArgs) -> Result<EngineSession> {
     let manifest = CtcNatManifest::load(&args.manifest)
         .with_context(|| format!("load manifest {}", args.manifest.display()))?;
     let session = EngineSession::from_manifest_with_corrector(
         &manifest,
-        &args.explicit_knobs(),
         args.corrector.as_deref(),
         args.corrector_threshold,
     )
     .with_context(|| format!("load engine from {}", args.manifest.display()))?;
-    // One line with every resolved decode setting, so a run can be compared
-    // against another by what the engine actually used, not by its argv.
     let cfg = &session.config;
     let effective = serde_json::json!({
         "manifest": manifest.manifest_path,
         "encoder": manifest.proposal_native_path,
         "ar_step": manifest.ar_decoder.as_ref().map(|a| &a.native_path),
         "corrector": session.corrector().map(|c| c.0),
-        // +inf (a corrector with no threshold: never converted first) has no JSON number
         "corrector_threshold": session.corrector().map(|c| c.1).filter(|t| t.is_finite()),
-        "precision": manifest.precision,
         "vocab": manifest.vocab_path,
         "beam_width": cfg.beam_width,
         "max_candidates": cfg.max_candidates,
@@ -168,11 +115,9 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
         "symbol_token": cfg.symbol_token,
     });
     eprintln!("[engine] effective {effective}");
-    // the manifest's load refuses a package without the native weights, and those are int8
-    Ok((session, "native-int8"))
+    Ok(session)
 }
 
-/// Candidates of one request and the conversion timings.
 /// One request's answer (`decode_one`).
 struct Decoded {
     cands: Vec<Candidate>,
@@ -265,7 +210,7 @@ struct Response<'a> {
     candidate_scores: Vec<f32>,
     engine_ms: f64,
     /// Per-candidate reading positions, aligned with `candidates` (one per
-    /// char; empty when unknown). Present only when `--emit-alignment` is set.
+    /// char; empty when unknown).
     #[serde(skip_serializing_if = "Option::is_none")]
     candidate_reading_pos: Option<Vec<Vec<u32>>>,
     /// The reading corrector's reading, when it changed the one requested:
@@ -331,7 +276,6 @@ fn finite_score(score: f32) -> f32 {
 struct Ready {
     ready: bool,
     version: &'static str,
-    artifact_format: &'static str,
     beam_width: usize,
     top_k: usize,
     /// `analyze` requests are answered (once the analyzer has loaded).
@@ -483,11 +427,10 @@ struct Daemon {
 impl Daemon {
     /// Load the session; the ready line hosts wait for before the first request.
     fn load(args: EngineArgs) -> Result<(Self, String)> {
-        let (session, af) = build_session(&args)?;
+        let session = build_session(&args)?;
         let ready = serde_json::to_string(&Ready {
             ready: true,
             version: env!("CARGO_PKG_VERSION"),
-            artifact_format: af,
             beam_width: session.config.beam_width,
             top_k: session.config.max_candidates,
             analyzer: args.analyzer.is_some(),
@@ -712,7 +655,13 @@ mod tests {
             "--normalize-candidates",
         ]);
         assert!(cli.is_ok());
-        for gone in ["--emit-meta", "--emit-frames=4", "--symbol-split"] {
+        for gone in [
+            "--emit-meta",
+            "--emit-frames=4",
+            "--symbol-split",
+            "--beam-width=20",
+            "--vocab-blacklist=1",
+        ] {
             let cli =
                 Cli::try_parse_from(["setsuna-engine", "daemon", "--manifest", "m.json", gone]);
             assert!(cli.is_err(), "{gone}");

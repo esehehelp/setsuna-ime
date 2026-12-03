@@ -362,8 +362,7 @@ impl ProposalRunner {
     }
 
     /// The encoder over `encoded`, its logits checked (`width` columns: the vocabulary's), and `reduce` applied to
-    /// them as (flat, frames, width); the times in the encoder and in `reduce` kept as `last_ort_ms` /
-    /// `last_reduce_ms`.
+    /// them as (flat, frames, width).
     fn forward<R>(
         &mut self,
         tokenizer: &SharedCharTokenizer,

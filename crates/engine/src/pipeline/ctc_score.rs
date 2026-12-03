@@ -1,7 +1,6 @@
 //! A token sequence's CTC log-likelihood: the log of the sum, over every alignment of the sequence to the frames
 //! (blanks before, between and after its tokens, a token held over several frames, a blank between two equal
-//! tokens), of the frames' probabilities. What a CTC model says of a candidate it did not propose (the session's
-//! fusion of an AR model's candidates with a CTC model's scores); its prefix beam's score of a hypothesis is the same
+//! tokens), of the frames' probabilities. What a reading corrector weighs a reading by (`pipeline::correct`); a prefix beam's score of a hypothesis is the same
 //! sum over the alignments the beam kept, so the two agree where the beam kept them all.
 //!
 //! The forward recursion runs over the sequence's 2U + 1 states (a blank, then each token followed by a blank) in

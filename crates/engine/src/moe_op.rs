@@ -145,7 +145,7 @@ pub(crate) enum Isa {
     Plain,
 }
 
-/// The kernel for the engine's level (`crate::cpu`; SETSUNA_CPU_LEVEL caps it).
+/// The kernel for the engine's level (`crate::cpu`).
 pub(crate) fn detect_isa() -> Isa {
     use crate::cpu::Level;
     if crate::cpu::dotprod() {
@@ -160,7 +160,7 @@ pub(crate) fn detect_isa() -> Isa {
     }
 }
 
-/// Whether the CPU has what `isa`'s kernels run (whatever SETSUNA_CPU_LEVEL caps): the safe entry points take an
+/// Whether the CPU has what `isa`'s kernels run: the safe entry points take an
 /// `Isa` from anywhere (a test's too), and one the CPU lacks would run instructions it does not have.
 pub(crate) fn supported(isa: Isa) -> bool {
     use crate::cpu::{level, Level};

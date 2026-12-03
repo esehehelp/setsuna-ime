@@ -1,4 +1,4 @@
-//! Decoded hypotheses to candidates: detokenize, normalize (when asked), drop empty and
+//! Decoded hypotheses to candidates: detokenize, normalize, drop empty and
 //! duplicate surfaces (first occurrence wins, so decode order is kept). An
 //! empty result falls back to the proposal's greedy output, then to the raw
 //! reading and its katakana form, so a host always gets something to show.
@@ -27,8 +27,8 @@ fn may_normalize(s: &str) -> bool {
         .any(|b| matches!(b, b',' | b'.' | b'?' | b'!' | 0xEF))
 }
 
-/// `raw` as a candidate's text: normalized with `normalize`, else as decoded;
-/// a whitespace-only text is empty either way. The flag says whether the text
+/// `raw` as a candidate's text, normalized; a whitespace-only text is
+/// empty. The flag says whether the text
 /// still has `raw`'s chars one for one (not when `normalize_candidate` changed
 /// their number, or the text was emptied).
 fn candidate_text(raw: String) -> (String, bool) {
@@ -43,8 +43,8 @@ fn candidate_text(raw: String) -> (String, bool) {
     }
 }
 
-/// Text of `tokens` (normalized with `normalize`, else as decoded; a
-/// whitespace-only text is empty either way) and each char's reading
+/// Text of `tokens` (normalized; a whitespace-only text is empty) and
+/// each char's reading
 /// position. `normalize_candidate` maps char for char, so the positions
 /// carry over; they are dropped if it ever does not.
 fn aligned_text(
@@ -68,8 +68,7 @@ fn aligned_text(
 }
 
 /// Candidates of one span, best first. `frame_reading` maps a proposal
-/// frame to its reading char (`proposal::frame_reading`); `normalize`:
-/// `normalize_candidate` on each text (the IME), else the decoded text.
+/// frame to its reading char (`proposal::frame_reading`).
 pub fn candidates(
     hyps: Vec<BeamHypothesis>,
     greedy: bool,
@@ -144,8 +143,8 @@ pub fn fallback(reading: &str) -> Vec<Candidate> {
     out
 }
 
-/// Text of an AR hypothesis's ids: decoded, normalized with `normalize`
-/// (else as decoded; a whitespace-only text is empty either way).
+/// Text of an AR hypothesis's ids: decoded and normalized (a
+/// whitespace-only text is empty).
 pub fn ar_text(tokenizer: &SharedCharTokenizer, ids: &[u32]) -> String {
     candidate_text(tokenizer.decode(ids)).0
 }

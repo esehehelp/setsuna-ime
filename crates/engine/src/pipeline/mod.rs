@@ -5,12 +5,11 @@
 //!   -> pool (detokenize, normalize, dedup, fallback)
 //!
 //! An AR model (`ar`, `ar_native`) takes the proposal's and the beam's place
-//! with its encoder and its search; its candidates may be scored by a CTC
-//! model too (`ctc_score`, the session's fusion). A reading corrector
+//! with its encoder and its search. A reading corrector
 //! (`correct`) may rewrite the reading before any of it.
 //!
-//! with symbol split wrapping the whole pipeline per kana span (or symbol
-//! token turning each run of symbols into one token and back), and chunk
+//! with symbol token turning each run of symbols into one token and back,
+//! and chunk
 //! wrapping that per chunk of a long reading.
 
 pub mod ar;

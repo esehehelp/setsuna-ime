@@ -301,7 +301,7 @@ struct Layer {
 
 /// The script latent at choice points (the research export's script scores, the file's `script_*` tensors): the next
 /// token's score is the better of its two readings, max over z in {0, class(y)} of log p(z) + log p(y | z), where
-/// p(z) is the softmax of the prior's logits plus the search's bias, p(y | 0) the softmax over every token of the
+/// p(z) is the softmax of the prior's logits, p(y | 0) the softmax over every token of the
 /// logits plus class 0's offsets, and p(y | c) for c in 1..=3 the softmax over class c's tokens of the logits plus
 /// class c's offsets. The class is not fed back, so a beam keeps the better reading of a token.
 struct ScriptHead {
