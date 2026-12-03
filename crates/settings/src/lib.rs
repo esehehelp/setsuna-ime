@@ -200,6 +200,9 @@ impl Settings {
     fn lookup(&self, message: &Value) -> Value {
         let typed = message["reading"].as_str().unwrap_or_default();
         let limit = message["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+        if setsuna_core::config::process_is_elevated() {
+            return json!({"type": "lookup", "rows": [], "status": "管理者として実行中は辞書を検索できません。"});
+        }
         let Some(reading) = user_dict::normalize_reading(typed) else {
             return json!({"type": "lookup", "rows": [], "status": "読みとして読めません。"});
         };
@@ -241,7 +244,17 @@ impl Settings {
                 rows.push(json!({"source": "ユーザー辞書", "surface": e.word, "pos": e.pos}));
             }
         }
-        for d in &self.cfg.frontend.external_dictionaries {
+        let active = self
+            .cfg
+            .frontend
+            .external_dictionaries
+            .iter()
+            .filter(|d| d.enabled && !d.path.trim().is_empty())
+            .take(setsuna_core::external_dict::MAX_FILES);
+        for d in active {
+            if rows.len() >= limit {
+                break;
+            }
             if let Ok(entries) = setsuna_core::external_dict::read(d.path.trim()) {
                 let name = if d.name.is_empty() {
                     "外部辞書"
@@ -253,6 +266,7 @@ impl Settings {
                 }
             }
         }
+        rows.truncate(limit);
         json!({"type": "lookup", "reading": reading, "rows": rows, "status": status})
     }
 
@@ -282,6 +296,10 @@ impl Settings {
                     _ => (false, Some("非表示を解除できませんでした。".to_string())),
                 }
             }
+            "unpin" if setsuna_core::config::process_is_elevated() => (
+                false,
+                Some("管理者として実行中は固定を解除できません。".to_string()),
+            ),
             "unpin" => {
                 let (reading, surface) = (
                     message["reading"].as_str().unwrap_or_default(),
@@ -327,11 +345,8 @@ impl Settings {
         cfg.rewriter.exe = self.cfg.rewriter.exe.clone();
         // AppContainers may read the new file before it takes the old one's
         // place, so that none finds it unreadable in between
-        cfg.save_to_path_then(&path, |_tmp| {
-            #[cfg(windows)]
-            grant_app_containers(_tmp);
-        })
-        .map_err(|e| format!("設定の保存に失敗しました: {e:#}"))?;
+        cfg.save_to_path_then(&path, setsuna_core::config::grant_app_containers)
+            .map_err(|e| format!("設定の保存に失敗しました: {e:#}"))?;
         self.cfg = cfg;
         Ok("設定を保存しました。次の入力から反映されます。".into())
     }
@@ -358,28 +373,6 @@ impl Settings {
             "消去対象の学習履歴はありません。".into()
         })
     }
-}
-
-/// Let AppContainers read `path` again, as install.ps1 does: the IME in
-/// the Start menu's search and in Store apps reads `config.toml` there, and
-/// a save replaces the file (written beside it, then renamed), which drops
-/// the grant. The file only: its directory holds the learning and the
-/// rewriter's credentials.
-#[cfg(windows)]
-fn grant_app_containers(path: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    // the system's, not one an icacls.exe beside the settings or on the
-    // path would be
-    let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    let icacls = std::path::Path::new(&windir)
-        .join("System32")
-        .join("icacls.exe");
-    let _ = std::process::Command::new(icacls)
-        .arg(path)
-        .args(["/grant", "*S-1-15-2-1:(R)", "*S-1-15-2-2:(R)"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
 }
 
 #[cfg(test)]

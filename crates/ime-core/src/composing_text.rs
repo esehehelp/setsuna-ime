@@ -411,7 +411,7 @@ impl ComposingText {
     /// `live_pending`, to append after a conversion of `live_reading` that
     /// is committed, then reset (`kekkon`: 結婚, not 結婚ん).
     pub fn commit_live_tail(&mut self) -> String {
-        let tail = self.live_pending().to_string();
+        let tail = flushed(self.live_pending());
         self.reset();
         tail
     }
@@ -796,7 +796,7 @@ impl ComposingText {
         let tail = if self.pending == "n" {
             "ん".to_string()
         } else {
-            self.pending.clone()
+            flushed(&self.pending)
         };
         self.reset();
         tail
@@ -1133,9 +1133,43 @@ fn byte_pos_for_char(s: &str, char_pos: usize) -> usize {
         .unwrap_or(s.len())
 }
 
+fn flushed(pending: &str) -> String {
+    match crate::romaji_table::active() {
+        Some(table) => flushed_with(&table, pending),
+        None => pending.to_string(),
+    }
+}
+
+fn flushed_with(table: &crate::romaji_table::RomajiTable, pending: &str) -> String {
+    let chars: Vec<char> = pending.chars().collect();
+    table
+        .units(&chars, true)
+        .iter()
+        .map(|u| match &u.kind {
+            UnitKind::Kana(k) => k.to_string(),
+            UnitKind::Char(c) => c.to_string(),
+            UnitKind::Pending => chars[u.start..u.end].iter().collect(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pending_key_of_a_table_is_read_when_committed() {
+        let table = crate::romaji_table::RomajiTable::parse(
+            crate::romaji_table::PRESETS
+                .iter()
+                .find(|(n, _)| *n == "shingetsu")
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        assert_eq!(flushed_with(&table, "a"), "は");
+        assert_eq!(flushed("k"), "k");
+    }
 
     fn type_all(s: &str) -> ComposingText {
         let mut c = ComposingText::new();

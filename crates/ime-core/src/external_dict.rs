@@ -7,6 +7,7 @@ use crate::config::ExternalDictCfg;
 pub const MAX_FILES: usize = 32;
 pub const MAX_ENTRIES: usize = 200_000;
 pub const MAX_PER_READING: usize = 64;
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
 const CHECK_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
@@ -26,6 +27,7 @@ pub fn parse(text: &str) -> Vec<(String, String)> {
             let word = cols.next()?.trim();
             (!word.is_empty()).then(|| (reading, word.to_string()))
         })
+        .take(MAX_ENTRIES)
         .collect()
 }
 
@@ -116,6 +118,12 @@ fn stamp(path: &str) -> Stamp {
 }
 
 pub fn read(path: &str) -> Result<Vec<(String, String)>, String> {
+    let len = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if len > MAX_FILE_BYTES {
+        return Err(format!(
+            "{len} バイトは大きすぎます（上限 {MAX_FILE_BYTES} バイト）"
+        ));
+    }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes).map_err(|_| "UTF-8 ではありません".to_string())?;
     Ok(parse(&text))

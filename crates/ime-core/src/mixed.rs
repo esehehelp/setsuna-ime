@@ -2770,6 +2770,7 @@ pub(crate) mod tests {
         m.add_names("Github\t1\r\nLinux\t1\tcommon\r\n");
         m.add_bundled_names();
         assert_eq!(cased(&m, "linuxdeugoku", None), "linuxでうごく");
+        assert_eq!(cased(&m, "rust/gonohikaku", None), "Rust/Goのひかく");
         assert_eq!(cased(&m, "chatgptnikiku", None), "ChatGPTにきく");
         assert_eq!(cased(&m, "youtubedemiru", None), "YouTubeでみる");
         assert_eq!(cased(&m, "node.jsdeugokasu", None), "Node.jsでうごかす");

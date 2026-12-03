@@ -111,7 +111,7 @@ impl EngineBridge {
 
     pub fn handle_pin_candidate(&mut self, index: usize) -> KeyOutcome {
         self.finish_list_now(true);
-        let Some(reading) = self.shown_reading() else {
+        let Some(reading) = self.list_reading_shown() else {
             return not_consumed();
         };
         let status = |text: &str| Action::Status {
@@ -442,7 +442,9 @@ impl EngineBridge {
 
     pub fn handle_space(&mut self) -> KeyOutcome {
         let composing = matches!(self.phase, Phase::Composing { .. });
-        let last = composing && self.cfg.space_last_segment;
+        let last = composing
+            && self.cfg.space_last_segment
+            && self.composing.live_reading() != super::commands::READING;
         let out = self.convert_typed(true, last);
         if last {
             return self.on_last_segment(out);
@@ -703,6 +705,9 @@ impl EngineBridge {
         let mut list = dict.apply(&key, vec![typed]);
         if let Some(learning) = self.learning.as_mut() {
             list = learning.rerank(&key, list);
+        }
+        if let Some(pinned) = self.pinned.as_mut() {
+            list = pinned.apply(&key, list);
         }
         if let Some(hidden) = self.hidden.as_mut() {
             list = hidden.filter(&key, list);
@@ -1583,6 +1588,13 @@ impl EngineBridge {
         }
         let list: Vec<String> = preds.iter().map(|p| p.surface.clone()).collect();
         let selected = selected.min(list.len() - 1);
+        if let Some(dict) = self.external_dict() {
+            for p in preds.iter().filter(|p| dict.has(&p.reading, &p.surface)) {
+                self.comp
+                    .external_shown
+                    .insert((p.reading.clone(), p.surface.clone()));
+            }
+        }
         self.stop_rerank();
         self.stop_rewrite();
         self.comp.prediction = Some(preds);
@@ -1649,7 +1661,10 @@ impl EngineBridge {
                     .get(g.selected)
                     .is_some_and(|c| self.from_external(&s.reading_of(k), c))
             }),
-            None => self.from_external(&self.comp.list_reading, &text),
+            None => match &prediction {
+                Some((r, _)) => self.from_external(r, &text),
+                None => self.from_external(&self.comp.list_reading, &text),
+            },
         };
         let learn = learn.filter(|(reading, _)| {
             !self.ctx.private_field
@@ -1678,7 +1693,7 @@ impl EngineBridge {
             String::new()
         };
         if external {
-            self.ctx.last_commit = text.clone();
+            self.ctx.last_commit.clear();
         } else {
             self.record_commit(&reading, &text);
         }

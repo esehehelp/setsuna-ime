@@ -782,6 +782,9 @@ impl EngineBridge {
         if waited || self.comp.cached_prefix_reading == reading {
             self.cache_conversion(reading, &list);
         }
+        self.comp.uncertain = None;
+        self.comp.uncertain_due = (!self.composing.n_pending())
+            .then(|| Instant::now() + super::uncertain::UNCERTAIN_IDLE);
         vec![Action::UpdatePreedit {
             text: self.live_preedit(),
         }]

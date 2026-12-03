@@ -456,7 +456,8 @@ impl EngineBridge {
     }
 
     pub fn pinned_indices(&self) -> Vec<usize> {
-        let (Some(pinned), Some(reading)) = (self.pinned.as_ref(), self.shown_reading()) else {
+        let (Some(pinned), Some(reading)) = (self.pinned.as_ref(), self.list_reading_shown())
+        else {
             return Vec::new();
         };
         if self.comp.prediction.is_some() {
@@ -557,7 +558,21 @@ impl EngineBridge {
     }
 
     fn from_external(&self, reading: &str, text: &str) -> bool {
-        self.external_dict().is_some_and(|d| d.has(reading, text))
+        self.comp
+            .external_shown
+            .contains(&(reading.to_string(), text.to_string()))
+            || self.external_dict().is_some_and(|d| d.has(reading, text))
+    }
+
+    fn list_reading_shown(&self) -> Option<String> {
+        match &self.phase {
+            Phase::Converting { seg: Some(s), .. } => Some(s.reading_of(s.focus)),
+            Phase::Converting { .. } if !self.comp.list_reading.is_empty() => {
+                Some(self.comp.list_reading.clone())
+            }
+            Phase::Converting { .. } => Some(self.composing.full_reading()),
+            _ => None,
+        }
     }
 
     pub fn set_external_dict(&mut self, dict: Option<crate::external_dict::ExternalDicts>) {
@@ -768,10 +783,7 @@ impl EngineBridge {
             .deferred
             .as_ref()
             .map(|d| d.until.saturating_duration_since(Instant::now()));
-        match (deferred, self.uncertain_for()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        deferred.or_else(|| self.uncertain_for())
     }
 
     /// Predict from `predictor` (`None`: no prediction).

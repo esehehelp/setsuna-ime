@@ -253,6 +253,7 @@ impl CandidateWindow {
         if let Some(d) = self.data() {
             d.suggest = true;
             d.status.clear();
+            d.marks.clear();
         }
         self.render(list, 0);
     }
@@ -271,7 +272,7 @@ impl CandidateWindow {
         }
         let radius = d.cfg.corner_radius.min(24) as i32;
         d.candidates = candidates.to_vec();
-        let marks = std::mem::take(&mut d.marks);
+        let marks = d.marks.clone();
         d.notes = candidates
             .iter()
             .enumerate()

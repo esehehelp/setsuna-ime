@@ -906,7 +906,9 @@ impl SetsunaTextService_Impl {
                     .then(setsuna_core::pinned::Pinned::open)
                     .flatten(),
             );
-            inner.engine.set_saves_settings(keeps_history);
+            inner
+                .engine
+                .set_saves_settings(keeps_history && !in_app_container());
             inner.engine.use_user_dictionary_file();
             inner.engine.open_predictor(&cfg.frontend);
             // the GDI window shows 10 per page, labelled 1–9, 0

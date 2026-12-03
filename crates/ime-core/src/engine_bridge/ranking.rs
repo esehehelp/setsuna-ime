@@ -493,20 +493,25 @@ impl EngineBridge {
         if self.cfg.emoji_enabled {
             list = crate::emoji::insert(reading, list);
         }
+        if let Some(dict) = self.external_dict() {
+            for w in dict.words(reading) {
+                self.comp
+                    .external_shown
+                    .insert((reading.to_string(), w.clone()));
+            }
+            list = dict.insert(reading, list);
+        }
         if let Some(dict) = self.user_dict() {
             list = dict.apply(reading, list);
-        }
-        if let Some(dict) = self.external_dict() {
-            list = dict.insert(reading, list);
         }
         if rerank {
             list = self.rerank_learned(reading, list);
         }
-        if let Some(hidden) = self.hidden.as_mut() {
-            list = hidden.filter(reading, list);
-        }
         if let Some(pinned) = self.pinned.as_mut() {
             list = pinned.apply(reading, list);
+        }
+        if let Some(hidden) = self.hidden.as_mut() {
+            list = hidden.filter(reading, list);
         }
         let commands = self.command_candidates(reading);
         if !commands.is_empty() {

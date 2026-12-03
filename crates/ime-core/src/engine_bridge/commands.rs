@@ -39,7 +39,7 @@ impl Switch {
             Switch::Underline => cfg.frontend.mark_uncertain = on,
             Switch::Prediction => cfg.frontend.prediction = on,
         }
-        cfg.save_to_path(&path)
+        cfg.save_to_path_then(&path, crate::config::grant_app_containers)
     }
 }
 
@@ -58,6 +58,7 @@ impl EngineBridge {
         }
         SWITCHES
             .iter()
+            .filter(|&&s| s != Switch::Prediction || self.saves_settings)
             .map(|&s| s.label(!self.switch_on(s)))
             .collect()
     }
@@ -85,6 +86,9 @@ impl EngineBridge {
                 .find(|&on| s.label(on) == *text)
                 .map(|on| (s, on))
         })?;
+        if switch == Switch::Prediction && !self.saves_settings {
+            return None;
+        }
         match switch {
             Switch::Live => self.cfg.live_conversion = on,
             Switch::Underline => self.cfg.mark_uncertain = on,

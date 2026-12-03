@@ -605,7 +605,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="row">
     <div class="text">
       <div class="title">TSV ファイルを変換候補にする</div>
-      <div class="desc">UTF-8 の TSV ファイル（1 行に「読み&lt;タブ&gt;語」、# で始まる行は無視）の語を、読み全体に一致したときに変換候補の 2 番目以降へ追加します。ファイルを書き換えると約 1 秒以内に反映され、読めなかった場合は最後に読めた内容を使います。最大 32 ファイル・合計 20 万語、1 つの読みにつき 64 語までです。「前方一致も」を選ぶと、入力中の読みで始まる語を ↓ キーの予測候補にも出します。外部辞書の語は学習・予測の記録に使いません。</div>
+      <div class="desc">UTF-8 の TSV ファイル（1 行に「読み&lt;タブ&gt;語」、# で始まる行は無視）の語を、読み全体に一致したときに変換候補の 2 番目以降へ追加します。ファイルを書き換えると約 1 秒以内に反映され、読めなかった場合は最後に読めた内容を使います。最大 32 ファイル（1 ファイル 16 MB まで）・合計 20 万語、1 つの読みにつき 64 語までです。「前方一致も」を選ぶと、入力中の読みで始まる語を ↓ キーの予測候補にも出します。外部辞書の語は学習・予測の記録に使いません。</div>
     </div>
     <div class="control"><button id="add_ext">追加</button></div>
   </div>
@@ -1197,7 +1197,7 @@ $("lookup_go").addEventListener("click", runLookup);
 $("lookup_reading").addEventListener("keydown", (e) => { if (e.key === "Enter") runLookup(); });
 
 function renderExternal() {
-  const list = cfg.frontend.external_dictionaries = cfg.frontend.external_dictionaries ?? [];
+  const list = cfg.frontend.external_dictionaries ?? [];
   const box = $("exts");
   if (list.length === 0) {
     box.replaceChildren(el("div", { className: "empty", textContent: "外部辞書は登録されていません" }));

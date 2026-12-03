@@ -79,7 +79,11 @@ impl ActionEditSession {
                 Action::UpdateSegments { segments, focus } => {
                     self.update_segments(ec, segments, *focus)?
                 }
-                Action::MarkUncertain { text, ranges } => self.mark_uncertain(ec, text, ranges)?,
+                Action::MarkUncertain { text, ranges } => {
+                    if let Err(e) = self.mark_uncertain(ec, text, ranges) {
+                        setsuna_core::diagnostics::log(format!("mark uncertain failed: {e:?}"));
+                    }
+                }
                 Action::Commit { text } => self.commit_text(ec, text)?,
                 Action::EndComposition => self.discard_composition(ec)?,
                 // Candidate window show/hide happen via a separate side-channel

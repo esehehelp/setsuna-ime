@@ -1198,6 +1198,11 @@ impl Config {
         if self.apps.is_empty() {
             doc.remove("apps");
         }
+        if self.frontend.external_dictionaries.is_empty() {
+            if let Some(frontend) = doc.get_mut("frontend").and_then(|f| f.as_table_like_mut()) {
+                frontend.remove("external_dictionaries");
+            }
+        }
         if self.engine.corrector_threshold.is_none() {
             if let Some(engine) = doc.get_mut("engine").and_then(|e| e.as_table_like_mut()) {
                 engine.remove("corrector_threshold");
@@ -1497,6 +1502,23 @@ impl Config {
 /// it named one ([`set_app_dirs`]: Android), else `%APPDATA%\setsuna-ime`
 /// on Windows, `~/Library/Application Support/setsuna-ime` on macOS,
 /// `$XDG_CONFIG_HOME/setsuna-ime` (or `~/.config/setsuna-ime`) elsewhere.
+pub fn grant_app_containers(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let icacls = Path::new(&windir).join("System32").join("icacls.exe");
+        let _ = std::process::Command::new(icacls)
+            .arg(path)
+            .args(["/grant", "*S-1-15-2-1:(R)", "*S-1-15-2-2:(R)"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 pub fn config_dir() -> Option<PathBuf> {
     if let Some(dirs) = app_dirs() {
         return Some(dirs.config_home.join("setsuna-ime"));
@@ -1755,6 +1777,14 @@ mixed_model = \"C:/p/mixed\"
             back.frontend.external_dictionaries,
             cfg.frontend.external_dictionaries
         );
+        let mut none = back.clone();
+        none.frontend.external_dictionaries.clear();
+        none.save_to_path(&path).unwrap();
+        assert!(Config::load_from_path(&path)
+            .unwrap()
+            .frontend
+            .external_dictionaries
+            .is_empty());
         assert_eq!(back.learning.strength, 0.5);
         let _ = std::fs::remove_dir_all(&dir);
     }

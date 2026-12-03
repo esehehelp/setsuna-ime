@@ -489,14 +489,23 @@ fn the_command_reading_offers_switches_that_commit_nothing() {
     };
     let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
     assert_eq!(
-        &list[..4],
+        &list[..3],
         [
             "コマンド",
             "【ライブ変換をオフ】",
-            "【紛らわしい箇所の下線をオフ】",
-            "【予測変換をオン】"
+            "【紛らわしい箇所の下線をオフ】"
         ]
     );
+    assert!(!list.iter().any(|c| c.contains("予測変換")));
+    bridge.handle_escape();
+    bridge.handle_escape();
+    bridge.set_saves_settings(true);
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[3], "【予測変換をオン】");
+    bridge.handle_escape();
+    bridge.handle_escape();
+    bridge.set_saves_settings(false);
+    convert(&mut bridge);
     bridge.handle_down();
     let out = bridge.handle_enter();
     assert!(commits(&out.actions).is_empty());
@@ -544,6 +553,18 @@ fn a_pinned_candidate_comes_first_until_it_is_unpinned() {
     bridge.handle_escape();
     let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
     assert_eq!(list[0], "紙");
+    bridge.handle_escape();
+    bridge.handle_escape();
+    type_str(&mut bridge, "kamik");
+    mock.set_result("かみ", &["紙", "神", "髪"]);
+    bridge.apply_async_result();
+    let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+    let at = list.iter().position(|c| c == "神").unwrap();
+    bridge.handle_pin_candidate(at);
+    bridge.handle_escape();
+    bridge.handle_escape();
+    let (list, _) = shown(&convert(&mut bridge).actions).unwrap();
+    assert_eq!(list[0], "神");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -574,9 +595,16 @@ fn external_words_follow_the_first_candidate_and_are_not_learned() {
     assert_eq!(list[0], "製品");
     bridge.handle_escape();
     bridge.handle_escape();
+    let history = dir.join("prediction.jsonl");
+    bridge.set_predictor(Some(crate::predict::Predictor::at(history.clone())));
     type_str(&mut bridge, "seika");
     let out = bridge.handle_down();
     assert_eq!(preedit(&out.actions).as_deref(), Some("月10万円"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["月10万円"]);
+    assert!(std::fs::read_to_string(&history)
+        .unwrap_or_default()
+        .is_empty());
+    assert!(bridge.ctx.last_commit.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4665,6 +4693,7 @@ fn composition_state_clear_resets_all_transient_fields() {
         corrected_reading: Some("きょう".into()),
         uncertain_due: Some(Instant::now()),
         uncertain: Some(super::uncertain::Checked::default()),
+        external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),
     };
     comp.clear();
     assert!(comp.last_applied_reading.is_empty());
@@ -4693,4 +4722,5 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.corrected_reading.is_none());
     assert!(comp.uncertain_due.is_none());
     assert!(comp.uncertain.is_none());
+    assert!(comp.external_shown.is_empty());
 }
