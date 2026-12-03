@@ -154,6 +154,74 @@ pub fn word_starts(words: &[Word], reading: &str) -> Option<Vec<usize>> {
     best.remove(&r.len()).map(|(_, path)| path)
 }
 
+pub fn misread(words: &[Word], reading: &str) -> Vec<usize> {
+    let lower =
+        |v: Vec<char>| -> Vec<char> { v.into_iter().map(|c| c.to_ascii_lowercase()).collect() };
+    let r = lower(hira(reading));
+    let ru: Vec<char> = r.iter().map(|&c| unvoiced(c)).collect();
+    let n = words.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let opts: Vec<Vec<Vec<char>>> = words
+        .iter()
+        .map(|w| options(w).into_iter().map(|(o, _)| lower(o)).collect())
+        .collect();
+    let reads = |p: usize, o: &[char]| {
+        let q = p + o.len();
+        q <= r.len()
+            && (r[p..q] == o[..] || ru[p..q].iter().copied().eq(o.iter().map(|&c| unvoiced(c))))
+    };
+    let mut fwd: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    fwd[0].push(0);
+    for i in 0..n {
+        let mut next: Vec<usize> = fwd[i]
+            .iter()
+            .flat_map(|&p| {
+                opts[i]
+                    .iter()
+                    .filter(move |o| reads(p, o))
+                    .map(move |o| p + o.len())
+            })
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        fwd[i + 1] = next;
+    }
+    if fwd[n].contains(&r.len()) {
+        return Vec::new();
+    }
+    let mut bwd: Vec<Vec<usize>> = vec![Vec::new(); n + 1];
+    bwd[n].push(r.len());
+    for i in (0..n).rev() {
+        let mut prev: Vec<usize> = bwd[i + 1]
+            .iter()
+            .flat_map(|&q| {
+                opts[i]
+                    .iter()
+                    .filter(move |o| o.len() <= q && reads(q - o.len(), o))
+                    .map(move |o| q - o.len())
+            })
+            .collect();
+        prev.sort_unstable();
+        prev.dedup();
+        bwd[i] = prev;
+    }
+    let head = (0..=n).rev().find(|&i| !fwd[i].is_empty()).unwrap_or(0);
+    let tail = (0..=n).find(|&j| !bwd[j].is_empty()).unwrap_or(n);
+    let (a, b) = if head <= tail {
+        (head, tail)
+    } else {
+        (tail, head)
+    };
+    let (a, b) = if a == b {
+        (a.saturating_sub(1), (b + 1).min(n))
+    } else {
+        (a, b.min(n))
+    };
+    (a..b).collect()
+}
+
 const OWN: [&str; 11] = [
     "名詞",
     "代名詞",
@@ -309,6 +377,18 @@ mod tests {
                 word
             })
             .collect()
+    }
+
+    #[test]
+    fn the_words_that_do_not_read_as_typed_are_misread() {
+        let w = words("今日/きょう/名詞 は/は/助詞 天気/てんき/名詞");
+        assert!(misread(&w, "きょうはてんき").is_empty());
+        assert_eq!(misread(&w, "きょうはでんき"), Vec::<usize>::new());
+        assert_eq!(misread(&w, "きょうはげんき"), vec![2]);
+        let w = words("東京/とうきょう/名詞 に/に/助詞 行く/いく/動詞");
+        assert_eq!(misread(&w, "きょうとにいく"), vec![0]);
+        let w = words("GitHub/-/名詞 を/を/助詞 使う/つかう/動詞");
+        assert!(misread(&w, "githubをつかう").is_empty());
     }
 
     fn texts(text: &str, reading: &str, segs: &[Segment]) -> Vec<(String, String)> {

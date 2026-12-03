@@ -207,7 +207,7 @@ impl EngineBridge {
         if let Some(last) = texts.last_mut() {
             *last = self.with_pending(std::mem::take(last));
         }
-        vec![
+        let mut actions = vec![
             Action::UpdateSegments {
                 segments: texts,
                 focus: s.focus,
@@ -217,7 +217,9 @@ impl EngineBridge {
                 selected: focused.selected,
                 at: s.focus_utf16_offset(),
             },
-        ]
+        ];
+        actions.extend(self.segment_marks());
+        actions
     }
 
     /// Convert segment `k`'s own reading, with the segments before it as

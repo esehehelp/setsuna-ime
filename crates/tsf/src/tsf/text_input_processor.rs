@@ -93,6 +93,7 @@ pub(crate) struct Inner {
     pub(crate) atom_input: u32,
     /// Atom for the converted (solid-underline) display attribute.
     pub(crate) atom_converted: u32,
+    pub(crate) atom_uncertain: u32,
     /// The last preedit string we actually wrote to the composition range.
     /// Consulted before every `UpdatePreedit` so a SetText that would be
     /// a no-op (new text == last text) can be skipped — some TSF hosts
@@ -205,6 +206,7 @@ impl SetsunaTextService {
                 quiet_mode_change: false,
                 atom_input: 0,
                 atom_converted: 0,
+                atom_uncertain: 0,
                 last_preedit: String::new(),
                 candidate_window: None,
                 symbols: setsuna_core::config::default_symbol_map(),
@@ -373,14 +375,14 @@ fn on_deferred_deadline(svc: &SetsunaTextService_Impl) {
         };
         inner.engine.tick()
     };
-    if actions.is_empty() {
-        return;
-    }
-    if let Some(context) = focused_context(svc) {
-        if let Err(e) = crate::tsf::key_event_sink::apply_actions(svc, &context, actions) {
-            setsuna_core::diagnostics::log(format!("deferred apply failed: {e:?}"));
+    if !actions.is_empty() {
+        if let Some(context) = focused_context(svc) {
+            if let Err(e) = crate::tsf::key_event_sink::apply_actions(svc, &context, actions) {
+                setsuna_core::diagnostics::log(format!("deferred apply failed: {e:?}"));
+            }
         }
     }
+    arm_deferred(svc);
 }
 
 /// A candidate was clicked: pick it and commit, as its digit key would.
@@ -455,8 +457,11 @@ fn on_async_done(svc: &SetsunaTextService_Impl) {
     arm_deferred(svc);
 }
 
-fn resolve_display_atoms() -> (u32, u32) {
-    use crate::globals::{GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT};
+fn resolve_display_atoms() -> (u32, u32, u32) {
+    use crate::globals::{
+        GUID_DISPLAY_ATTRIBUTE_CONVERTED, GUID_DISPLAY_ATTRIBUTE_INPUT,
+        GUID_DISPLAY_ATTRIBUTE_UNCERTAIN,
+    };
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
     unsafe {
         let cat_mgr: Result<ITfCategoryMgr> =
@@ -467,11 +472,14 @@ fn resolve_display_atoms() -> (u32, u32) {
                 let converted = m
                     .RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_CONVERTED)
                     .unwrap_or(0);
-                (input, converted)
+                let uncertain = m
+                    .RegisterGUID(&GUID_DISPLAY_ATTRIBUTE_UNCERTAIN)
+                    .unwrap_or(0);
+                (input, converted, uncertain)
             }
             Err(e) => {
                 tracing::warn!("CategoryMgr unavailable, no display attributes: {}", e);
-                (0, 0)
+                (0, 0, 0)
             }
         }
     }
@@ -994,7 +1002,7 @@ impl SetsunaTextService_Impl {
         let swap = self.inner.borrow_mut().swap_in.take();
 
         // Resolve display attribute atoms once per activation.
-        let (atom_input, atom_converted) = resolve_display_atoms();
+        let (atom_input, atom_converted, atom_uncertain) = resolve_display_atoms();
 
         // Load TOML config so the same instance can flow to both the
         // daemon spawn (engine flags) and the UI factory (font/colors/page).
@@ -1034,6 +1042,7 @@ impl SetsunaTextService_Impl {
             inner.activate_flags = dwflags;
             inner.atom_input = atom_input;
             inner.atom_converted = atom_converted;
+            inner.atom_uncertain = atom_uncertain;
             inner.notify_hwnd = notify_hwnd;
             inner.config_path = path;
             inner.config_stamp = stamp;

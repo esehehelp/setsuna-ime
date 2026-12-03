@@ -84,6 +84,8 @@ pub struct SetsunaView {
     pub n_suggestions: usize,
     /// A line under the open candidate list (書き直し中…), "" for none.
     pub status: *const c_char,
+    pub marks: *const usize,
+    pub n_marks: usize,
 }
 
 /// C strings of a list, and the pointer array handed out.
@@ -137,6 +139,7 @@ pub struct SetsunaSession {
     texts: CList,
     suggestions: CList,
     suggestion_comments: CList,
+    marks: Vec<usize>,
     view: SetsunaView,
 }
 
@@ -150,6 +153,13 @@ impl SetsunaSession {
         self.comments.set(&v.comments);
         self.suggestions.set(&v.suggestions);
         self.suggestion_comments.set(&v.suggestion_comments);
+        let joined = v.preedit.concat();
+        let byte = |chars: usize| -> usize { joined.chars().take(chars).map(char::len_utf8).sum() };
+        self.marks = v
+            .marks
+            .iter()
+            .flat_map(|&(a, b)| [byte(a), byte(b)])
+            .collect();
         let (form, key) = v.form.unwrap_or(("", ""));
         self.texts.set(&[
             v.reading.clone(),
@@ -175,6 +185,8 @@ impl SetsunaSession {
             suggestion_comments: self.suggestion_comments.ptrs.as_ptr(),
             n_suggestions: self.suggestions.ptrs.len(),
             status: self.texts.ptrs[3],
+            marks: self.marks.as_ptr(),
+            n_marks: self.marks.len() / 2,
         };
     }
 
@@ -436,6 +448,7 @@ impl SetsunaSession {
             texts: CList::default(),
             suggestions: CList::default(),
             suggestion_comments: CList::default(),
+            marks: Vec::new(),
             view: SetsunaView {
                 commits: std::ptr::null(),
                 n_commits: 0,
@@ -454,6 +467,8 @@ impl SetsunaSession {
                 suggestion_comments: std::ptr::null(),
                 n_suggestions: 0,
                 status: std::ptr::null(),
+                marks: std::ptr::null(),
+                n_marks: 0,
             },
         }
     }

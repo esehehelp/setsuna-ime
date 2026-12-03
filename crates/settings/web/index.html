@@ -351,6 +351,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
+      <div class="title">紛らわしい箇所に下線を引く</div>
+      <div class="desc">ライブ変換中に入力の手を止めると、別の変換候補と読みが競っている箇所（同音異義語など）に波線を引きます（例: 記者／汽車）。Tab キーでその文節に移って候補を選べます。</div>
+    </div>
+    <div class="control" data-switch="frontend.mark_uncertain"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">/コマンド・@ファイルを直接入力</div>
       <div class="desc">行頭や空白の直後に続く /・$・@ で始まる文字列を変換せずそのままアプリへ送ります（AI エージェントの補完機能などに便利です）。カーソル前のテキストを取得できるアプリでのみ動作します。</div>
     </div>
@@ -575,7 +582,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="row" data-desktop>
     <div class="text">
       <div class="title">予測変換</div>
-      <div class="desc">確定した変換履歴を記憶し、読みの途中まで入力して Tab キーを押すと予測候補を表示します。</div>
+      <div class="desc">確定した変換履歴を記憶し、読みの途中まで入力して ↓ キーを押すと予測候補を表示します。</div>
     </div>
     <div class="control" data-switch="frontend.prediction"></div>
   </div>

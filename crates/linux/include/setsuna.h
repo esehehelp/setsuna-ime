@@ -49,6 +49,8 @@ typedef struct {
     const char *const *suggestion_comments;
     size_t n_suggestions;
     const char *status; /* a line under the open list (書き直し中…), "" for none */
+    const size_t *marks;
+    size_t n_marks;
 } SetsunaView;
 
 /* Load config.toml and spawn the daemons it asks for (the engine; the

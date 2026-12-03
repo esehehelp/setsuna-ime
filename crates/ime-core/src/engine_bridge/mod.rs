@@ -34,6 +34,7 @@ mod segment_edit;
 mod state;
 #[cfg(test)]
 mod tests;
+mod uncertain;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,6 +50,7 @@ use crate::rewrite_client::RewriteClient;
 
 pub use ranking::order_candidates;
 pub use state::LIVE_SETTLE;
+pub use uncertain::SegmentCheck;
 
 use state::{
     BridgeConfig, CompositionState, ContextState, FormShown, Phase, UserDictSource, CONTEXT_WINDOW,
@@ -92,6 +94,10 @@ pub enum Action {
     ShowSuggestions {
         list: Vec<String>,
     },
+    MarkUncertain {
+        text: String,
+        ranges: Vec<(usize, usize)>,
+    },
 }
 
 impl Action {
@@ -116,6 +122,7 @@ impl Action {
             ),
             Action::Status { text } => format!("Status({})", n(text)),
             Action::ShowSuggestions { list } => format!("ShowSuggestions({})", list.len()),
+            Action::MarkUncertain { ranges, .. } => format!("MarkUncertain({})", ranges.len()),
         }
     }
 
@@ -702,10 +709,15 @@ impl EngineBridge {
         if self.comp.unfinished.is_some() {
             return Some(Duration::ZERO);
         }
-        self.comp
+        let deferred = self
+            .comp
             .deferred
             .as_ref()
-            .map(|d| d.until.saturating_duration_since(Instant::now()))
+            .map(|d| d.until.saturating_duration_since(Instant::now()));
+        match (deferred, self.uncertain_for()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Predict from `predictor` (`None`: no prediction).

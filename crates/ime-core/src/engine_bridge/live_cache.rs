@@ -448,6 +448,42 @@ impl EngineBridge {
     /// Reading starts of the chars of each candidate in `list`: from the
     /// engine's alignment of the raw candidate it was made from (when the
     /// post-processing kept its length), else from the kana anchors.
+    fn shown_of_raw(&self, reading: &str, raw: &str) -> Option<String> {
+        let processed = crate::postprocess::apply(
+            reading,
+            vec![raw.to_string()],
+            self.cfg.symbol_width,
+            &self.ctx.context,
+        );
+        let processed = if self.cfg.drop_untyped_symbols {
+            crate::postprocess::drop_untyped_symbols(reading, processed)
+        } else {
+            processed
+        };
+        processed
+            .first()
+            .map(|one| self.cfg.char_rules.apply_one(one))
+    }
+
+    pub(super) fn list_scores_of(
+        &self,
+        reading: &str,
+        raw: &[String],
+        scores: &[f32],
+        list: &[String],
+    ) -> HashMap<String, f32> {
+        let mut out: HashMap<String, f32> = HashMap::new();
+        for (r, &score) in raw.iter().zip(scores) {
+            let Some(shown) = self.shown_of_raw(reading, r) else {
+                continue;
+            };
+            if list.contains(&shown) {
+                out.entry(shown).or_insert(score);
+            }
+        }
+        out
+    }
+
     pub(super) fn list_starts_of(
         &self,
         reading: &str,
@@ -457,21 +493,9 @@ impl EngineBridge {
     ) -> HashMap<String, Vec<usize>> {
         let mut out: HashMap<String, Vec<usize>> = HashMap::new();
         for (r, pos) in raw.iter().zip(reading_pos) {
-            let processed = crate::postprocess::apply(
-                reading,
-                vec![r.clone()],
-                self.cfg.symbol_width,
-                &self.ctx.context,
-            );
-            let processed = if self.cfg.drop_untyped_symbols {
-                crate::postprocess::drop_untyped_symbols(reading, processed)
-            } else {
-                processed
-            };
-            let Some(one) = processed.first() else {
+            let Some(shown) = self.shown_of_raw(reading, r) else {
                 continue;
             };
-            let shown = self.cfg.char_rules.apply_one(one);
             if out.contains_key(&shown)
                 || !list.contains(&shown)
                 || shown.chars().count() != r.chars().count()

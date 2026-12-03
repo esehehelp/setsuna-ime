@@ -298,9 +298,12 @@ pub fn view_json(s: &Session) -> String {
         .get(..v.cursor().min(joined.len()))
         .map_or(0, |p| p.encode_utf16().count());
     let (form, form_key) = v.form.unwrap_or(("", ""));
+    let utf16 = |chars: usize| -> usize { joined.chars().take(chars).map(char::len_utf16).sum() };
+    let marks: Vec<[usize; 2]> = v.marks.iter().map(|&(a, b)| [utf16(a), utf16(b)]).collect();
     serde_json::json!({
         "commits": v.commits,
         "preedit": v.preedit,
+        "marks": marks,
         "focus": v.focus.map_or(-1, |f| f as i64),
         "cursor": cursor,
         "candidates": v.candidates,

@@ -71,6 +71,24 @@ enum Cmd {
         #[arg(long, default_value_t = usize::MAX)]
         limit: usize,
     },
+    Uncertain {
+        #[arg(long, default_value = "crates/bench/sets/v1")]
+        sets: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        #[arg(long)]
+        no_lexicon: bool,
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long, default_value_t = 100)]
+        quiet_ms: u64,
+        #[arg(long, default_value_t = usize::MAX)]
+        limit: usize,
+    },
     /// Type the sets through a Windows input method into a real text field.
     #[cfg(windows)]
     Tsf(tsf::Args),
@@ -171,6 +189,40 @@ fn main() -> Result<()> {
                 score::percentile(&mut space, 0.5),
                 score::percentile(&mut space, 0.95),
             );
+        }
+        Cmd::Uncertain {
+            sets,
+            out,
+            only,
+            no_lexicon,
+            manifest,
+            config,
+            quiet_ms,
+            limit,
+        } => {
+            let rows = set::load(&sets, &only)?;
+            let opts = harness::Options {
+                config,
+                rerank: false,
+                lexicon: !no_lexicon,
+                carry: false,
+                manifest,
+                key_ms: 0,
+                quiet_ms,
+                look_ms: 0,
+                limit,
+            };
+            let mut h = harness::Harness::new(opts)?;
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&out)?);
+            for (k, row) in rows.iter().take(limit).enumerate() {
+                if let Some(v) = h.check_row(row)? {
+                    writeln!(f, "{v}")?;
+                }
+                if (k + 1) % 100 == 0 {
+                    eprintln!("{}/{}", k + 1, rows.len().min(limit));
+                }
+            }
+            f.flush()?;
         }
         #[cfg(windows)]
         Cmd::Tsf(args) => tsf::run(args)?,

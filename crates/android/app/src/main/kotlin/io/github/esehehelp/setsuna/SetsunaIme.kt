@@ -13,6 +13,7 @@ import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import android.text.style.StyleSpan
+import android.text.style.SuggestionSpan
 import android.text.style.UnderlineSpan
 import android.util.Log
 import android.view.KeyEvent
@@ -578,7 +579,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
             }
             if (segments.isNotEmpty()) {
                 val text = segments.joinToString("")
-                ic.setComposingText(preedit(segments, v.optInt("focus", -1)), 1)
+                ic.setComposingText(preedit(segments, v.optInt("focus", -1), v.optJSONArray("marks")), 1)
                 if (!composing || commits.isNotEmpty()) composeStart = start
                 composing = true
                 val cursor = v.optInt("cursor", text.length)
@@ -613,10 +614,20 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
     }
 
     /** The preedit: underlined, the segment being edited marked. */
-    private fun preedit(segments: List<String>, focus: Int): CharSequence {
+    private fun preedit(segments: List<String>, focus: Int, marks: JSONArray?): CharSequence {
         val text = segments.joinToString("")
         val s = SpannableString(text)
         s.setSpan(UnderlineSpan(), 0, text.length, Spanned.SPAN_COMPOSING or Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        for (i in 0 until (marks?.length() ?: 0)) {
+            val m = marks?.optJSONArray(i) ?: continue
+            val from = m.optInt(0, -1)
+            val to = m.optInt(1, -1)
+            if (from < 0 || to <= from || to > text.length) continue
+            s.setSpan(
+                SuggestionSpan(this, arrayOf(), SuggestionSpan.FLAG_AUTO_CORRECTION),
+                from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
         if (focus in segments.indices && segments.size > 1) {
             val from = segments.take(focus).sumOf { it.length }
             val to = from + segments[focus].length

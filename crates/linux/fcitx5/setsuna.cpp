@@ -488,10 +488,34 @@ private:
         if (v->n_preedit > 0) {
             // the segment being converted highlighted, the rest underlined
             Text preedit;
+            size_t at = 0;
             for (size_t i = 0; i < v->n_preedit; i++) {
                 bool focused = v->focus >= 0 && static_cast<size_t>(v->focus) == i;
-                preedit.append(v->preedit[i], focused ? TextFormatFlag::HighLight
-                                                      : TextFormatFlag::Underline);
+                std::string seg = v->preedit[i];
+                size_t end = at + seg.size();
+                size_t pos = at;
+                while (pos < end) {
+                    size_t next = end;
+                    bool marked = false;
+                    for (size_t m = 0; m < v->n_marks; m++) {
+                        size_t a = v->marks[2 * m];
+                        size_t b = v->marks[2 * m + 1];
+                        if (a <= pos && pos < b) {
+                            marked = true;
+                            next = std::min(next, b);
+                        } else if (pos < a && a < next) {
+                            next = a;
+                        }
+                    }
+                    TextFormatFlags flags = focused ? TextFormatFlag::HighLight
+                                                    : TextFormatFlag::Underline;
+                    if (marked && !focused) {
+                        flags |= TextFormatFlag::Bold;
+                    }
+                    preedit.append(seg.substr(pos - at, next - pos), flags);
+                    pos = next;
+                }
+                at = end;
             }
             preedit.setCursor(static_cast<int>(v->cursor));
             if (ic->capabilityFlags().test(CapabilityFlag::Preedit)) {

@@ -414,7 +414,7 @@ impl EngineBridge {
 
     /// Live conversion shows the conversion of all that is typed (not the
     /// kana Escape brought back, nor one of a reading still being typed).
-    fn shows_whole_conversion(&self) -> bool {
+    pub(super) fn shows_whole_conversion(&self) -> bool {
         self.cfg.live_conversion
             && matches!(self.phase, Phase::Composing { .. })
             && self.composing.cursor_at_end()
@@ -887,7 +887,10 @@ impl EngineBridge {
         // the list the preview went without, whole for this key
         self.finish_list_now(true);
         if matches!(self.phase, Phase::Composing { .. }) {
-            return self.handle_space();
+            return match self.open_predictions(0) {
+                Some(out) => out,
+                None => self.handle_space(),
+            };
         }
         self.move_selection(1)
     }
@@ -932,13 +935,61 @@ impl EngineBridge {
             Phase::Converting { .. } if self.form_shown().is_none() => {
                 self.move_selection(if back { -1 } else { 1 })
             }
-            // typing with predictions: Tab opens them (as Mozc's)
-            Phase::Composing { .. } => match self.open_predictions(0) {
-                Some(out) => out,
-                None => self.handle_space(),
-            },
+            Phase::Composing { .. } if self.shows_whole_conversion() => {
+                self.correct_uncertain(back)
+            }
             _ => self.handle_space(),
         }
+    }
+
+    fn correct_uncertain(&mut self, back: bool) -> KeyOutcome {
+        let rivals: Vec<(usize, usize, Option<String>)> = self
+            .checked_now()
+            .map(|c| {
+                c.segments
+                    .iter()
+                    .filter(|s| s.uncertain())
+                    .map(|s| (s.start, s.end, s.rival.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.comp.end_held = None;
+        let out = self.convert_typed(false, true);
+        if !out.consumed
+            || !matches!(self.phase, Phase::Converting { seg: None, .. })
+            || !self.ensure_segmented()
+        {
+            return out;
+        }
+        let flagged = self.uncertain_segments();
+        if let Phase::Converting { seg: Some(s), .. } = &mut self.phase {
+            let target = if back {
+                flagged.last().copied()
+            } else {
+                flagged.first().copied()
+            };
+            s.focus = target.unwrap_or(if back { s.segs.len() - 1 } else { 0 });
+            if target.is_some() {
+                let seg = &mut s.segs[s.focus];
+                let rival = rivals
+                    .iter()
+                    .find(|(a, b, _)| seg.start < *b && *a < seg.end)
+                    .and_then(|(_, _, r)| r.as_ref())
+                    .and_then(|r| seg.cands.iter().position(|c| c == r));
+                if let Some(i) = rival.or((seg.cands.len() > 1).then_some(1)) {
+                    seg.selected = i;
+                }
+            }
+        }
+        self.query_focused_segment();
+        let mut actions = self.segment_actions();
+        actions.extend(out.actions.into_iter().filter(|a| {
+            !matches!(
+                a,
+                Action::UpdatePreedit { .. } | Action::ShowCandidates { .. }
+            )
+        }));
+        consumed(actions)
     }
 
     /// Delete: remove the kana right of the caret.

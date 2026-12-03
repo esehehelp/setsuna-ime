@@ -57,6 +57,7 @@ pub struct View {
     /// A line under the open candidate list (書き直し中…, a rewrite's
     /// failure, a candidate forgotten); empty for none.
     pub status: String,
+    pub marks: Vec<(usize, usize)>,
 }
 
 /// What the focused field is, from fcitx5's capability flags or Android's
@@ -94,21 +95,30 @@ impl View {
             Action::UpdatePreedit { text } => {
                 self.preedit = vec![text];
                 self.focus = None;
+                self.marks.clear();
             }
             Action::UpdateSegments { segments, focus } => {
                 self.preedit = segments;
                 self.focus = Some(focus);
+                self.marks.clear();
             }
             Action::Commit { text } => {
                 self.commits.push(text);
                 self.preedit.clear();
                 self.focus = None;
                 self.status.clear();
+                self.marks.clear();
             }
             Action::EndComposition => {
                 self.preedit.clear();
                 self.focus = None;
                 self.status.clear();
+                self.marks.clear();
+            }
+            Action::MarkUncertain { text, ranges } => {
+                if text == self.preedit.concat() {
+                    self.marks = ranges;
+                }
             }
             Action::ShowCandidates { list, selected }
             | Action::ShowSegmentCandidates { list, selected, .. } => {
@@ -234,6 +244,10 @@ impl Session {
         let changed = !actions.is_empty();
         self.apply(actions);
         changed
+    }
+
+    pub fn uncertainty(&mut self) -> Option<Vec<crate::engine_bridge::SegmentCheck>> {
+        self.bridge.uncertainty()
     }
 
     /// Turn the IME on or off without committing (a new input context).

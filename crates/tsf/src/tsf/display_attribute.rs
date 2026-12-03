@@ -18,8 +18,11 @@ use crate::tsf::text_input_processor::SetsunaTextService_Impl;
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 impl ITfDisplayAttributeProvider_Impl for SetsunaTextService_Impl {
     fn EnumDisplayAttributeInfo(&self) -> Result<IEnumTfDisplayAttributeInfo> {
-        let attrs: Vec<ITfDisplayAttributeInfo> =
-            vec![InputAttribute.into(), ConvertedAttribute.into()];
+        let attrs: Vec<ITfDisplayAttributeInfo> = vec![
+            InputAttribute.into(),
+            ConvertedAttribute.into(),
+            UncertainAttribute.into(),
+        ];
         Ok(DisplayAttributeEnum::new(attrs).into())
     }
 
@@ -33,6 +36,8 @@ impl ITfDisplayAttributeProvider_Impl for SetsunaTextService_Impl {
                 Ok(InputAttribute.into())
             } else if g == GUID_DISPLAY_ATTRIBUTE_CONVERTED {
                 Ok(ConvertedAttribute.into())
+            } else if g == GUID_DISPLAY_ATTRIBUTE_UNCERTAIN {
+                Ok(UncertainAttribute.into())
             } else {
                 Err(E_INVALIDARG.into())
             }
@@ -114,6 +119,51 @@ impl ITfDisplayAttributeInfo_Impl for ConvertedAttribute_Impl {
                     ..Default::default()
                 },
                 bAttr: TF_ATTR_TARGET_CONVERTED,
+            };
+        }
+        Ok(())
+    }
+    fn SetAttributeInfo(&self, _pda: *const TF_DISPLAYATTRIBUTE) -> Result<()> {
+        Ok(())
+    }
+    fn Reset(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[implement(ITfDisplayAttributeInfo)]
+struct UncertainAttribute;
+
+impl ITfDisplayAttributeInfo_Impl for UncertainAttribute_Impl {
+    fn GetGUID(&self) -> Result<GUID> {
+        Ok(GUID_DISPLAY_ATTRIBUTE_UNCERTAIN)
+    }
+    fn GetDescription(&self) -> Result<BSTR> {
+        Ok(BSTR::from("Setsuna Uncertain"))
+    }
+    fn GetAttributeInfo(&self, pda: *mut TF_DISPLAYATTRIBUTE) -> Result<()> {
+        unsafe {
+            if pda.is_null() {
+                return Err(E_POINTER.into());
+            }
+            *pda = TF_DISPLAYATTRIBUTE {
+                crText: TF_DA_COLOR {
+                    r#type: TF_CT_NONE,
+                    ..Default::default()
+                },
+                crBk: TF_DA_COLOR {
+                    r#type: TF_CT_NONE,
+                    ..Default::default()
+                },
+                lsStyle: TF_LS_SQUIGGLE,
+                fBoldLine: TRUE,
+                crLine: TF_DA_COLOR {
+                    r#type: TF_CT_COLORREF,
+                    Anonymous: TF_DA_COLOR_0 {
+                        cr: COLORREF(0x0000_66E0),
+                    },
+                },
+                bAttr: TF_ATTR_INPUT,
             };
         }
         Ok(())

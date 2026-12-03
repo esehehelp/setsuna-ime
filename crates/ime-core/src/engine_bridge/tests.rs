@@ -617,6 +617,7 @@ fn commands_typed_at_a_word_start_go_to_the_app() {
 fn a_deferred_preedit_changes_once() {
     let (mut bridge, mock, rr) = bridge_with_reranker();
     bridge.cfg.rerank_cfg.defer_ms = 250;
+    bridge.cfg.mark_uncertain = false;
     type_str(&mut bridge, "kasano");
     answer_scored(&mock, &["傘の", "笠の", "嵩の"], &[-1.0, -1.5, -4.0]);
     // the engine's top waits for the reranked one: the kana meanwhile
@@ -643,7 +644,7 @@ fn a_deferred_preedit_changes_once() {
 }
 
 #[test]
-fn commits_are_predicted_and_tab_opens_them() {
+fn commits_are_predicted_and_down_opens_them() {
     let path = std::env::temp_dir().join(format!(
         "setsuna-bridge-predict-{}.jsonl",
         std::process::id()
@@ -657,17 +658,16 @@ fn commits_are_predicted_and_tab_opens_them() {
     bridge.apply_async_result();
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
     // its start typed: predicted, but no window comes up by itself;
-    // Tab opens them
     type_str(&mut bridge, "kasanos");
     assert_eq!(bridge.predictions().len(), 1);
     assert!(bridge.suggestions().is_empty());
-    let out = bridge.handle_tab(false);
+    let out = bridge.handle_down();
     assert_eq!(preedit(&out.actions).as_deref(), Some("傘の下"));
     // the s still being typed is no part of it
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
     // Escape from them goes back to typing
     type_str(&mut bridge, "kasano");
-    bridge.handle_tab(false);
+    bridge.handle_down();
     bridge.handle_escape();
     assert!(!bridge.is_converting() && bridge.is_active());
     let _ = std::fs::remove_file(&path);
@@ -1620,7 +1620,7 @@ fn a_conversion_coming_in_late_leaves_the_predictions_open() {
     bridge.apply_async_result();
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
     type_str(&mut bridge, "kasano");
-    let out = bridge.handle_tab(false);
+    let out = bridge.handle_down();
     assert_eq!(preedit(&out.actions).as_deref(), Some("傘の下"));
     mock.set_result("かさの", &["傘の"]);
     bridge.apply_async_result();
@@ -2484,6 +2484,94 @@ fn live_kisha() -> (EngineBridge, MockClient) {
     (bridge, mock)
 }
 
+fn live_kisha_scored(scores: &[f32]) -> (EngineBridge, MockClient) {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kishanokisha");
+    let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+    let pos: Vec<u32> = vec![0, 2, 3, 4, 6];
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id,
+        reading,
+        candidates: v(&["記者の記者", "記者の汽車", "汽車の記者"]),
+        reading_pos: vec![pos.clone(), pos.clone(), pos],
+        scores: scores.to_vec(),
+        ..Default::default()
+    });
+    bridge.apply_async_result();
+    (bridge, mock)
+}
+
+fn marks(actions: &[Action]) -> Option<(String, Vec<(usize, usize)>)> {
+    actions.iter().find_map(|a| match a {
+        Action::MarkUncertain { text, ranges } => Some((text.clone(), ranges.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_pause_underlines_the_segment_a_close_rival_reads_otherwise() {
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -9.0]);
+    assert!(bridge.deferred_for().is_some());
+    assert!(marks(&bridge.tick()).is_none());
+    bridge.comp.uncertain_due = Some(Instant::now());
+    assert_eq!(
+        marks(&bridge.tick()),
+        Some(("記者の記者".to_string(), vec![(3, 5)]))
+    );
+    assert!(bridge.deferred_for().is_none());
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -9.0, -9.5]);
+    bridge.comp.uncertain_due = Some(Instant::now());
+    assert!(marks(&bridge.tick()).is_none());
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -9.0]);
+    bridge.cfg.mark_uncertain = false;
+    assert!(bridge.deferred_for().is_none());
+    bridge.comp.uncertain_due = Some(Instant::now());
+    assert!(marks(&bridge.tick()).is_none());
+}
+
+#[test]
+fn tab_goes_to_the_uncertain_segment_with_its_rival_chosen() {
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -9.0]);
+    let out = bridge.handle_tab(false);
+    assert_eq!(segments_shown(&out.actions), (v(&["記者の", "汽車"]), 1));
+    let (list, selected, _) = segment_list(&out.actions);
+    assert_eq!(list[selected], "汽車");
+    let out = bridge.handle_tab(false);
+    let (list, selected, _) = segment_list(&out.actions);
+    assert_ne!(list[selected], "汽車");
+    let out = bridge.handle_tab(true);
+    assert_eq!(segments_shown(&out.actions), (v(&["記者の", "汽車"]), 1));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["記者の汽車"]);
+}
+
+#[test]
+fn tab_marks_the_other_uncertain_segments_and_shift_tab_starts_from_the_last() {
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -2.0]);
+    let out = bridge.handle_tab(false);
+    assert_eq!(segments_shown(&out.actions), (v(&["汽車の", "記者"]), 0));
+    assert_eq!(
+        marks(&out.actions),
+        Some(("汽車の記者".to_string(), vec![(3, 5)]))
+    );
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -2.0]);
+    let out = bridge.handle_tab(true);
+    assert_eq!(segments_shown(&out.actions), (v(&["記者の", "汽車"]), 1));
+    assert_eq!(
+        marks(&out.actions),
+        Some(("記者の汽車".to_string(), vec![(0, 3)]))
+    );
+}
+
+#[test]
+fn tab_with_nothing_uncertain_opens_the_first_segment_as_shown() {
+    let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -9.0, -9.5]);
+    let out = bridge.handle_tab(false);
+    assert_eq!(segments_shown(&out.actions), (v(&["記者の", "記者"]), 0));
+    let (list, selected, _) = segment_list(&out.actions);
+    assert_eq!(list[selected], "記者の");
+    assert!(marks(&out.actions).is_none());
+}
+
 #[test]
 fn space_can_open_the_last_segments_list_only() {
     let (mut bridge, _mock) = live_kisha();
@@ -2999,7 +3087,7 @@ fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list(
     assert_eq!(bridge.deferred_for(), Some(Duration::ZERO));
     // the idle: the whole list, the preview as it was
     assert!(bridge.tick().is_empty());
-    assert_eq!(bridge.deferred_for(), None);
+    assert!(bridge.deferred_for().is_none_or(|d| d > Duration::ZERO));
     let Phase::Composing { candidates } = &bridge.phase else {
         panic!("not composing")
     };
@@ -3551,7 +3639,7 @@ fn tab_opens_then_steps_through_the_candidates() {
     type_str(&mut bridge, "kasano");
     mock.set_result("かさの", &["傘の", "笠の"]);
     bridge.apply_async_result();
-    let out = bridge.handle_tab(false);
+    let out = bridge.handle_space();
     assert!(bridge.is_converting());
     assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
     let out = bridge.handle_tab(false);
@@ -3689,7 +3777,7 @@ fn ctrl_delete_on_a_prediction_forgets_it_not_the_learning() {
         assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
     }
     type_str(&mut bridge, "kasano");
-    let out = bridge.handle_tab(false);
+    let out = bridge.handle_down();
     assert_eq!(shown(&out.actions).unwrap().0, v(&["傘の下"]));
     let out = bridge.handle_forget_candidate();
     assert!(out.consumed);
@@ -4469,6 +4557,10 @@ fn composition_state_clear_resets_all_transient_fields() {
         end_held: Some(("きょう".into(), "今日".into())),
         live_out: Some((1, "きょう".into())),
         last_segment_due: true,
+        list_scores: HashMap::from([("今日".into(), -1.0)]),
+        corrected_reading: Some("きょう".into()),
+        uncertain_due: Some(Instant::now()),
+        uncertain: Some(super::uncertain::Checked::default()),
     };
     comp.clear();
     assert!(comp.last_applied_reading.is_empty());
@@ -4493,4 +4585,8 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.end_held.is_none());
     assert!(comp.live_out.is_none());
     assert!(!comp.last_segment_due);
+    assert!(comp.list_scores.is_empty());
+    assert!(comp.corrected_reading.is_none());
+    assert!(comp.uncertain_due.is_none());
+    assert!(comp.uncertain.is_none());
 }

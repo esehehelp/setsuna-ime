@@ -24,6 +24,7 @@ use crate::set::Row;
 const LEFT: u32 = 0xff51;
 const RETURN: u32 = 0xff0d;
 const SPACE: u32 = 0x20;
+const TAB: u32 = 0xff09;
 
 pub struct Options {
     /// Settings from this file (`load_config`) instead of the user's
@@ -312,6 +313,60 @@ impl Harness {
         let first = if by_key { pressed } else { pressed + first };
         let ms = |d: Duration| d.as_secs_f64() * 1e3;
         Ok((out, ms(first), ms(pressed + space), ms(typed)))
+    }
+
+    pub fn check_row(&mut self, row: &Row) -> Result<Option<serde_json::Value>> {
+        let Ok(keys) = crate::romaji::keys(&row.reading) else {
+            return Ok(None);
+        };
+        let mut out = String::new();
+        if !self.opts.carry {
+            self.press(LEFT, None, &mut out);
+        }
+        let before = if self.opts.carry {
+            Some("")
+        } else {
+            Some(row.context.as_str())
+        };
+        for c in keys.chars() {
+            self.press(c as u32, before, &mut out);
+        }
+        let quiet = Duration::from_millis(self.opts.quiet_ms);
+        self.settle(quiet, Duration::from_secs(3), &mut out);
+        let shown = self.s.view().preedit.concat();
+        let t = Instant::now();
+        let segments = self.s.uncertainty().unwrap_or_default();
+        let check_ms = t.elapsed().as_secs_f64() * 1e3;
+        self.press(TAB, before, &mut out);
+        self.settle(quiet, Duration::from_secs(3), &mut out);
+        let tab = self.s.view().preedit.concat();
+        self.press(RETURN, before, &mut out);
+        self.settle(Duration::from_millis(50), Duration::from_secs(2), &mut out);
+        let segments: Vec<serde_json::Value> = segments
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "start": s.start,
+                    "end": s.end,
+                    "text": s.text,
+                    "gap": s.gap,
+                    "rival": s.rival,
+                    "corrected": s.corrected,
+                    "misread": s.misread,
+                })
+            })
+            .collect();
+        Ok(Some(serde_json::json!({
+            "id": row.id,
+            "category": row.category,
+            "reading": row.reading,
+            "answers": row.answers,
+            "shown": shown,
+            "tab": tab,
+            "committed": out.replace(['\r', '\n'], ""),
+            "check_ms": check_ms,
+            "segments": segments,
+        })))
     }
 
     /// Type `rows`, `each` told of every row typed; the run stops at a row

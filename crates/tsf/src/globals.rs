@@ -30,6 +30,10 @@ pub const GUID_DISPLAY_ATTRIBUTE_INPUT: GUID =
 pub const GUID_DISPLAY_ATTRIBUTE_CONVERTED: GUID =
     GUID::from_u128(0x21cc_c3c2_35de_4f7f_984d_e1ca_1b29_2d46);
 
+#[cfg(target_os = "windows")]
+pub const GUID_DISPLAY_ATTRIBUTE_UNCERTAIN: GUID =
+    GUID::from_u128(0x9020_4e76_3198_4179_a13c_ae01_d542_7054);
+
 /// PreservedKey GUID of the keys that turn the IME on or off
 /// (`[frontend] toggle_keys`: Hankaku/Zenkaku by default).
 /// `{6B41F5FA-4378-4730-BC12-F0B5C9F885EB}`

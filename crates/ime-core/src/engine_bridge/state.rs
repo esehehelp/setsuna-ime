@@ -251,6 +251,10 @@ pub(super) struct CompositionState {
     /// it came, where it opens the last segment's (`on_last_segment`): it
     /// does so once the list comes.
     pub(super) last_segment_due: bool,
+    pub(super) list_scores: HashMap<String, f32>,
+    pub(super) corrected_reading: Option<String>,
+    pub(super) uncertain_due: Option<Instant>,
+    pub(super) uncertain: Option<super::uncertain::Checked>,
 }
 
 impl CompositionState {
@@ -329,6 +333,7 @@ pub(super) struct BridgeConfig {
     pub(super) backspace_deletes_shown: bool,
     /// `[frontend] escape_to_kana` (`handle_escape`).
     pub(super) escape_to_kana: bool,
+    pub(super) mark_uncertain: bool,
     pub(super) rerank_cfg: crate::config::RerankCfg,
     /// Rewrite mode: the conversion key also asks for a rewrite.
     pub(super) rewrite_mode: bool,
@@ -357,6 +362,7 @@ impl BridgeConfig {
             live_conversion: frontend.live_conversion.unwrap_or(true),
             backspace_deletes_shown: frontend.backspace_deletes_shown,
             escape_to_kana: frontend.escape_to_kana,
+            mark_uncertain: frontend.mark_uncertain,
             rerank_cfg: crate::config::RerankCfg::default(),
             rewrite_mode: false,
         }

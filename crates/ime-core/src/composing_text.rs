@@ -192,6 +192,10 @@ const ROMAJI_TABLE: &[(&str, &str)] = &[
     ("whe", "うぇ"),
     ("who", "うぉ"),
     // two-letter
+    ("zh", "←"),
+    ("zj", "↓"),
+    ("zk", "↑"),
+    ("zl", "→"),
     ("ka", "か"),
     ("ki", "き"),
     ("ku", "く"),
@@ -1662,6 +1666,14 @@ mod tests {
         assert_eq!(commit_all("twu"), "とぅ");
         assert_eq!(commit_all("kwa"), "くぁ");
         assert_eq!(commit_all("who"), "うぉ");
+    }
+
+    #[test]
+    fn z_and_a_vi_key_type_an_arrow() {
+        assert_eq!(commit_all("zhzjzkzl"), "←↓↑→");
+        assert_eq!(commit_all("yazirusizl"), "やじるし→");
+        assert_eq!(commit_all("zzl"), "っ→");
+        assert_eq!(commit_all("za"), "ざ");
     }
 
     #[test]

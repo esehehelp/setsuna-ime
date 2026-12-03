@@ -261,6 +261,7 @@ pub struct MixedModel {
     /// weight and whether it is a common one (an acronym or an ordinary
     /// word too: OK, Word).
     names: FastMap<String, (String, f64, bool)>,
+    romaji_names: FastMap<String, (String, f64, bool)>,
     pub params: MixedParams,
     /// The reading lexicon's cost of kana `kana_words` asked for, by the
     /// lexicon's monotonic id and the kana: typing asks again for the same
@@ -400,6 +401,7 @@ impl MixedModel {
         Ok(Self {
             tables,
             names: FastMap::default(),
+            romaji_names: FastMap::default(),
             params,
             lexicon_costs: Mutex::default(),
         })
@@ -421,16 +423,17 @@ impl MixedModel {
                 continue;
             };
             let lower: Vec<char> = name.chars().map(|c| c.to_ascii_lowercase()).collect();
-            if romaji_units(&lower, true)
+            let romaji = romaji_units(&lower, true)
                 .iter()
-                .all(|u| matches!(u.kind, UnitKind::Kana(_)))
-            {
-                continue;
-            }
+                .all(|u| matches!(u.kind, UnitKind::Kana(_)));
             let weight: f64 = cols.next().and_then(|w| w.parse().ok()).unwrap_or(1.0);
             let common = cols.next() == Some("common");
-            let entry = self
-                .names
+            let names = if romaji {
+                &mut self.romaji_names
+            } else {
+                &mut self.names
+            };
+            let entry = names
                 .entry(name.to_ascii_lowercase())
                 .or_insert_with(|| (name.to_string(), 0.0, common));
             if weight > entry.1 {
@@ -1248,7 +1251,12 @@ impl MixedModel {
             cost += match unit.kind {
                 UnitKind::Kana(kana) => {
                     kana_seen += kana.chars().count();
-                    kana.chars().map(&mut add).sum()
+                    let symbol = if kana.chars().all(|c| kana_class(c) == '#') {
+                        p.leftover
+                    } else {
+                        0.0
+                    };
+                    symbol + kana.chars().map(|c| add(kana_class(c))).sum::<f64>()
                 }
                 // a laugh after Japanese (`ねw`, `なあwww`, whose first w
                 // reads っ): one cost for the run, as typed
@@ -1510,6 +1518,38 @@ impl MixedModel {
         (names != NameCase::Off && !common && name != word).then_some(name.as_str())
     }
 
+    fn slash_list_case(&self, word: &str, names: NameCase) -> Option<String> {
+        if names == NameCase::Off || !word.contains('/') {
+            return None;
+        }
+        let parts: Vec<&str> = word.split('/').collect();
+        if !(2..=4).contains(&parts.len()) {
+            return None;
+        }
+        let mut proper = false;
+        let mut out = Vec::with_capacity(parts.len());
+        for part in parts {
+            if part.is_empty()
+                || !part.starts_with(|c: char| c.is_ascii_alphabetic())
+                || !part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '#'))
+            {
+                return None;
+            }
+            let (name, _, common) = self
+                .names
+                .get(part)
+                .or_else(|| self.romaji_names.get(part))?;
+            if name == part || name.chars().count() != part.chars().count() {
+                return None;
+            }
+            proper |= !common;
+            out.push(name.as_str());
+        }
+        proper.then(|| out.join("/"))
+    }
+
     /// `typed` segmented (`segment`) and cased as shown, as `casing` says:
     /// the English spans' letters with their case, and an English
     /// sentence's punctuation as English (see the module docs). Char for
@@ -1553,7 +1593,13 @@ impl MixedModel {
             let lower: String = word.iter().collect();
             // a word with joiners as a whole only: example.com, not
             // Example.com
-            if let Some(name) = self.name_case(&lower, casing.names) {
+            if let Some(list) = self.slash_list_case(&lower, casing.names) {
+                if k >= sentence {
+                    for (c, n) in word.iter_mut().zip(list.chars()) {
+                        *c = n;
+                    }
+                }
+            } else if let Some(name) = self.name_case(&lower, casing.names) {
                 // in an English sentence only a name with a capital inside
                 // (iPhone, GitHub): `the word`, `it works` are words
                 let inner = name.chars().skip(1).any(|c| c.is_ascii_uppercase())
@@ -2679,6 +2725,28 @@ pub(crate) mod tests {
         let (chars, spans) = model.cased(typed, before, true, Casing::default());
         let (text, pending) = render_parts(&chars, &spans, true, &HashMap::new());
         text + &pending
+    }
+
+    #[test]
+    fn an_arrow_typed_with_z_is_japanese_but_pinyin_stays_english() {
+        let m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        assert_eq!(shown(&m, "toukyouzloosaka", None), "とうきょう→おおさか");
+        assert_eq!(shown(&m, "zl", None), "→");
+        assert_eq!(shown(&m, "zhou", None), "zhou");
+        assert_eq!(shown(&m, "zhaosan", None), "zhaoさん");
+    }
+
+    #[test]
+    fn names_listed_with_slashes_take_their_case_together() {
+        let mut m = model();
+        m.add_names("Rust\t0.9\nGo\t0.5\tcommon\nJava\t1\nC++\t0.8\tcommon\nAnd\t0.2\tcommon\n");
+        assert_eq!(cased(&m, "rust/go", None), "Rust/Go");
+        assert_eq!(cased(&m, "rust/gonohikaku", None), "Rust/Goのひかく");
+        assert_eq!(cased(&m, "java/c++", None), "Java/C++");
+        assert_eq!(cased(&m, "go/and", None), "go/and");
+        assert_eq!(cased(&m, "rust/foo", None), "rust/foo");
+        assert_eq!(cased(&m, "/rust/go", None), "/rust/go");
     }
 
     #[test]

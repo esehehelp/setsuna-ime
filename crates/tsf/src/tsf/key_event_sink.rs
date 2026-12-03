@@ -609,13 +609,21 @@ pub(crate) fn apply_actions(
         }
     }
 
-    let (composition_snapshot, client_id, atom_input, atom_converted, candidate_window) = {
+    let (
+        composition_snapshot,
+        client_id,
+        atom_input,
+        atom_converted,
+        atom_uncertain,
+        candidate_window,
+    ) = {
         let inner = service.inner.borrow();
         (
             inner.composition.clone(),
             inner.client_id,
             inner.atom_input,
             inner.atom_converted,
+            inner.atom_uncertain,
             inner.candidate_window.clone(),
         )
     };
@@ -633,8 +641,7 @@ pub(crate) fn apply_actions(
             edit_actions,
             composition_cell.clone(),
             composition_sink,
-            atom_input,
-            atom_converted,
+            (atom_input, atom_converted, atom_uncertain),
             caret,
         );
         let failed = session.panicked.clone();

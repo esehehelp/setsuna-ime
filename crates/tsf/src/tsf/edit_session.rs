@@ -23,6 +23,7 @@ pub struct ActionEditSession {
     composition_sink: ITfCompositionSink,
     atom_input: u32,
     atom_converted: u32,
+    atom_uncertain: u32,
     /// Where the caret goes in a typing preedit, as a char offset; `None`
     /// for the end.
     caret: Option<usize>,
@@ -37,8 +38,7 @@ impl ActionEditSession {
         actions: Vec<Action>,
         composition: Rc<RefCell<Option<ITfComposition>>>,
         composition_sink: ITfCompositionSink,
-        atom_input: u32,
-        atom_converted: u32,
+        (atom_input, atom_converted, atom_uncertain): (u32, u32, u32),
         caret: Option<usize>,
     ) -> Self {
         Self {
@@ -48,6 +48,7 @@ impl ActionEditSession {
             composition_sink,
             atom_input,
             atom_converted,
+            atom_uncertain,
             caret,
             panicked: Rc::new(Cell::new(false)),
         }
@@ -78,6 +79,7 @@ impl ActionEditSession {
                 Action::UpdateSegments { segments, focus } => {
                     self.update_segments(ec, segments, *focus)?
                 }
+                Action::MarkUncertain { text, ranges } => self.mark_uncertain(ec, text, ranges)?,
                 Action::Commit { text } => self.commit_text(ec, text)?,
                 Action::EndComposition => self.discard_composition(ec)?,
                 // Candidate window show/hide happen via a separate side-channel
@@ -223,6 +225,38 @@ impl ActionEditSession {
                 focused.Collapse(ec, TF_ANCHOR_START)?;
                 focused.ShiftEnd(ec, len as i32, &mut moved, core::ptr::null())?;
                 let _ = self.apply_display_attribute(ec, &focused, self.atom_converted);
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_uncertain(&self, ec: u32, text: &str, ranges: &[(usize, usize)]) -> Result<()> {
+        if self.atom_uncertain == 0 {
+            return Ok(());
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let comp = self.composition.borrow();
+        let Some(ref composition) = *comp else {
+            return Ok(());
+        };
+        let utf16 = |chars: usize| -> i32 {
+            text.chars().take(chars).map(char::len_utf16).sum::<usize>() as i32
+        };
+        unsafe {
+            let whole = composition.GetRange()?;
+            let mut buf = vec![0u16; wide.len() + 1];
+            let mut got = 0u32;
+            whole.GetText(ec, 0, &mut buf, &mut got)?;
+            if buf[..got as usize] != wide[..] {
+                return Ok(());
+            }
+            for &(a, b) in ranges {
+                let r = composition.GetRange()?;
+                let mut moved = 0i32;
+                r.Collapse(ec, TF_ANCHOR_START)?;
+                r.ShiftEnd(ec, utf16(b), &mut moved, core::ptr::null())?;
+                r.ShiftStart(ec, utf16(a), &mut moved, core::ptr::null())?;
+                let _ = self.apply_display_attribute(ec, &r, self.atom_uncertain);
             }
         }
         Ok(())

@@ -523,6 +523,7 @@ pub struct FrontendCfg {
     /// clears the composition (true); false goes from the candidate window
     /// back to the live conversion and clears from there.
     pub escape_to_kana: bool,
+    pub mark_uncertain: bool,
     /// Keep the preedit caret at the start of the composition (fcitx5-mozc's
     /// "preedit cursor position at beginning"). Apps put the candidate
     /// window at the caret, so it then stays put while typing, converting
@@ -694,6 +695,7 @@ impl Default for FrontendCfg {
             live_conversion: None,
             backspace_deletes_shown: true,
             escape_to_kana: true,
+            mark_uncertain: true,
             preedit_cursor_at_start: false,
             mixed_model: None,
             name_dictionary_file: None,
@@ -1308,6 +1310,10 @@ impl Config {
              # shows the kana typed, and Escape again clears (true); false goes\n\
              # from the candidate window back to the live conversion.\n\
              escape_to_kana = true\n\
+             # With live conversion, a pause in typing underlines the parts of\n\
+             # the conversion shown that the converters read otherwise; Tab goes\n\
+             # to the first of them with its candidates. Default true.\n\
+             # mark_uncertain = false\n\
              # fcitx5: keep the preedit caret at the start of the composition,\n\
              # so the candidate window stays put (the caret is then not seen\n\
              # to move while typing). Default false.\n\

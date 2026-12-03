@@ -95,6 +95,7 @@ impl EngineBridge {
             true,
         );
         let starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
+        let scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
         result.candidates = list;
         let current_hira = self.composing.live_reading();
 
@@ -121,9 +122,14 @@ impl EngineBridge {
             }
             self.comp.list_reading = result.reading.clone();
             self.comp.list_starts = starts;
+            self.comp.list_scores = scores;
+            self.comp.corrected_reading = result.corrected_reading.clone();
             self.comp.unfinished = unordered;
             // the conversion of all that is typed: rerank it once typing pauses
             let whole = result.reading == current_hira;
+            self.comp.uncertain = None;
+            self.comp.uncertain_due = (whole && !self.composing.n_pending())
+                .then(|| Instant::now() + super::uncertain::UNCERTAIN_IDLE);
             // one that reads a pending n as ん is what Enter commits; the
             // preview keeps the conversion before it and shows the n, as
             // the next key may make it な (共犯 for きょうはn, then the whole
@@ -219,6 +225,8 @@ impl EngineBridge {
         );
         self.comp.list_reading = result.reading;
         self.comp.list_starts = starts;
+        self.comp.list_scores = scores;
+        self.comp.corrected_reading = result.corrected_reading.clone();
         self.phase = Phase::Converting {
             candidates: list.clone(),
             selected: sel,
@@ -871,7 +879,7 @@ impl EngineBridge {
             return finished;
         }
         let Some(d) = self.comp.deferred.take() else {
-            return Vec::new();
+            return self.uncertain_marks();
         };
         if Instant::now() < d.until {
             self.comp.deferred = Some(d);
@@ -919,6 +927,8 @@ impl EngineBridge {
             true,
         );
         let mut starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
+        self.comp.list_scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
+        self.comp.corrected_reading = result.corrected_reading.clone();
         // the noun end held while typing stays held (the conversion shown
         // goes on first), and Space still finds the model's first
         let held = self.comp.end_held.take();
