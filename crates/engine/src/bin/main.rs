@@ -600,7 +600,7 @@ fn backend_manifest() -> BackendManifest {
                 "string[]",
                 false,
                 "Texts to analyze instead of a conversion (with --analyzer): the response has \
-                 `analyses`, each text's words {surface, start, end, reading?, pos, pos2, alts?, cost}.",
+                 `analyses`, each text's words {surface, start, end, reading?, pos, pos2, cost}.",
             ),
         ],
         response_fields: vec![
@@ -1157,7 +1157,6 @@ mod tests {
                 reading: Some("きょう".into()),
                 pos: "名詞".into(),
                 pos2: "普通名詞".into(),
-                alts: vec![("こんにち".into(), 1348)],
                 cost: 100,
             }]],
             engine_ms: 0.1,
@@ -1165,10 +1164,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(json["analyses"][0][0]["reading"], "きょう");
-        assert_eq!(
-            json["analyses"][0][0]["alts"][0],
-            serde_json::json!(["こんにち", 1348])
-        );
+        assert_eq!(json["analyses"][0][0]["cost"], 100);
         assert!(json.get("error").is_none());
     }
 }

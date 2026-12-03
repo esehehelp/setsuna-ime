@@ -617,13 +617,10 @@ pub const ANALYZER_FAMILY: &str = "lattice_crf";
 #[serde(deny_unknown_fields)]
 pub struct AnalyzerDictionaryArtifact {
     pub path: PathBuf,
-    /// [`DICTIONARY_VIBRATO`] or [`DICTIONARY_PACKED`].
+    /// [`DICTIONARY_PACKED`].
     pub format: String,
 }
 
-/// A vibrato system dictionary, zstd-compressed; its features are columns
-/// the manifest's `features` name.
-pub const DICTIONARY_VIBRATO: &str = "vibrato-zstd";
 /// One in vibrato-packed's layout (`vendor/vibrato-packed`), zstd-compressed;
 /// its features are codes the manifest's `packed` table reads.
 pub const DICTIONARY_PACKED: &str = "vibrato-packed-zstd";
@@ -648,10 +645,6 @@ pub struct PackedCodes {
 pub struct AnalyzeDefaults {
     /// Longest unknown word grouped from one character class (0: no limit).
     pub max_grouping_len: Option<usize>,
-    /// Other readings of a token that cost the path at most this much more.
-    pub alt_max_cost: Option<i32>,
-    /// Other readings per token at most.
-    pub max_alts: Option<usize>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -662,17 +655,8 @@ struct AnalyzerManifestFile {
     #[allow(dead_code)] // checked through the envelope
     model_family: String,
     dictionary: AnalyzerDictionaryArtifact,
-    /// The other readings' table (each surface's entries and the connection
-    /// costs), when the analyzer gives them.
-    #[serde(default)]
-    alternates: Option<PathBuf>,
-    /// A `vibrato-zstd` dictionary's feature columns by name, in order;
-    /// `reading` (hiragana, `*` when unknown) is required.
-    #[serde(default)]
-    features: Option<Vec<String>>,
     /// A `vibrato-packed-zstd` dictionary's codes.
-    #[serde(default)]
-    packed: Option<PackedCodes>,
+    packed: PackedCodes,
     #[serde(default)]
     analyze_defaults: AnalyzeDefaults,
 }
@@ -684,13 +668,10 @@ struct AnalyzerManifestFile {
 pub struct AnalyzerManifest {
     pub manifest_path: PathBuf,
     pub dictionary_path: PathBuf,
-    /// [`DICTIONARY_VIBRATO`] or [`DICTIONARY_PACKED`].
+    /// [`DICTIONARY_PACKED`].
     pub dictionary_format: String,
-    pub alternates_path: Option<PathBuf>,
-    /// A `vibrato-zstd` dictionary's feature columns (empty for a packed one).
-    pub features: Vec<String>,
     /// A `vibrato-packed-zstd` dictionary's codes.
-    pub packed: Option<PackedCodes>,
+    pub packed: PackedCodes,
     pub analyze_defaults: AnalyzeDefaults,
 }
 
@@ -706,57 +687,20 @@ impl AnalyzerManifest {
         );
         let file: AnalyzerManifestFile = serde_json::from_value(value)
             .with_context(|| format!("parse analyzer manifest {}", path.display()))?;
-        match file.dictionary.format.as_str() {
-            DICTIONARY_VIBRATO => {
-                anyhow::ensure!(
-                    file.packed.is_none(),
-                    "manifest {}: codes for a {DICTIONARY_VIBRATO} dictionary",
-                    path.display()
-                );
-                anyhow::ensure!(
-                    file.features
-                        .as_ref()
-                        .is_some_and(|f| f.iter().any(|f| f == "reading")),
-                    "manifest {}: features name no reading",
-                    path.display()
-                );
-            }
-            DICTIONARY_PACKED => {
-                anyhow::ensure!(
-                    file.features.is_none() && file.alternates.is_none(),
-                    "manifest {}: features or alternates for a {DICTIONARY_PACKED} dictionary",
-                    path.display()
-                );
-                anyhow::ensure!(
-                    file.packed.is_some(),
-                    "manifest {}: a {DICTIONARY_PACKED} dictionary without its codes",
-                    path.display()
-                );
-            }
-            other => anyhow::bail!(
-                "manifest {}: unknown dictionary format {other:?}",
-                path.display()
-            ),
-        }
+        anyhow::ensure!(
+            file.dictionary.format == DICTIONARY_PACKED,
+            "manifest {}: dictionary format {:?}, expected {DICTIONARY_PACKED}",
+            path.display(),
+            file.dictionary.format
+        );
         let resolve = |p: &Path, what: &str| file_within(path, p, what);
         Ok(Self {
             manifest_path: path.to_path_buf(),
             dictionary_path: resolve(&file.dictionary.path, "dictionary")?,
             dictionary_format: file.dictionary.format,
-            alternates_path: file
-                .alternates
-                .as_deref()
-                .map(|p| resolve(p, "alternates"))
-                .transpose()?,
-            features: file.features.unwrap_or_default(),
             packed: file.packed,
             analyze_defaults: file.analyze_defaults,
         })
-    }
-
-    /// The column of feature `name`.
-    pub fn feature(&self, name: &str) -> Option<usize> {
-        self.features.iter().position(|f| f == name)
     }
 }
 
@@ -1238,50 +1182,9 @@ mod tests {
     }
 
     #[test]
-    fn analyzer_loads_and_refuses_bad_manifests() {
-        let dir = temp_dir("analyzer");
-        write(&dir, "system.dic.zst", "");
-        write(&dir, "alternates.bin", "");
-        let body = |extra: &str| {
-            format!(
-                r#"{{"schema":"{ANALYZER_SCHEMA}","model_family":"lattice_crf",
-                "dictionary":{{"path":"system.dic.zst","format":"vibrato-zstd"}},
-                "features":["pos1","pos2","cType","cForm","reading","orth"]{extra}}}"#
-            )
-        };
-        let m = write(
-            &dir,
-            "ok.json",
-            &body(r#","alternates":"alternates.bin","analyze_defaults":{"max_alts":8}"#),
-        );
-        let a = AnalyzerManifest::load(&m).unwrap();
-        assert_eq!(a.dictionary_path, dir.join("system.dic.zst"));
-        assert_eq!(a.alternates_path, Some(dir.join("alternates.bin")));
-        assert_eq!(a.feature("reading"), Some(4));
-        assert_eq!(a.analyze_defaults.max_alts, Some(8));
-        let bare = write(&dir, "bare.json", &body(""));
-        assert_eq!(AnalyzerManifest::load(&bare).unwrap().alternates_path, None);
-        for (name, text) in [
-            ("absent.json", body(r#","alternates":"x.bin""#)),
-            ("format.json", body("").replace("vibrato-zstd", "mecab")),
-            ("noreading.json", body("").replace("\"reading\",", "")),
-            ("unknown.json", body(r#","extra":1"#)),
-            ("schema.json", body("").replace("lattice_crf", "ctc_nat")),
-            (
-                "codes.json",
-                body(r#","packed":{"pos":[["名詞","普通名詞"]],"kana":"あ"}"#),
-            ),
-        ] {
-            let m = write(&dir, name, &text);
-            assert!(AnalyzerManifest::load(&m).is_err(), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_packed_analyzer_has_codes_and_no_features() {
+    fn an_analyzer_manifest_is_a_packed_dictionarys() {
         let dir = temp_dir("packed");
         write(&dir, "system.dic.zst", "");
-        write(&dir, "alternates.bin", "");
         let body = |extra: &str| {
             format!(
                 r#"{{"schema":"{ANALYZER_SCHEMA}","model_family":"lattice_crf",
@@ -1292,8 +1195,8 @@ mod tests {
         let m = write(&dir, "ok.json", &body(codes));
         let a = AnalyzerManifest::load(&m).unwrap();
         assert_eq!(a.dictionary_format, DICTIONARY_PACKED);
-        assert!(a.features.is_empty());
-        let p = a.packed.unwrap();
+        assert_eq!(a.dictionary_path, dir.join("system.dic.zst"));
+        let p = a.packed;
         assert_eq!(p.pos[1], ["助詞".to_string(), "係助詞".to_string()]);
         assert_eq!(p.kana, "あい");
         for (name, text) in [
@@ -1305,6 +1208,16 @@ mod tests {
             (
                 "alternates.json",
                 body(&format!(r#"{codes},"alternates":"alternates.bin""#)),
+            ),
+            (
+                "format.json",
+                body(codes).replace(DICTIONARY_PACKED, "vibrato-zstd"),
+            ),
+            ("unknown.json", body(&format!(r#"{codes},"extra":1"#))),
+            ("schema.json", body(codes).replace("lattice_crf", "ctc_nat")),
+            (
+                "absent.json",
+                body(codes).replace("system.dic.zst", "none.zst"),
             ),
         ] {
             let m = write(&dir, name, &text);

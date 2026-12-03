@@ -89,7 +89,6 @@ if ($Analyzer) {
     $a = Get-Item -LiteralPath $Analyzer
     $aj = Get-Content -LiteralPath $a.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
     $names = @($a.Name, $aj.dictionary.path)
-    if ($aj.alternates) { $names += @($aj.alternates) }
     Add-Relative $a.Directory.FullName $names "analyzer/$($a.Directory.Name)"
 }
 

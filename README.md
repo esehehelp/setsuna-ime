@@ -206,7 +206,7 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 |---|---|---|
 | `crates/artifact` | artifact | 各モデルマニフェスト（`*-export-v1`）の読み込み・検証 |
 | `crates/engine` | runtime | CTC-NAT 推論エンジン `setsuna-engine`（library / CLI / daemon / Windows serve） |
-| `crates/analyzer` | runtime | vibrato / vibrato-packed 形態素解析器（`setsuna-engine --analyzer` が保持） |
+| `crates/analyzer` | runtime | vibrato-packed 形態素解析器（`setsuna-engine --analyzer` が保持） |
 | `crates/pipe` | runtime | Windows 共有エンジン用の名前付きパイプ実装 |
 | `crates/ime-core` | platform | 各フロントエンド共通の IME コア（ローマ字・状態機械・英日混在・学習・辞書・後処理・クライアント） |
 | `crates/tsf` / `tsf-shim` / `tsf-reg` | platform | Windows TSF IME DLL・ホットスワップ用シム・登録補助 |
@@ -221,7 +221,7 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 - **プロセス共有（Windows）**: 通常アプリはログインごとに 1 つの共有サーバー（`setsuna-engine serve`）へ名前付きパイプで接続し、モデルや解析器辞書のメモリを共有します（無接続 10 分で終了）。AppContainer（スタートメニュー検索・ストアアプリ）は既存共有エンジンへの接続のみ行い、管理者権限アプリは専用子プロセスを使用します。
 - **マニフェスト駆動ロード**: すべてのモデルは `*.manifest.json` 経由で読み込みます（例は `tests/fixtures/`）。
   - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults` を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作し、ONNX グラフは読み込みません。
-  - **解析器（`neo-ime-analyzer-export-v1`）**: `vibrato-zstd`（通常の vibrato 辞書 + 任意の別読み表 `alternates`）または省メモリな `vibrato-packed-zstd`（`vendor/vibrato-packed` + 符号表 `packed`）。
+  - **解析器（`neo-ime-analyzer-export-v1`）**: 省メモリな `vibrato-packed-zstd` 辞書（`vendor/vibrato-packed` + 符号表 `packed`）。
 
 ---
 
