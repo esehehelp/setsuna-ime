@@ -41,24 +41,20 @@ function Save-Catalog {
     $script:catalog | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:catalogPath -Encoding UTF8
 }
 function New-Fixture {
-    param([string]$Name, [string]$ProposalPath = 'graphs/model.onnx', [string]$Schema = 'neo-ime-ctc-nat-export-v1')
+    param([string]$Name, [string]$ProposalPath = 'graphs/model.safetensors', [string]$Schema = 'neo-ime-ctc-nat-export-v1')
     $script:cache = Join-Path $root "$Name/cache"
     $dir = Join-Path $root $Name
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $script:catalogPath = Join-Path $dir 'catalog.json'
     $manifest = @{
         schema = $Schema
-        proposal = @{ path = $ProposalPath; precision = 'int8'; external_data = @('graphs/weights.bin') }
+        proposal = @{ precision = 'int8'; native = @{ path = $ProposalPath; precision = 'int8' } }
         vocab = 'vocab.tsv'
-        rescore = @{ pairs = 'pairs.bin'; words = 'words.tsv' }
     } | ConvertTo-Json -Depth 5
     $state.payloads = @{
         'bundle/model.manifest.json' = [Text.Encoding]::UTF8.GetBytes($manifest)
-        'bundle/graphs/model.onnx' = [Text.Encoding]::UTF8.GetBytes('tiny-onnx')
-        'bundle/graphs/weights.bin' = [Text.Encoding]::UTF8.GetBytes('tiny-weights')
+        'bundle/graphs/model.safetensors' = [Text.Encoding]::UTF8.GetBytes('tiny-model')
         'bundle/vocab.tsv' = [Text.Encoding]::UTF8.GetBytes('tiny-vocab')
-        'bundle/pairs.bin' = [Text.Encoding]::UTF8.GetBytes('tiny-pairs')
-        'bundle/words.tsv' = [Text.Encoding]::UTF8.GetBytes('tiny-words')
         'bundle/config.json' = [Text.Encoding]::UTF8.GetBytes('{}')
     }
     $files = @($state.payloads.Keys | Sort-Object | ForEach-Object {
@@ -92,13 +88,13 @@ function Invoke-WebRequest {
     if (-not $Uri.StartsWith($prefix)) { throw "unexpected URL: $Uri" }
     $relative = [Uri]::UnescapeDataString($Uri.Substring($prefix.Length))
     if (-not $state.payloads.ContainsKey($relative)) { throw "unexpected artifact: $relative" }
-    if ($relative.EndsWith('.onnx') -and $state.interrupt) {
+    if ($relative.EndsWith('.safetensors') -and $state.interrupt) {
         [IO.File]::WriteAllBytes($OutFile, [byte[]]@(1, 2, 3))
         throw 'interrupted download'
     }
     $bytes = $state.payloads[$relative]
-    if ($relative.EndsWith('.onnx') -and $state.badDownload) {
-        $bytes = [Text.Encoding]::UTF8.GetBytes('bad-onnx!') # same length, different hash
+    if ($relative.EndsWith('.safetensors') -and $state.badDownload) {
+        $bytes = [Text.Encoding]::UTF8.GetBytes('bad-model!') # same length, different hash
     }
     [IO.File]::WriteAllBytes($OutFile, $bytes)
 }
@@ -106,7 +102,7 @@ function Invoke-WebRequest {
 New-Fixture 'fresh'
 $path = @(& $fetch -CacheDir $cache -CatalogPath $catalogPath)
 Assert ($path.Count -eq 1 -and (Test-Path -LiteralPath $path[0])) 'returns exactly one manifest path'
-Assert ($state.requests.Count -eq 7) 'fetches manifest, ONNX, external data, vocabulary, rescore tables and config.json'
+Assert ($state.requests.Count -eq 4) 'fetches manifest, encoder weights, vocabulary and config.json'
 Assert ($path[0] -eq (Join-Path $cache "example/converter/$revision/bundle/model.manifest.json")) 'uses revision-scoped cache'
 foreach ($relative in $state.payloads.Keys) {
     $placed = Join-Path $cache "example/converter/$revision/$relative"
@@ -117,18 +113,18 @@ $state.requests = @()
 $again = & $fetch -CacheDir $cache -CatalogPath $catalogPath
 Assert ($again -eq $path[0] -and $state.requests.Count -eq 0) 'verified cache works fully offline'
 
-$onnx = Join-Path (Split-Path -Parent $path[0]) 'graphs/model.onnx'
-[IO.File]::WriteAllText($onnx, 'bad-onnx!')
+$weights = Join-Path (Split-Path -Parent $path[0]) 'graphs/model.safetensors'
+[IO.File]::WriteAllText($weights, 'bad-model!')
 $state.offline = $false
 $repaired = & $fetch -CacheDir $cache -CatalogPath $catalogPath
-Assert ($state.requests.Count -eq 1 -and $state.requests[0].EndsWith('/graphs/model.onnx')) 'only corrupt cached file is downloaded again'
-Assert ((Get-FileHash -LiteralPath $onnx -Algorithm SHA256).Hash -eq (Get-Hash $state.payloads['bundle/graphs/model.onnx'])) 'corrupt cache is repaired'
+Assert ($state.requests.Count -eq 1 -and $state.requests[0].EndsWith('/graphs/model.safetensors')) 'only corrupt cached file is downloaded again'
+Assert ((Get-FileHash -LiteralPath $weights -Algorithm SHA256).Hash -eq (Get-Hash $state.payloads['bundle/graphs/model.safetensors'])) 'corrupt cache is repaired'
 
 New-Fixture 'interrupted'
 $state.interrupt = $true
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'interrupted download'
 Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.part').Count -eq 0) 'interrupted temporary file is cleaned up'
-Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.onnx').Count -eq 0) 'partial artifact is never published'
+Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.safetensors').Count -eq 0) 'partial artifact is never published'
 $state.interrupt = $false
 $recovered = & $fetch -CacheDir $cache -CatalogPath $catalogPath
 Assert (Test-Path -LiteralPath $recovered) 'retry recovers after interrupted download'
@@ -137,19 +133,19 @@ New-Fixture 'bad-hash'
 $state.badDownload = $true
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'SHA-256 mismatch'
 Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.part').Count -eq 0) 'hash failure cleans temporary file'
-Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.onnx').Count -eq 0) 'hash failure does not publish bad artifact'
+Assert (@(Get-ChildItem -LiteralPath $cache -Recurse -Filter '*.safetensors').Count -eq 0) 'hash failure does not publish bad artifact'
 
 New-Fixture 'bad-size'
-$catalog.variants.int8.files | Where-Object { $_.path.EndsWith('.onnx') } | ForEach-Object { $_.size++ }
+$catalog.variants.int8.files | Where-Object { $_.path.EndsWith('.safetensors') } | ForEach-Object { $_.size++ }
 Save-Catalog
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'size or SHA-256 mismatch'
 
-New-Fixture 'unpinned' 'graphs/not-pinned.onnx'
+New-Fixture 'unpinned' 'graphs/not-pinned.safetensors'
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'unpinned file'
 Assert ($state.requests.Count -eq 1) 'validates every reference before fetching payloads'
 
-foreach ($unsafe in @('../outside.onnx', 'C:/outside.onnx', '/outside.onnx', 'graphs\outside.onnx',
-                       'graphs/file:stream', 'graphs/CON.onnx', 'graphs/file.', 'graphs//file.onnx')) {
+foreach ($unsafe in @('../outside.bin', 'C:/outside.bin', '/outside.bin', 'graphs\outside.bin',
+                       'graphs/file:stream', 'graphs/CON.bin', 'graphs/file.', 'graphs//file.bin')) {
     New-Fixture ([Guid]::NewGuid().ToString('N')) $unsafe
     Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'invalid artifact path'
     Assert ($state.requests.Count -eq 1) "unsafe manifest path rejected before payloads: $unsafe"
@@ -166,7 +162,7 @@ Save-Catalog
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'invalid model catalog'
 Assert ($state.requests.Count -eq 0) 'floating revision rejected before HTTP'
 
-New-Fixture 'unsupported-schema' 'graphs/model.onnx' 'wrong-schema'
+New-Fixture 'unsupported-schema' 'graphs/model.safetensors' 'wrong-schema'
 Assert-Throws { & $fetch -CacheDir $cache -CatalogPath $catalogPath } 'unsupported schema or precision'
 Assert ($state.requests.Count -eq 1) 'schema checked before payloads'
 
@@ -241,7 +237,7 @@ $catalog.repository = 'example/main'
 Save-Catalog
 $other = @(& $fetch -Model Other-v1 -CacheDir $cache -CatalogPath $catalogPath)
 Assert ($other.Count -eq 1 -and $other[0] -eq (Join-Path $cache "example/other/$revision/bundle/model.manifest.json")) '-Model returns the other model in its own revision-scoped cache'
-Assert ($state.requests.Count -eq 7 -and @($state.requests | Where-Object { -not $_.StartsWith($otherPrefix) }).Count -eq 0) '-Model fetches from its repository only'
+Assert ($state.requests.Count -eq 4 -and @($state.requests | Where-Object { -not $_.StartsWith($otherPrefix) }).Count -eq 0) '-Model fetches from its repository only'
 $state.requests = @()
 Assert-Throws { & $fetch -Model Main-v1 -CacheDir $cache -CatalogPath $catalogPath } 'unexpected URL'
 Assert ($state.requests.Count -eq 1 -and $state.requests[0].StartsWith('https://huggingface.co/example/main/')) 'the catalog''s own model by its name'

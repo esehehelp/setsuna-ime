@@ -44,17 +44,14 @@ new_fixture() {
     local proposal=$1 schema=${2:-neo-ime-ctc-nat-export-v1}
     rm -rf "$mirror" "$root/catalog.json"
     mkdir -p "$served/$(dirname "$proposal")"
-    printf 'onnx bytes' >"$served/$proposal"
+    printf 'model bytes' >"$served/$proposal"
     printf '00\t<pad>\n' >"$served/vocab.tsv"
-    printf 'pairs' >"$served/pairs.bin"
-    printf 'words' >"$served/words.tsv"
     printf '{}' >"$served/config.json"
     jq -n --arg s "$schema" --arg p "$proposal" \
-        '{schema: $s, proposal: {path: $p, precision: "int8"}, vocab: "vocab.tsv",
-          rescore: {pairs: "pairs.bin", words: "words.tsv"}}' \
+        '{schema: $s, proposal: {precision: "int8", native: {path: $p, precision: "int8"}}, vocab: "vocab.tsv"}' \
         >"$served/model.int8.manifest.json"
     local files=()
-    for f in model.int8.manifest.json "$proposal" vocab.tsv pairs.bin words.tsv config.json; do
+    for f in model.int8.manifest.json "$proposal" vocab.tsv config.json; do
         files+=("$(jq -n --arg p "$f" --argjson n "$(size "$served/$f")" --arg h "$(sha "$served/$f")" \
             '{path: $p, size: $n, sha256: $h}')")
     done
@@ -72,19 +69,18 @@ edit_catalog() {
 cached=$root/cache/example/converter/$revision
 
 # A fresh download, nested proposal path included.
-new_fixture graphs/model.onnx
+new_fixture graphs/model.safetensors
 out=$(run 2>/dev/null)
 assert "prints the manifest path" [ "$out" = "$cached/model.int8.manifest.json" ]
-assert "downloads the nested proposal" cmp -s "$served/graphs/model.onnx" "$cached/graphs/model.onnx"
+assert "downloads the nested proposal" cmp -s "$served/graphs/model.safetensors" "$cached/graphs/model.safetensors"
 assert "downloads the vocab" cmp -s "$served/vocab.tsv" "$cached/vocab.tsv"
-assert "downloads the rescore tables" cmp -s "$served/words.tsv" "$cached/words.tsv"
 assert "downloads every pinned file (config.json, the Hub's download count)" cmp -s "$served/config.json" "$cached/config.json"
 assert "leaves no staged file" [ -z "$(find "$root/cache" -name '*.part')" ]
 
 # Offline: verified cache files are reused.
 mv "$mirror" "$root/offline"
 out=$(run 2>&1 >/dev/null)
-assert "reuses the verified cache offline" grep -q 'model cache verified: graphs/model.onnx' <<<"$out"
+assert "reuses the verified cache offline" grep -q 'model cache verified: graphs/model.safetensors' <<<"$out"
 mv "$root/offline" "$mirror"
 
 # A damaged cache file is downloaded again.
@@ -94,48 +90,48 @@ assert "replaces a damaged cache file" cmp -s "$served/vocab.tsv" "$cached/vocab
 
 # A download that does not match its pin is refused and leaves nothing.
 rm -rf "$root/cache"
-printf 'tampered!!' >"$served/graphs/model.onnx"
-assert_fails "refuses a mismatching download" "size or SHA-256 mismatch: graphs/model.onnx"
-assert "keeps no mismatching file" [ ! -e "$cached/graphs/model.onnx" ]
+printf 'tampered!!' >"$served/graphs/model.safetensors"
+assert_fails "refuses a mismatching download" "size or SHA-256 mismatch: graphs/model.safetensors"
+assert "keeps no mismatching file" [ ! -e "$cached/graphs/model.safetensors" ]
 assert "keeps no staged file after a mismatch" [ -z "$(find "$root/cache" -name '*.part')" ]
 
 # The whole set is checked before any payload is downloaded.
-new_fixture graphs/model.onnx
+new_fixture graphs/model.safetensors
 rm -rf "$root/cache"
 edit_catalog '.variants.int8.files |= map(select(.path != "vocab.tsv"))'
 assert_fails "refuses an unpinned artifact" "unpinned file: vocab.tsv"
-assert "downloads no payload before the check" [ ! -e "$cached/graphs/model.onnx" ]
+assert "downloads no payload before the check" [ ! -e "$cached/graphs/model.safetensors" ]
 
 # The manifest's schema and precision.
-new_fixture model.onnx other-schema-v1
+new_fixture model.safetensors other-schema-v1
 assert_fails "refuses another schema" "unsupported schema or precision"
 
 # Catalog checks.
-new_fixture model.onnx
+new_fixture model.safetensors
 edit_catalog '.revision = "main"'
 assert_fails "refuses an unpinned revision" "invalid model catalog"
-new_fixture model.onnx
-edit_catalog '.variants.int8.files[1].path = "../model.onnx"'
-assert_fails "refuses a path leaving the artifact" "invalid artifact path: ../model.onnx"
-new_fixture model.onnx
+new_fixture model.safetensors
+edit_catalog '.variants.int8.files[1].path = "../model.safetensors"'
+assert_fails "refuses a path leaving the artifact" "invalid artifact path: ../model.safetensors"
+new_fixture model.safetensors
 edit_catalog '.variants.int8.files[1].sha256 = "abc"'
 assert_fails "refuses a malformed SHA-256" "invalid or duplicate file specification"
-new_fixture model.onnx
+new_fixture model.safetensors
 edit_catalog '.variants.int8.files += [.variants.int8.files[1]]'
 assert_fails "refuses a duplicate file" "invalid or duplicate file specification"
-new_fixture model.onnx
+new_fixture model.safetensors
 assert_fails "refuses a missing variant" "no fp32 variant" --precision fp32
 
 # Another model the catalog pins under `models`, by its name (--model): its
 # own repository, revision and variants; the catalog's own by its name.
-new_fixture graphs/model.onnx
+new_fixture graphs/model.safetensors
 mkdir -p "$mirror/example/other/resolve"
 cp -r "$served" "$mirror/example/other/resolve/"
 edit_catalog '.name = "Main-v1" | .models = {"Other-v1": {repository: "example/other", revision, variants}}
     | .repository = "example/main"'
 out=$(run --model Other-v1 2>/dev/null)
 assert "--model prints the other model's manifest" [ "$out" = "$root/cache/example/other/$revision/model.int8.manifest.json" ]
-assert "--model downloads from its repository" cmp -s "$served/graphs/model.onnx" "$root/cache/example/other/$revision/graphs/model.onnx"
+assert "--model downloads from its repository" cmp -s "$served/graphs/model.safetensors" "$root/cache/example/other/$revision/graphs/model.safetensors"
 assert "--model downloads nothing of the catalog's own" [ ! -e "$root/cache/example/main" ]
 assert_fails "the catalog's own model by its name" "download failed" --model Main-v1
 assert_fails "refuses an unknown model" "has no model Nope-v1" --model Nope-v1

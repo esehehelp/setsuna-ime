@@ -148,9 +148,8 @@ if ! jq -e --arg p "$precision" \
 fi
 # All names remain relative to the manifest, including nested artifact paths.
 manifest_dir=$(dirname "$manifest_rel")
-list=$(jq -r '[.proposal.path // empty, .vocab] + ([.proposal.external_data // empty] | flatten) + [.input_vocab // empty, .crf.path // empty, .rescore.pairs // empty, .rescore.words // empty]
-    + [.proposal.native.path // empty, .ar_decoder.step.path // empty] + ([.ar_decoder.step.external_data // empty] | flatten)
-    + [.ar_decoder.native.path // empty, .corrector.proposal.path // empty, .corrector.proposal.native.path // empty]
+list=$(jq -r '[.proposal.native.path // empty, .vocab, .input_vocab // empty]
+    + [.ar_decoder.native.path // empty, .corrector.proposal.native.path // empty]
     | unique
     | .[] | if type == "string" then . else error("not a string") end' "$manifest_path") ||
     die "manifest lists an invalid artifact path"

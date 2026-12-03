@@ -197,7 +197,7 @@ fn build_session(args: &EngineArgs) -> Result<(EngineSession, &'static str)> {
     let effective = serde_json::json!({
         "manifest": manifest.manifest_path,
         "encoder": manifest.proposal_native_path,
-        "ar_step": manifest.ar_decoder.as_ref().and_then(|a| a.native_path.as_ref()),
+        "ar_step": manifest.ar_decoder.as_ref().map(|a| &a.native_path),
         "corrector": session.corrector().map(|c| c.0),
         // +inf (a corrector with no threshold: never converted first) has no JSON number
         "corrector_threshold": session.corrector().map(|c| c.1).filter(|t| t.is_finite()),

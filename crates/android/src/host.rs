@@ -51,7 +51,7 @@ pub fn export_files(files: &Path) {
 }
 
 /// `config.toml` over what the app supplies, each where config.toml sets
-/// nothing: the engine and ONNX Runtime in the native library directory,
+/// nothing: the engine in the native library directory,
 /// the analyzer, the reading lexicon and the Latin names dictionary under
 /// `data/models`, and the mixed input model in `files/mixed`. The model
 /// itself is found by the engine client in `data/models/onnx`.

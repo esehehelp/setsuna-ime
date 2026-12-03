@@ -181,23 +181,10 @@ if ($manifest.schema -ne 'neo-ime-ctc-nat-export-v1' -or $manifest.proposal.prec
 }
 # All names remain relative to the manifest, including nested artifact paths.
 $manifestDir = Split-Path -Parent $variant.manifest
-$artifacts = @($manifest.proposal.path, $manifest.vocab)
-if ($manifest.proposal.external_data) { $artifacts += @($manifest.proposal.external_data) }
+$artifacts = @($manifest.proposal.native.path, $manifest.vocab)
 if ($manifest.input_vocab) { $artifacts += @($manifest.input_vocab) }
-if ($manifest.crf) { $artifacts += @($manifest.crf.path) }
-foreach ($table in @($manifest.rescore.pairs, $manifest.rescore.words)) { if ($table) { $artifacts += $table } }
-# the engine's own weights; an AR decoder's step; a bundled reading corrector
-if ($manifest.proposal.native) { $artifacts += @($manifest.proposal.native.path) }
-if ($manifest.ar_decoder) {
-    $artifacts += @($manifest.ar_decoder.step.path)
-    if ($manifest.ar_decoder.step.external_data) { $artifacts += @($manifest.ar_decoder.step.external_data) }
-    if ($manifest.ar_decoder.native) { $artifacts += @($manifest.ar_decoder.native.path) }
-}
-if ($manifest.corrector) {
-    $artifacts += @($manifest.corrector.proposal.path)
-    if ($manifest.corrector.proposal.native) { $artifacts += @($manifest.corrector.proposal.native.path) }
-}
-# a graph the package leaves out (its native weights alone) is no file
+if ($manifest.ar_decoder) { $artifacts += @($manifest.ar_decoder.native.path) }
+if ($manifest.corrector) { $artifacts += @($manifest.corrector.proposal.native.path) }
 $artifacts = @($artifacts | Where-Object { $_ } | Select-Object -Unique)
 $relativeFiles = @($artifacts | ForEach-Object {
     Assert-ArtifactPath $_

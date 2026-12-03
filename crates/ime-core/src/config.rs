@@ -307,10 +307,8 @@ pub struct EngineCfg {
     pub model_dir: Option<PathBuf>,
     /// Optional explicit `setsuna-engine.exe` path. Empty = next to the DLL.
     pub engine_exe: Option<PathBuf>,
-    /// Ignored: the ONNX Runtime library an engine before 0.3 loaded. Still
-    /// read, as an earlier install wrote it into config.toml.
-    #[serde(skip_serializing)]
-    pub ort_dylib: Option<PathBuf>,
+    #[serde(default, skip_serializing)]
+    pub ort_dylib: serde::de::IgnoredAny,
     /// Prefix-beam width (1 = greedy).
     pub beam_width: Option<usize>,
     /// Number of candidates returned per request.
@@ -1169,7 +1167,7 @@ impl Config {
              [engine]\n\
              # Model artifact manifest written by export. Edit this to switch\n\
              # models without rebuilding or reinstalling.\n\
-             # model_manifest = \"models/onnx/model.int4.manifest.json\"\n\
+             # model_manifest = \"models/onnx/model.manifest.json\"\n\
              # Alternatively a directory holding exactly one `*.manifest.json`.\n\
              # model_dir = \"models/onnx\"\n\
              # Optional explicit engine daemon executable.\n\
@@ -1555,7 +1553,6 @@ mixed_model = \"C:/p/mixed\"
             Some(PathBuf::from("C:/p/m.manifest.json"))
         );
         assert_eq!(c.engine.engine_exe, Some(PathBuf::from("C:/p/e.exe")));
-        assert_eq!(c.engine.ort_dylib, None);
         // the analyzer is off in mine: it stays off
         assert_eq!(c.engine.analyzer_manifest, None);
         // mixed input turned off stays off

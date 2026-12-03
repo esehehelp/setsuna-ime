@@ -177,7 +177,7 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 - **計測条件**:
   - 一致率は変換エンジン単体（ビーム幅 20、内蔵推論エンジン）での完全一致率です。実際の IME ではこれに読み辞書による候補補完が加わります。
   - `Diphylleia-v1.0-flash` は自己回帰デコーダーの探索打ち切り幅 8（既定値）で計測しています。
-  - サイズはエンジンが読み込む重みファイルの合計容量です（内蔵推論用の重みのみで ONNX グラフは含みません）。
+  - サイズはエンジンが読み込む重みファイルの合計容量です。
   - 速度は AJIMEE の 200 文を 1 スレッドで変換したときの中央値（2 回計測の範囲）です。
   - 参考の `zenz-v3.2-small` は llama.cpp で 1 スレッド・ビーム幅 5・直前文脈 40 文字までの条件で計測しており、速度は AJIMEE 1 件あたりの中央値です（計測条件が異なります）。
 
@@ -220,7 +220,7 @@ Gboard 風の日本語 QWERTY キーボード（数字行付き）に加え、�
 
 - **プロセス共有（Windows）**: 通常アプリはログインごとに 1 つの共有サーバー（`setsuna-engine serve`）へ名前付きパイプで接続し、モデルや解析器辞書のメモリを共有します（無接続 10 分で終了）。AppContainer（スタートメニュー検索・ストアアプリ）は既存共有エンジンへの接続のみ行い、管理者権限アプリは専用子プロセスを使用します。
 - **マニフェスト駆動ロード**: すべてのモデルは `*.manifest.json` 経由で読み込みます（例は `tests/fixtures/`）。
-  - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults` を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作し、ONNX グラフは読み込みません。
+  - **変換モデル（`neo-ime-ctc-nat-export-v1`）**: 内蔵推論エンジン用の重み（`proposal.native`、AR デコーダー付きモデルでは `ar_decoder.native`）・語彙・special token ID・`decode_defaults` を持ちます。推論は Rust 独自実装（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX / 汎用フォールバック、全経路で同一の整数演算結果）で動作します。
   - **解析器（`neo-ime-analyzer-export-v1`）**: 省メモリな `vibrato-packed-zstd` 辞書（`vendor/vibrato-packed` + 符号表 `packed`）。
 
 ---

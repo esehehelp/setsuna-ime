@@ -211,12 +211,9 @@ impl ProposalRunner {
         Ok(())
     }
 
-    /// Forward proposal ONNX. Beam decoding keeps each frame's top-k
+    /// The encoder's forward pass. Beam decoding keeps each frame's top-k
     /// log-probs and blank; greedy decoding needs only the argmax token ID.
-    /// Returns input_len = T (no padding rows). Dynamic ONNX artifacts
-    /// are fed at actual length. Legacy fixed-shape artifacts are fed at their
-    /// declared sequence length, then sliced back to `actual` frames after
-    /// forward.
+    /// Returns input_len = T (no padding rows).
     pub fn run(
         &mut self,
         tokenizer: &SharedCharTokenizer,

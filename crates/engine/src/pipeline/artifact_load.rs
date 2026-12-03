@@ -1,7 +1,6 @@
 //! Artifact load: the vocab and the weights a CTC-NAT manifest names for the engine's own implementation: the
 //! encoder's (`proposal.native`), and for a model with an AR decoder (manifest `ar_decoder`) its step's
-//! (`ar_decoder.native`). The graphs the manifest also names (ONNX) are not read: a package without those weights
-//! is refused.
+//! (`ar_decoder.native`).
 
 use anyhow::{Context, Result};
 use setsuna_artifact::CtcNatManifest;
@@ -31,13 +30,7 @@ pub fn load(manifest: &CtcNatManifest) -> Result<(SharedCharTokenizer, Model)> {
             .with_context(|| format!("load input vocab {}", input.display()))?;
     }
 
-    let path = manifest.proposal_native_path.as_ref().with_context(|| {
-        format!(
-            "manifest {} names no weights for the engine's own encoder (proposal.native): this engine runs no ONNX \
-             graph, the model's package must carry them",
-            manifest.manifest_path.display()
-        )
-    })?;
+    let path = &manifest.proposal_native_path;
     let encoder = NativeEncoder::load(path)?;
     let c = encoder.config();
     let ar = manifest
@@ -100,12 +93,7 @@ pub fn load(manifest: &CtcNatManifest) -> Result<(SharedCharTokenizer, Model)> {
     let model = match &manifest.ar_decoder {
         None => Model::Ctc(ProposalRunner::new(encoder).with_logit_ids(manifest.logit_ids.clone())),
         Some(a) => {
-            let path = a.native_path.as_ref().with_context(|| {
-                format!(
-                    "manifest {} names no weights for the engine's own AR step (ar_decoder.native)",
-                    manifest.manifest_path.display()
-                )
-            })?;
+            let path = &a.native_path;
             let step = NativeDecoder::load(path)?;
             let c = &step.config;
             anyhow::ensure!(

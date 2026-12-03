@@ -538,10 +538,8 @@ function Get-ManifestFiles {
     } catch {
         return @()
     }
-    @($j.proposal.path, $j.proposal.external_data, $j.proposal.native.path, $j.vocab, $j.input_vocab, $j.crf.path,
-      $j.rescore.pairs, $j.rescore.words, $j.ar_decoder.step.path, $j.ar_decoder.step.external_data,
-      $j.ar_decoder.native.path, $j.corrector.proposal.path, $j.corrector.proposal.native.path,
-      $j.weights.path, $j.tokenizer.path, $j.dictionary.path, $j.alternates) |
+    @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
+      $j.corrector.proposal.native.path, $j.dictionary.path) |
         ForEach-Object { $_ } | Where-Object { $_ -is [string] -and $_ }
 }
 
@@ -889,25 +887,10 @@ if (-not (Test-Path -LiteralPath $Manifest)) {
 }
 $ManifestItem = Get-Item -LiteralPath $Manifest
 $ManifestJson = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
-$ArtifactFiles = @($ManifestJson.proposal.path, $ManifestJson.vocab)
-if ($ManifestJson.proposal.external_data) { $ArtifactFiles += @($ManifestJson.proposal.external_data) }
+$ArtifactFiles = @($ManifestJson.proposal.native.path, $ManifestJson.vocab)
 if ($ManifestJson.input_vocab) { $ArtifactFiles += @($ManifestJson.input_vocab) }
-if ($ManifestJson.crf) { $ArtifactFiles += @($ManifestJson.crf.path) }
-# the candidates' rescoring tables
-if ($ManifestJson.rescore.pairs) { $ArtifactFiles += @($ManifestJson.rescore.pairs) }
-if ($ManifestJson.rescore.words) { $ArtifactFiles += @($ManifestJson.rescore.words) }
-# the engine's own weights; an AR decoder's step; a bundled reading corrector
-if ($ManifestJson.proposal.native) { $ArtifactFiles += @($ManifestJson.proposal.native.path) }
-if ($ManifestJson.ar_decoder) {
-    $ArtifactFiles += @($ManifestJson.ar_decoder.step.path)
-    if ($ManifestJson.ar_decoder.step.external_data) { $ArtifactFiles += @($ManifestJson.ar_decoder.step.external_data) }
-    if ($ManifestJson.ar_decoder.native) { $ArtifactFiles += @($ManifestJson.ar_decoder.native.path) }
-}
-if ($ManifestJson.corrector) {
-    $ArtifactFiles += @($ManifestJson.corrector.proposal.path)
-    if ($ManifestJson.corrector.proposal.native) { $ArtifactFiles += @($ManifestJson.corrector.proposal.native.path) }
-}
-# a graph the package leaves out (its native weights alone) is no file
+if ($ManifestJson.ar_decoder) { $ArtifactFiles += @($ManifestJson.ar_decoder.native.path) }
+if ($ManifestJson.corrector) { $ArtifactFiles += @($ManifestJson.corrector.proposal.native.path) }
 $ArtifactFiles = @($ArtifactFiles | Where-Object { $_ } | Select-Object -Unique)
 foreach ($rel in $ArtifactFiles) {
     Assert-InsideDir -Rel $rel -Dir $ManifestItem.Directory.FullName -What 'manifest'
@@ -968,9 +951,7 @@ if ($Corrector) {
     }
     # a CTC-NAT manifest: every file it names, as the model's
     $CorrectorJson = Get-Content -LiteralPath $Corrector -Raw -Encoding UTF8 | ConvertFrom-Json
-    $CorrectorFiles = @($CorrectorJson.proposal.path, $CorrectorJson.vocab)
-    if ($CorrectorJson.proposal.external_data) { $CorrectorFiles += @($CorrectorJson.proposal.external_data) }
-    if ($CorrectorJson.proposal.native) { $CorrectorFiles += @($CorrectorJson.proposal.native.path) }
+    $CorrectorFiles = @($CorrectorJson.proposal.native.path, $CorrectorJson.vocab)
     if ($CorrectorJson.input_vocab) { $CorrectorFiles += @($CorrectorJson.input_vocab) }
     $CorrectorFiles = @($CorrectorFiles | Where-Object { $_ } | Select-Object -Unique)
     foreach ($f in $CorrectorFiles) {
@@ -1353,8 +1334,8 @@ Write-Log INFO "registered Uninstall entry: $UninstReg"
 # starts the engine it names; an app left idle keeps the engine it had, with
 # the model and the analyzer that one loaded, as long as the app runs. Those
 # engines stop here, and only they (never an app): this session's
-# setsuna-engine processes from Setsuna's directories whose binary, model,
-# analyzer or ONNX Runtime is not what was installed. An app whose IME used
+# setsuna-engine processes from Setsuna's directories whose binary, model
+# or analyzer is not what was installed. An app whose IME used
 # one starts the new engine before it converts again (its client tries a
 # broken pipe once more anyway), and their files go with the rest below.
 function Stop-ReplacedEngines {

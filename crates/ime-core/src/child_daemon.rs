@@ -961,8 +961,6 @@ mod tests {
             ]
         );
         let cfg = EngineCfg {
-            // an earlier install's, ignored
-            ort_dylib: Some(PathBuf::from("ort/onnxruntime.dll")),
             beam_width: Some(20),
             symbol_split: Some(true),
             symbol_token: Some(true),
@@ -1232,8 +1230,8 @@ mod tests {
     #[test]
     fn explicit_manifest_and_model_dir() {
         let t = TempDir::new("explicit");
-        let m = t.touch("a/model.int4.manifest.json");
-        t.touch("a/model.int4.onnx");
+        let m = t.touch("a/model.manifest.json");
+        t.touch("a/model.encoder.safetensors");
         let cfg = EngineCfg {
             model_manifest: Some(m.clone()),
             model_dir: Some(t.0.join("elsewhere")),
@@ -1262,7 +1260,7 @@ mod tests {
         assert!(resolve_manifest(&cfg, None, no_env).is_err());
         t.touch("model.fp32.manifest.json");
         assert!(resolve_manifest(&cfg, None, no_env).unwrap().is_some());
-        t.touch("model.int4.manifest.json");
+        t.touch("model.manifest.json");
         let err = resolve_manifest(&cfg, None, no_env).unwrap_err();
         assert!(err.contains("2 manifests"), "{err}");
     }
@@ -1281,7 +1279,7 @@ mod tests {
             resolve_manifest(&EngineCfg::default(), None, dir_env),
             Ok(Some(m))
         );
-        let installed = t.touch("dll/models/onnx/model.int4.manifest.json");
+        let installed = t.touch("dll/models/onnx/model.manifest.json");
         assert_eq!(
             resolve_manifest(&EngineCfg::default(), Some(&t.0.join("dll")), no_env),
             Ok(Some(installed))

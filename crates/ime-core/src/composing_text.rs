@@ -352,7 +352,7 @@ impl ComposingText {
         self.raw.is_empty()
     }
 
-    /// Completed hiragana portion (used as the ONNX model's reading input
+    /// Completed hiragana portion (used as the model's reading input
     /// during live conversion — pending romaji is excluded on purpose).
     pub fn hiragana(&self) -> &str {
         &self.hiragana
@@ -804,7 +804,7 @@ impl ComposingText {
 
     /// Flush pending `n` as ん and return the full hiragana text, leaving
     /// the buffer otherwise in place for potential further editing (callers
-    /// can `reset()` themselves). Used by the conversion path so the ONNX
+    /// can `reset()` themselves). Used by the conversion path so the
     /// model sees a clean reading even if the user pressed Space before
     /// typing the final vowel.
     pub fn commit_reading(&mut self) -> String {

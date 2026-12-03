@@ -76,9 +76,8 @@ function Add-Relative {
 
 $m = Get-Item -LiteralPath $Manifest
 $j = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-$names = @($m.Name, $j.proposal.path, $j.vocab, $j.input_vocab, $j.rescore.pairs, $j.rescore.words)
-if ($j.proposal.external_data) { $names += @($j.proposal.external_data) }
-if ($j.crf) { $names += $j.crf.path }
+$names = @($m.Name, $j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
+           $j.corrector.proposal.native.path)
 Add-Relative $m.Directory.FullName $names 'onnx'
 
 if ($Lexicon) {
