@@ -8,16 +8,19 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE,
+    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SDDL_REVISION_1, SE_KERNEL_OBJECT,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
 };
 use windows_sys::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, RevertToSelf, TokenElevation,
@@ -26,8 +29,8 @@ use windows_sys::Win32::Security::{
     TOKEN_QUERY, TOKEN_USER,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX,
+    CreateFileW, ReadFile, WriteFile, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, ImpersonateNamedPipeClient,
@@ -858,16 +861,63 @@ mod tests {
         let missing = Pipe::open(&format!("{name}-missing")).err().expect("none");
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
     }
+
+    #[test]
+    fn the_login_key_is_made_once_and_read_after() {
+        let user = user_sid().unwrap();
+        let dir = pipe_dir().unwrap();
+        let _ = std::fs::remove_file(dir.join("key"));
+        assert_eq!(
+            login_key(&user, false).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        let key = login_key(&user, true).unwrap();
+        assert_eq!(key.len(), 32);
+        assert_eq!(login_key(&user, false).unwrap(), key);
+        assert_eq!(login_key(&user, true).unwrap(), key);
+        std::fs::write(dir.join("key"), "broken").unwrap();
+        assert!(login_key(&user, false).is_err());
+        let again = login_key(&user, true).unwrap();
+        assert_ne!(again, key);
+        assert_eq!(login_key(&user, false).unwrap(), again);
+        assert!(std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    #[test]
+    fn a_proof_names_its_server_and_goes_with_it() {
+        let user = user_sid().unwrap();
+        let name = format!(r"\\.\pipe\setsuna-engine-proof-{}", std::process::id());
+        assert_eq!(proof_pid(&name), None);
+        let path = write_proof(&name, &user).unwrap();
+        assert_eq!(proof_pid(&name), Some(std::process::id()));
+        std::fs::write(&path, "1").unwrap();
+        remove_proof(&path);
+        assert_eq!(proof_pid(&name), Some(1));
+        write_proof(&name, &user).unwrap();
+        assert_eq!(proof_pid(&name), Some(std::process::id()));
+        remove_proof(&path);
+        assert!(!path.exists());
+        let stale = path.with_file_name("setsuna-engine-stale.pid");
+        std::fs::write(&stale, "4294967295").unwrap();
+        let path = write_proof(&name, &user).unwrap();
+        assert!(!stale.exists());
+        remove_proof(&path);
+        assert_eq!(proof_path(r"\\.\pipe\.."), None);
+        assert_eq!(proof_path(r"\\.\pipe\"), None);
+    }
 }
 
 /// Whether a client may talk to the server it connected to (after its
 /// owner check): the server is `exe` at medium integrity or above
 /// ([`Pipe::server_is`]), or this client, in an AppContainer, cannot look
 /// and takes what its user's pipe gives.
-pub fn trust_server(pipe: &Pipe, exe: &Path) -> io::Result<()> {
+pub fn trust_server(pipe: &Pipe, exe: &Path, name: &str) -> io::Result<()> {
     let ok = match pipe.server_is(exe)? {
         Some(ok) => ok,
-        None => is_app_container().unwrap_or(false),
+        None => is_app_container().unwrap_or(false) && proof_pid(name) == Some(pipe.server_pid()?),
     };
     if ok {
         return Ok(());
@@ -875,11 +925,169 @@ pub fn trust_server(pipe: &Pipe, exe: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::PermissionDenied,
         format!(
-            "the pipe's server (pid {}) is not {} at medium integrity",
+            "the pipe's server (pid {}) is not {} at medium integrity, nor the server its proof names",
             pipe.server_pid().unwrap_or(0),
             exe.display()
         ),
     ))
+}
+
+pub fn pipe_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join(format!("setsuna-pipe-dir-{}", std::process::id())));
+    }
+    let profile = std::env::var_os("USERPROFILE").filter(|p| !p.is_empty())?;
+    Some(
+        PathBuf::from(profile)
+            .join("AppData")
+            .join("Local")
+            .join("setsuna-ime")
+            .join("pipe"),
+    )
+}
+
+pub fn login_key(user_sid: &str, create: bool) -> io::Result<String> {
+    let dir =
+        pipe_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no USERPROFILE"))?;
+    let path = dir.join("key");
+    if let Some(key) = read_key(&path) {
+        return Ok(key);
+    }
+    if !create {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no login key at {}", path.display()),
+        ));
+    }
+    std::fs::create_dir_all(&dir)?;
+    let mut bytes = [0u8; 16];
+    random(&mut bytes)?;
+    let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!("key.{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    write_for_app_containers(&tmp, key.as_bytes(), user_sid)?;
+    if std::fs::hard_link(&tmp, &path).is_err() && read_key(&path).is_none() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+    let _ = std::fs::remove_file(&tmp);
+    read_key(&path).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("no login key at {}", path.display()),
+        )
+    })
+}
+
+fn read_key(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let key = text.trim();
+    (key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string())
+}
+
+fn random(buf: &mut [u8]) -> io::Result<()> {
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::other(format!("BCryptGenRandom: {status:#x}")));
+    }
+    Ok(())
+}
+
+fn write_for_app_containers(path: &Path, bytes: &[u8], user_sid: &str) -> io::Result<()> {
+    use std::io::Write;
+    let sddl = format!("D:P(A;;FA;;;{user_sid})(A;;FA;;;SY)(A;;FR;;;AC)(A;;FR;;;S-1-15-2-2)");
+    let wide_path: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut file = unsafe {
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide(&sddl).as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let handle = CreateFileW(
+            wide_path.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            &sa,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        let err = io::Error::last_os_error();
+        LocalFree(sd);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(err);
+        }
+        std::fs::File::from_raw_handle(handle)
+    };
+    if let Err(e) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn proof_path(pipe_name: &str) -> Option<PathBuf> {
+    let leaf = pipe_name
+        .rsplit('\\')
+        .next()
+        .filter(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))?;
+    Some(pipe_dir()?.join(format!("{leaf}.pid")))
+}
+
+fn proof_at(path: &Path) -> Option<u32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+pub fn proof_pid(pipe_name: &str) -> Option<u32> {
+    proof_at(&proof_path(pipe_name)?)
+}
+
+pub fn write_proof(pipe_name: &str, user_sid: &str) -> io::Result<PathBuf> {
+    let path = proof_path(pipe_name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no place for the proof"))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    write_for_app_containers(&tmp, std::process::id().to_string().as_bytes(), user_sid)?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(entries) = path.parent().and_then(|d| std::fs::read_dir(d).ok()) {
+        for e in entries.flatten() {
+            let other = e.path();
+            let is_proof = other.extension().is_some_and(|x| x == "pid");
+            if is_proof && other != path && proof_at(&other).is_none_or(|pid| !is_running(pid)) {
+                let _ = std::fs::remove_file(&other);
+            }
+        }
+    }
+    Ok(path)
+}
+
+pub fn remove_proof(path: &Path) {
+    if proof_at(path) == Some(std::process::id()) {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// The integrity level (the mandatory label's RID) of `token`.

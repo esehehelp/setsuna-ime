@@ -55,7 +55,7 @@ pub(crate) fn connect(
                 // any process of the user can add an instance of the name:
                 // the server must be the exe this client starts, not a
                 // low-integrity one
-                win::trust_server(&pipe, &target.exe)?;
+                win::trust_server(&pipe, &target.exe, &target.name)?;
                 // the server sends its ready line once its model is up
                 let mut reader = BufReader::new(pipe);
                 let mut line = String::new();

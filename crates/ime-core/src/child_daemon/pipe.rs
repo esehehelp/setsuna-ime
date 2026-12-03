@@ -178,9 +178,11 @@ fn target(
     start: bool,
 ) -> io::Result<PipeTarget> {
     let user = win::user_sid()?;
+    let key = win::login_key(&user, start)?;
     let flags = decode_flags(cfg);
     let name = engine_pipe_name(
         &user,
+        &key,
         &std::fs::canonicalize(manifest)?,
         &exe_identity(exe)?,
         &flags,

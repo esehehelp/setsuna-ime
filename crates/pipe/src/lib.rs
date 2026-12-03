@@ -31,15 +31,29 @@ pub const PROTOCOL: u32 = 1;
 /// `\\.\pipe\setsuna-engine-<128-bit hex>` of the user, the conversion
 /// model's manifest (canonical), the engine binary ([`exe_identity`]) and
 /// the decode flags the server is started with (each as passed, in order).
-pub fn engine_pipe_name(user: &str, manifest: &Path, exe: &str, flags: &[String]) -> String {
-    name_of("setsuna-engine", user, manifest, exe, flags)
+pub fn engine_pipe_name(
+    user: &str,
+    key: &str,
+    manifest: &Path,
+    exe: &str,
+    flags: &[String],
+) -> String {
+    name_of("setsuna-engine", user, key, manifest, exe, flags)
 }
 
-fn name_of(service: &str, user: &str, manifest: &Path, exe: &str, options: &[String]) -> String {
+fn name_of(
+    service: &str,
+    user: &str,
+    key: &str,
+    manifest: &Path,
+    exe: &str,
+    options: &[String],
+) -> String {
     let mut text = vec![
         format!("{service}-pipe"),
         format!("protocol {PROTOCOL}"),
         user.to_string(),
+        key.to_string(),
         manifest.to_string_lossy().to_lowercase(),
         exe.to_string(),
     ];
@@ -82,29 +96,39 @@ mod tests {
 
     #[test]
     fn engine_name_is_pinned_and_counts_every_field() {
-        let (user, manifest) = (
+        let (user, key, manifest) = (
             "S-1-5-21-1-2-3-1001",
+            "00112233445566778899aabbccddeeff",
             Path::new(r"C:\models\converter\m.manifest.json"),
         );
         let exe = r"c:\setsuna-ime\setsuna-engine.exe|1460736|1760000000000000000";
         let flags = |f: &[&str]| f.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let base = engine_pipe_name(user, manifest, exe, &flags(&["--emit-alignment"]));
+        let base = engine_pipe_name(user, key, manifest, exe, &flags(&["--emit-alignment"]));
         // the server and every client build compute this, across releases: a
         // change here splits servers between builds, so with PROTOCOL raised only
         assert_eq!(
             base,
-            r"\\.\pipe\setsuna-engine-d3473825cc2171d7ca70f91ccb1a7cb6"
+            r"\\.\pipe\setsuna-engine-bfabb2f502a3a715b91d56cd1d74f832"
         );
         for other in [
-            engine_pipe_name(user, manifest, exe, &flags(&[])),
+            engine_pipe_name(user, key, manifest, exe, &flags(&[])),
             engine_pipe_name(
                 user,
+                key,
                 manifest,
                 exe,
                 &flags(&["--emit-alignment", "--beam-width=20"]),
             ),
             engine_pipe_name(
                 "S-1-5-21-1-2-3-1002",
+                key,
+                manifest,
+                exe,
+                &flags(&["--emit-alignment"]),
+            ),
+            engine_pipe_name(
+                user,
+                "ffeeddccbbaa99887766554433221100",
                 manifest,
                 exe,
                 &flags(&["--emit-alignment"]),
@@ -114,7 +138,7 @@ mod tests {
         }
         let upper = Path::new(r"C:\MODELS\converter\M.manifest.json");
         assert_eq!(
-            engine_pipe_name(user, upper, exe, &flags(&["--emit-alignment"])),
+            engine_pipe_name(user, key, upper, exe, &flags(&["--emit-alignment"])),
             base
         );
     }
