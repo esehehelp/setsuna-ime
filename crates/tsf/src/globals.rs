@@ -15,8 +15,6 @@ use windows::Win32::Foundation::HMODULE;
 /// registered in this DLL's place: `setsuna_tsf_reg::IME`).
 #[cfg(target_os = "windows")]
 pub const CLSID_SETSUNA_TEXT_SERVICE: GUID = setsuna_tsf_reg::IME.clsid;
-#[cfg(target_os = "windows")]
-pub const GUID_SETSUNA_PROFILE: GUID = setsuna_tsf_reg::IME.profile;
 
 /// Preedit input display attribute (dotted underline).
 /// `{849A1339-948F-4836-96EB-7E87FFBE2051}`

@@ -33,7 +33,7 @@ use crate::globals::{
 use crate::keymap::{OnOff, OnOffKeys};
 use crate::tsf::mode::{self, ModeItem, ModeState};
 use crate::tsf::mode_popup::ModePopup;
-use crate::ui::{self, CandidateUi};
+use crate::ui::gdi_window::GdiCandidateUi;
 use setsuna_core::child_daemon;
 use setsuna_core::config::{AppCfg, Config};
 use setsuna_core::engine_bridge::EngineBridge;
@@ -100,10 +100,7 @@ pub(crate) struct Inner {
     /// identical, which shows up as visible flicker.
     pub(crate) last_preedit: String,
     /// Floating candidate window. None until ActivateEx creates one.
-    /// Held behind the `CandidateUi` trait so the GDI popup
-    /// (`ui::gdi_window::GdiCandidateUi`) can be swapped for a future
-    /// Direct2D / WinUI / Tauri impl without touching the TIP plumbing.
-    pub(crate) candidate_window: Option<Rc<RefCell<Box<dyn CandidateUi>>>>,
+    pub(crate) candidate_window: Option<Rc<RefCell<GdiCandidateUi>>>,
     /// Configurable symbol outputs keyed by names such as `slash` or
     /// `shift_8`.
     pub(crate) symbols: BTreeMap<String, String>,
@@ -790,8 +787,7 @@ impl SetsunaTextService_Impl {
             let inner = self.inner.borrow();
             (inner.candidate_window.is_none() || inner.window_made.as_ref() != Some(&window_key))
                 .then(|| {
-                    let w: Rc<RefCell<Box<dyn CandidateUi>>> =
-                        Rc::new(RefCell::new(ui::default_ui(&cfg)));
+                    let w = Rc::new(RefCell::new(GdiCandidateUi::new(&cfg)));
                     let hwnd_raw = notify_hwnd.0 as isize;
                     w.borrow_mut()
                         .set_on_select(Box::new(move |index: usize| unsafe {

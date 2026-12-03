@@ -1,7 +1,4 @@
-//! `CandidateUi` adapter wrapping the in-process GDI `CandidateWindow`
-//! (`tsf/candidate_window.rs`), drawn as `[ui.candidate_window]` says.
-
-use super::{Anchor, CandidateUi};
+use super::Anchor;
 use crate::tsf::candidate_window::CandidateWindow;
 
 /// In-process GDI candidate popup. Owns a `CandidateWindow` and tracks
@@ -25,8 +22,8 @@ impl GdiCandidateUi {
     }
 }
 
-impl CandidateUi for GdiCandidateUi {
-    fn show(&mut self, candidates: &[String], selected: usize, anchor: Anchor) {
+impl GdiCandidateUi {
+    pub fn show(&mut self, candidates: &[String], selected: usize, anchor: Anchor) {
         // placed by its new size before it is shown: no flash where it was
         if let Some(caret) = anchor {
             self.inner.set_anchor(caret);
@@ -36,14 +33,14 @@ impl CandidateUi for GdiCandidateUi {
         self.suggesting = false;
     }
 
-    fn hide(&mut self) {
+    pub fn hide(&mut self) {
         self.inner.hide();
         self.inner.set_status("");
         self.visible = false;
         self.suggesting = false;
     }
 
-    fn show_suggestions(&mut self, list: &[String], anchor: Anchor) {
+    pub fn show_suggestions(&mut self, list: &[String], anchor: Anchor) {
         if let Some(caret) = anchor {
             self.inner.set_anchor(caret);
         }
@@ -52,27 +49,27 @@ impl CandidateUi for GdiCandidateUi {
         self.suggesting = true;
     }
 
-    fn is_suggesting(&self) -> bool {
+    pub fn is_suggesting(&self) -> bool {
         self.visible && self.suggesting
     }
 
-    fn is_visible(&self) -> bool {
+    pub fn is_visible(&self) -> bool {
         self.visible
     }
 
-    fn set_on_select(&mut self, on_select: Box<dyn Fn(usize)>) {
+    pub fn set_on_select(&mut self, on_select: Box<dyn Fn(usize)>) {
         self.inner.set_on_select(on_select);
     }
 
-    fn set_status(&mut self, status: &str) {
+    pub fn set_status(&mut self, status: &str) {
         self.inner.set_status(status);
     }
 
-    fn set_on_pin(&mut self, on_pin: Box<dyn Fn(usize)>) {
+    pub fn set_on_pin(&mut self, on_pin: Box<dyn Fn(usize)>) {
         self.inner.set_on_pin(on_pin);
     }
 
-    fn set_marks(&mut self, marks: &[usize]) {
+    pub fn set_marks(&mut self, marks: &[usize]) {
         self.inner.set_marks(marks);
     }
 }
