@@ -449,14 +449,19 @@ pub fn insert(reading: &str, candidates: Vec<String>, generated: Vec<String>) ->
     if generated.is_empty() {
         return candidates;
     }
-    let mut out: Vec<String> = candidates
-        .into_iter()
-        .filter(|c| !generated.contains(c))
-        .collect();
     let kana = [
         reading.to_string(),
         crate::kana_candidates::to_katakana(reading),
     ];
+    let top = candidates.first().filter(|c| !kana.contains(c)).cloned();
+    let generated: Vec<String> = generated
+        .into_iter()
+        .filter(|g| Some(g) != top.as_ref())
+        .collect();
+    let mut out: Vec<String> = candidates
+        .into_iter()
+        .filter(|c| !generated.contains(c))
+        .collect();
     let at = out
         .iter()
         .rposition(|c| kana.contains(c))
@@ -676,5 +681,23 @@ mod tests {
         assert_eq!(&c[..4], ["今日", "京", "きょう", "キョウ"]);
         assert_eq!(&c[4..], date);
         assert_eq!(HashSet::<_>::from_iter(c.iter()).len(), c.len());
+    }
+
+    #[test]
+    fn a_conversion_first_stays_first_among_the_dates_that_name_it() {
+        let date = candidates("げつようび", &now());
+        assert!(date.contains(&"月曜日".to_string()));
+        let list = vec!["月曜日".into(), "月曜び".into(), "げつようび".into()];
+        let c = insert("げつようび", list, date.clone());
+        assert_eq!(&c[..3], ["月曜日", "月曜び", "げつようび"]);
+        let rest: Vec<&String> = date.iter().filter(|d| *d != "月曜日").collect();
+        assert_eq!(c[3..].iter().collect::<Vec<_>>(), rest);
+        let typed = insert(
+            "げつようび",
+            vec!["げつようび".into(), "月曜日".into()],
+            date.clone(),
+        );
+        assert_eq!(typed[0], "げつようび");
+        assert_eq!(&typed[1..], date);
     }
 }

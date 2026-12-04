@@ -2020,6 +2020,34 @@ fn date_time_candidates_work_without_a_model_including_short_readings() {
 }
 
 #[test]
+fn a_weekday_converts_to_the_model_s_first_ahead_of_its_dates() {
+    for (typed, reading, top, next) in [
+        ("getuyoubi", "げつようび", "月曜日", "月曜び"),
+        ("kayoubi", "かようび", "火曜日", "かよう日"),
+    ] {
+        let (mut bridge, mock) = bridge_with_mock();
+        type_str(&mut bridge, typed);
+        mock.set_result(reading, &[top, next]);
+        bridge.apply_async_result();
+        let out = bridge.handle_space();
+        assert_eq!(preedit(&out.actions).as_deref(), Some(top), "{typed}");
+        let list = match &out.actions[1] {
+            Action::ShowCandidates { list, .. } => list.clone(),
+            _ => panic!("no candidate list"),
+        };
+        assert_eq!(list.iter().filter(|c| *c == top).count(), 1, "{typed}");
+        let now = bridge.comp.date_time_now.unwrap();
+        assert!(crate::date_time::candidates(reading, &now)
+            .iter()
+            .all(|c| list.contains(c)));
+        assert_eq!(
+            bridge.handle_enter().actions[0],
+            Action::Commit { text: top.into() }
+        );
+    }
+}
+
+#[test]
 fn local_date_choice_survives_a_delayed_model_and_segment_result() {
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kyou");

@@ -576,17 +576,15 @@ impl EngineBridge {
                     || self.cfg.numbers_enabled && crate::numbers::stands_alone(&reading);
                 // A prefix list is not a conversion of the frozen whole reading.
                 let candidates = if ready && dynamic {
+                    let fresh = self
+                        .cfg
+                        .char_rules
+                        .apply(self.date_time_candidates(&reading));
                     let normal = candidates
                         .into_iter()
-                        .filter(|c| !previous_dates.contains(c))
+                        .filter(|c| !previous_dates.contains(c) || fresh.contains(c))
                         .collect();
-                    crate::date_time::insert(
-                        &reading,
-                        normal,
-                        self.cfg
-                            .char_rules
-                            .apply(self.date_time_candidates(&reading)),
-                    )
+                    crate::date_time::insert(&reading, normal, fresh)
                 } else if ready {
                     candidates
                 } else {
