@@ -248,7 +248,7 @@ pub(super) struct ContextState {
 
 pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
 
-pub(super) const END_REVEAL_IDLE: Duration = Duration::from_millis(400);
+pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
 /// Frontend and runtime knobs applied to conversions and key handling.
 pub(super) struct BridgeConfig {
@@ -284,6 +284,7 @@ pub(super) struct BridgeConfig {
     /// conversions offered by [`super::EngineBridge::suggestions`]).
     pub(super) live_conversion: bool,
     pub(super) mark_uncertain: bool,
+    pub(super) end_hold: Duration,
     pub(super) external: Vec<crate::config::ExternalDictCfg>,
     /// Rewrite mode: the conversion key also asks for a rewrite.
     pub(super) rewrite_mode: bool,
@@ -307,6 +308,7 @@ impl BridgeConfig {
             sentence_case: frontend.sentence_case,
             live_conversion: frontend.live_conversion.unwrap_or(true),
             mark_uncertain: frontend.mark_uncertain,
+            end_hold: Duration::from_millis(frontend.end_hold_ms.min(END_HOLD_MAX_MS)),
             external: frontend.external_dictionaries.clone(),
             rewrite_mode: false,
         }

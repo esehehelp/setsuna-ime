@@ -502,6 +502,7 @@ pub struct FrontendCfg {
     #[serde(default, skip_serializing)]
     pub escape_to_kana: serde::de::IgnoredAny,
     pub mark_uncertain: bool,
+    pub end_hold_ms: u64,
     #[serde(default, skip_serializing)]
     pub preedit_cursor_at_start: serde::de::IgnoredAny,
     /// Directory of the mixed-input model (`setsuna_core::mixed`): English
@@ -680,6 +681,7 @@ impl Default for FrontendCfg {
             backspace_deletes_shown: Default::default(),
             escape_to_kana: Default::default(),
             mark_uncertain: true,
+            end_hold_ms: 400,
             preedit_cursor_at_start: Default::default(),
             mixed_model: None,
             name_dictionary_file: None,

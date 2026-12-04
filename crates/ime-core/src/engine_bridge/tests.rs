@@ -2609,11 +2609,20 @@ fn left_on_a_live_conversion_edits_its_segments_instead_of_bringing_the_kana_bac
 /// `ashitae` typed and its conversion in, the chars of each candidate at
 /// あした and え, with these scores.
 fn live_ashitae(scores: &[f32]) -> (EngineBridge, Vec<Action>) {
-    live_ashitae_analyzed(scores, true)
+    live_ashitae_analyzed(scores, true, None)
 }
 
-fn live_ashitae_analyzed(scores: &[f32], analyzed: bool) -> (EngineBridge, Vec<Action>) {
+fn live_ashitae_analyzed(
+    scores: &[f32],
+    analyzed: bool,
+    hold_ms: Option<u64>,
+) -> (EngineBridge, Vec<Action>) {
     let (mut bridge, mock) = bridge_with_mock();
+    if let Some(ms) = hold_ms {
+        let mut frontend = crate::config::FrontendCfg::default();
+        frontend.end_hold_ms = ms;
+        bridge.cfg.end_hold = BridgeConfig::from_frontend(&frontend).end_hold;
+    }
     if analyzed {
         let noun =
             |surface: &str, start: usize, end: usize, reading: &str| crate::engine_client::Word {
@@ -2672,8 +2681,25 @@ fn live_conversion_shows_the_open_last_segment_as_typed_until_typing_pauses() {
     }
     assert_eq!(preedit(&bridge.tick()).as_deref(), Some("明日絵"));
     assert_eq!(bridge.live_preedit(), "明日絵");
-    let (_, actions) = live_ashitae_analyzed(&scores, false);
+    let (_, actions) = live_ashitae_analyzed(&scores, false, None);
     assert_eq!(preedit(&actions).as_deref(), Some("明日絵"));
+}
+
+#[test]
+fn the_end_waits_as_long_as_the_setting_says_up_to_half_a_second() {
+    let scores = [-0.1, -4.0, -5.0];
+    let (bridge, actions) = live_ashitae_analyzed(&scores, true, Some(0));
+    assert_eq!(preedit(&actions).as_deref(), Some("明日絵"));
+    assert!(bridge.comp.end_reveal.is_none());
+    let (bridge, actions) = live_ashitae_analyzed(&scores, true, Some(150));
+    assert_eq!(preedit(&actions).as_deref(), Some("明日え"));
+    let wait = bridge.end_reveal_for().unwrap();
+    assert!(wait <= std::time::Duration::from_millis(150), "{wait:?}");
+    let (bridge, _) = live_ashitae_analyzed(&scores, true, Some(900));
+    let wait = bridge.end_reveal_for().unwrap();
+    assert!(wait > std::time::Duration::from_millis(400), "{wait:?}");
+    assert!(wait <= std::time::Duration::from_millis(500), "{wait:?}");
+    assert_eq!(crate::config::FrontendCfg::default().end_hold_ms, 400);
 }
 
 #[test]

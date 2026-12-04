@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase, END_REVEAL_IDLE, LIVE_MIN_DISPATCH_CHARS};
+use super::state::{consumed, Phase, LIVE_MIN_DISPATCH_CHARS};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -33,8 +33,9 @@ impl EngineBridge {
         if self.comp.kept.as_ref().is_some_and(|(r, _, _)| *r != hira) {
             self.comp.kept = None;
         }
+        let hold = self.cfg.end_hold;
         if let Some((_, _, at)) = self.comp.end_reveal.as_mut() {
-            *at = Instant::now() + END_REVEAL_IDLE;
+            *at = Instant::now() + hold;
         }
         if hira.is_empty() {
             self.comp.last_applied_reading.clear();
@@ -207,14 +208,17 @@ impl EngineBridge {
                 .cloned()
                 .unwrap_or_else(|| reading.to_string());
             self.comp.cached_shortcut = Some(top);
-        } else if let Some((held, starts)) = self.held_end(reading, &top, &shown) {
+        } else if let Some((held, starts)) = (!self.cfg.end_hold.is_zero())
+            .then(|| self.held_end(reading, &top, &shown))
+            .flatten()
+        {
             if self.comp.list_reading == reading {
                 self.comp.list_starts.insert(held.clone(), starts);
             }
             self.comp.cached_prefix_kanji = held;
             self.comp.cached_shortcut = None;
             self.comp.end_reveal =
-                Some((reading.to_string(), top, Instant::now() + END_REVEAL_IDLE));
+                Some((reading.to_string(), top, Instant::now() + self.cfg.end_hold));
         } else {
             self.comp.cached_prefix_kanji = top;
             self.comp.cached_shortcut = None;

@@ -429,6 +429,12 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
     <div class="control" data-switch="frontend.mark_uncertain"></div>
   </div>
+  <div class="row" data-range="frontend.end_hold_ms" data-min="0" data-max="500" data-step="50" data-unit="ms">
+    <div class="text">
+      <div class="title">ライブ変換で末尾を変換するまでの待ち時間</div>
+      <div class="desc">ライブ変換中、入力途中の最後の語はかなのまま表示し、入力の手が止まってからこの時間がたつと変換します。短くするほど早く変換されますが、入力途中に表示が変わりやすくなります。0 にすると末尾も入力のたびに変換します。既定は 400ms です。</div>
+    </div>
+  </div>
 </div>
 <div class="group">
 <h2>読み補正モデル</h2>
@@ -1047,6 +1053,19 @@ function render() {
   for (const slot of document.querySelectorAll("[data-switch]")) {
     const path = slot.dataset.switch;
     slot.replaceChildren(toggle(at(path), (v) => { setAt(path, v); changed(); }));
+  }
+  for (const row of document.querySelectorAll("[data-range]")) {
+    const path = row.dataset.range;
+    const show = () => `${at(path)}${row.dataset.unit}`;
+    const value = el("span", { className: "value", textContent: show() });
+    const input = el("input", { type: "range", min: row.dataset.min, max: row.dataset.max, step: row.dataset.step, value: at(path) });
+    input.addEventListener("input", () => {
+      setAt(path, Number(input.value));
+      value.textContent = show();
+      changed();
+    });
+    row.querySelector(".control")?.remove();
+    row.append(el("div", { className: "control" }, input, value));
   }
 
   segmented("symbol_width", WIDTHS);
