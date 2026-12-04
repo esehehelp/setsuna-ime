@@ -129,7 +129,7 @@ impl Predictor {
 
     /// The predictions stored at `path` (which need not exist yet).
     pub fn at(path: PathBuf) -> Self {
-        let mut p = Self {
+        Self {
             path,
             offset: 0,
             stamp: None,
@@ -137,9 +137,7 @@ impl Predictor {
             lines: 0,
             seq: 0,
             stats: HashMap::new(),
-        };
-        p.sync();
-        p
+        }
     }
 
     fn reset(&mut self) {

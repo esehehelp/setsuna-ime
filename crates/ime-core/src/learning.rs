@@ -205,6 +205,7 @@ pub struct Learning {
     postings: HashMap<u64, Vec<usize>>,
     words: Vec<WordEntry>,
     word_key: HashMap<words::Word, usize>,
+    loaded: bool,
 }
 
 impl Learning {
@@ -220,19 +221,7 @@ impl Learning {
     /// The learning stored at `path` (which need not exist yet), the file
     /// compacted when it is due (the module docs).
     pub fn at(path: PathBuf, cfg: &LearningCfg) -> Self {
-        let mut l = Self::load(path, cfg);
-        let live = l.entries.iter().filter(|e| e.count > 0).count()
-            + l.words.iter().filter(|w| w.count > 0).count()
-            + 1;
-        if l.lines > COMPACT_FLOOR && l.lines > 2 * live {
-            // a failure leaves the log as it was
-            let _ = l.compact();
-        }
-        l
-    }
-
-    fn load(path: PathBuf, cfg: &LearningCfg) -> Self {
-        let mut l = Self {
+        Self {
             path,
             strength: cfg.strength,
             threshold: cfg.similarity_threshold,
@@ -246,9 +235,8 @@ impl Learning {
             postings: HashMap::new(),
             words: Vec::new(),
             word_key: HashMap::new(),
-        };
-        l.sync();
-        l
+            loaded: false,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -281,6 +269,27 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
+        self.read_log();
+        if !self.loaded {
+            self.loaded = true;
+            let live = self.entries.iter().filter(|e| e.count > 0).count()
+                + self.words.iter().filter(|w| w.count > 0).count()
+                + 1;
+            if self.lines > COMPACT_FLOOR && self.lines > 2 * live {
+                let _ = self.compact();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn load(path: PathBuf, cfg: &LearningCfg) -> Self {
+        let mut l = Self::at(path, cfg);
+        l.loaded = true;
+        l.read_log();
+        l
+    }
+
+    fn read_log(&mut self) {
         let (len, stamp) = match std::fs::metadata(&self.path) {
             Ok(m) => (m.len(), m.modified().ok()),
             Err(_) => {
@@ -1173,6 +1182,7 @@ mod tests {
         std::fs::write(&t.0, long_log()).unwrap();
         let before = Learning::load(t.0.clone(), &cfg());
         let mut l = Learning::at(t.0.clone(), &cfg());
+        l.len();
         let text = std::fs::read_to_string(&t.0).unwrap();
         // a first line, two choices and their word choices (and 神 over 紙)
         assert!(text.lines().count() < 10, "{text}");
@@ -1181,7 +1191,8 @@ mod tests {
         assert!(!text.contains("公演"), "{text}");
         assert_eq!(in_effect(&l), in_effect(&before));
         // read again, it is the same, and is not compacted again
-        let again = Learning::at(t.0.clone(), &cfg());
+        let mut again = Learning::at(t.0.clone(), &cfg());
+        again.len();
         assert_eq!(in_effect(&again), in_effect(&before));
         assert_eq!(std::fs::read_to_string(&t.0).unwrap(), text);
         // and reranks as before
@@ -1202,7 +1213,7 @@ mod tests {
         std::fs::create_dir_all(t.0.parent().unwrap()).unwrap();
         let log = line("かみ", "紙", "神").repeat(COMPACT_FLOOR / 2);
         std::fs::write(&t.0, &log).unwrap();
-        Learning::at(t.0.clone(), &cfg());
+        Learning::at(t.0.clone(), &cfg()).len();
         assert_eq!(std::fs::read_to_string(&t.0).unwrap(), log);
     }
 
@@ -1221,6 +1232,7 @@ mod tests {
         let mut long = Learning::load(t.0.clone(), &cfg());
         let before = in_effect(&long);
         let mut l = Learning::at(t.0.clone(), &cfg());
+        l.len();
         assert_eq!(in_effect(&l), before);
         assert!(std::fs::metadata(&t.0).unwrap().len() > short.offset);
         assert!(std::fs::metadata(&t.0).unwrap().len() < long.offset);
@@ -1266,7 +1278,7 @@ mod tests {
         let t = TempFile::new("compact-old");
         std::fs::create_dir_all(t.0.parent().unwrap()).unwrap();
         std::fs::write(&t.0, long_log()).unwrap();
-        Learning::at(t.0.clone(), &cfg());
+        Learning::at(t.0.clone(), &cfg()).len();
         let text = std::fs::read_to_string(&t.0).unwrap();
         let read: Vec<Before> = text
             .lines()
