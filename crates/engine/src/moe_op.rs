@@ -412,7 +412,71 @@ impl PartialFrameReduce {
         }
     }
 
+    #[inline(always)]
     fn reduce_scalar(
+        &mut self,
+        start: usize,
+        v: &[f32],
+        blocked: u16,
+        blank: u32,
+        keep: usize,
+        greedy_only: bool,
+    ) {
+        if let Ok(block) = <&[f32; 16]>::try_from(v) {
+            if block.iter().fold(true, |all, x| all & x.is_finite()) {
+                return self.reduce16(start, block, blocked, blank, keep, greedy_only);
+            }
+        }
+        self.reduce_seq(start, v, blocked, blank, keep, greedy_only);
+    }
+
+    #[inline(always)]
+    fn reduce16(
+        &mut self,
+        start: usize,
+        v: &[f32; 16],
+        blocked: u16,
+        blank: u32,
+        keep: usize,
+        greedy_only: bool,
+    ) {
+        let mut lanes = *v;
+        for half in [8, 4, 2, 1] {
+            for i in 0..half {
+                lanes[i] = if lanes[i + half] > lanes[i] {
+                    lanes[i + half]
+                } else {
+                    lanes[i]
+                };
+            }
+        }
+        let max = lanes[0];
+        if let Some(&b) = v.get((blank as usize).wrapping_sub(start)) {
+            self.blank_logit = b;
+        }
+        let open =
+            |top: &[(u32, f32)]| top.len() < keep || top.last().is_some_and(|&(_, y)| max > y);
+        if open(&self.top) {
+            for (j, &x) in v.iter().enumerate() {
+                if blocked & (1 << j) == 0
+                    && (self.top.len() < keep || self.top.last().is_some_and(|&(_, y)| x > y))
+                {
+                    self.insert(keep, (start + j) as u32, x);
+                }
+            }
+        }
+        self.raise_max(max, greedy_only);
+        if !greedy_only && self.max.is_finite() && max > self.max - 24.0 {
+            let m = self.max;
+            let mut terms = [0f32; 16];
+            for i in 0..16 {
+                terms[i] = crate::pipeline::lse::exp(v[i] - m);
+            }
+            self.sum_exp += terms.iter().sum::<f32>();
+        }
+    }
+
+    fn reduce_seq(
         &mut self,
         start: usize,
         v: &[f32],
@@ -552,9 +616,84 @@ pub(crate) fn gemm_u8i8_reduce_cols_into(
         };
         return;
     }
-    visit_fallback_tiles(isa, q, rows, w, e, ob_start, end, |r, o, v| {
-        partial[r].reduce_scalar(o, v, masks[o / 16 - ob_start], blank_id, keep, greedy_only);
+    let reduce = Reduce {
+        ob_start,
+        end,
+        masks,
+        blank_id,
+        keep,
+        greedy_only,
+    };
+    #[cfg(target_arch = "x86_64")]
+    match isa {
+        Isa::Vnni256 | Isa::Avx2 if crate::cpu::avx2() => {
+            return unsafe { fallback_reduce_avx2(isa, q, rows, w, e, &reduce, partial) };
+        }
+        Isa::Avx if crate::cpu::level() >= crate::cpu::Level::Avx => {
+            return unsafe { fallback_reduce_avx(isa, q, rows, w, e, &reduce, partial) };
+        }
+        _ => {}
+    }
+    fallback_reduce(isa, q, rows, w, e, &reduce, partial);
+}
+
+struct Reduce<'a> {
+    ob_start: usize,
+    end: usize,
+    masks: &'a [u16],
+    blank_id: u32,
+    keep: usize,
+    greedy_only: bool,
+}
+
+#[inline(always)]
+fn fallback_reduce(
+    isa: Isa,
+    q: &[u8],
+    rows: usize,
+    w: &Packed,
+    e: &Epilogue,
+    r: &Reduce,
+    partial: &mut [PartialFrameReduce],
+) {
+    visit_fallback_tiles(isa, q, rows, w, e, r.ob_start, r.end, |row, o, v| {
+        partial[row].reduce_scalar(
+            o,
+            v,
+            r.masks[o / 16 - r.ob_start],
+            r.blank_id,
+            r.keep,
+            r.greedy_only,
+        );
     });
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fallback_reduce_avx2(
+    isa: Isa,
+    q: &[u8],
+    rows: usize,
+    w: &Packed,
+    e: &Epilogue,
+    r: &Reduce,
+    partial: &mut [PartialFrameReduce],
+) {
+    fallback_reduce(isa, q, rows, w, e, r, partial);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn fallback_reduce_avx(
+    isa: Isa,
+    q: &[u8],
+    rows: usize,
+    w: &Packed,
+    e: &Epilogue,
+    r: &Reduce,
+    partial: &mut [PartialFrameReduce],
+) {
+    fallback_reduce(isa, q, rows, w, e, r, partial);
 }
 
 pub(crate) type FrameReduction = (Vec<(u32, f32)>, f32, u32, f32, f32);
@@ -650,6 +789,7 @@ pub(crate) fn merge_partial_reduce_slices(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn visit_fallback_tiles(
     isa: Isa,
     q: &[u8],
@@ -668,7 +808,7 @@ fn visit_fallback_tiles(
         for r0 in (0..rows).step_by(RT) {
             let m = (rows - r0).min(RT);
             let input = &q[r0 * w.inp..(r0 + m) * w.inp];
-            let mut acc = [[0; 16]; RT];
+            let mut acc = [[0i32; 16]; RT];
             #[cfg(target_arch = "x86_64")]
             let simd = unsafe { x86::fallback_tile(isa, input, m, w, ob, acc.as_mut_ptr().cast()) };
             #[cfg(target_arch = "aarch64")]
@@ -683,19 +823,35 @@ fn visit_fallback_tiles(
             for (r, a) in acc[..m].iter().enumerate() {
                 let (sx, zx) = e.xs[if per_row { r0 + r } else { 0 }];
                 let qr = &input[r * w.inp..(r + 1) * w.inp];
-                let mut v = [0.0; 16];
-                for j in 0..len {
-                    let c = o + j;
-                    let sum = if simd { a[j] } else { dot_plain(qr, w, c) };
-                    let f = sum.wrapping_sub(zx.wrapping_mul(w.colsum[c])) as f32;
-                    let mut f = match e.col {
-                        None => f * (sx * e.scale),
-                        Some(scale) => sx * scale[c] * f,
-                    };
-                    if let Some(b) = e.bias {
-                        f += b[c];
+                let mut v = [0.0f32; 16];
+                let colsum = &w.colsum[o..o + len];
+                if simd {
+                    for j in 0..len {
+                        v[j] = a[j].wrapping_sub(zx.wrapping_mul(colsum[j])) as f32;
                     }
-                    v[j] = f;
+                } else {
+                    for j in 0..len {
+                        v[j] =
+                            dot_plain(qr, w, o + j).wrapping_sub(zx.wrapping_mul(colsum[j])) as f32;
+                    }
+                }
+                match e.col {
+                    None => {
+                        let s = sx * e.scale;
+                        for x in &mut v[..len] {
+                            *x *= s;
+                        }
+                    }
+                    Some(scale) => {
+                        for (x, &c) in v[..len].iter_mut().zip(&scale[o..o + len]) {
+                            *x *= sx * c;
+                        }
+                    }
+                }
+                if let Some(b) = e.bias {
+                    for (x, &b) in v[..len].iter_mut().zip(&b[o..o + len]) {
+                        *x += b;
+                    }
                 }
                 visit(r0 + r, o, &v[..len]);
             }
@@ -2756,6 +2912,65 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_block_of_sixteen_reduces_to_the_bits_of_the_sequential_reduction() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for case in 0..400 {
+            let keep = [2usize, 5, 12][case % 3];
+            let greedy = case % 7 == 0;
+            let blank = (next() % 80) as u32;
+            let (mut fast, mut seq) =
+                (PartialFrameReduce::default(), PartialFrameReduce::default());
+            let seed_max = if case % 5 == 0 {
+                3.0
+            } else {
+                f32::NEG_INFINITY
+            };
+            fast.reset(seed_max);
+            seq.reset(seed_max);
+            for block in 0..5usize {
+                let spread = [0.5f32, 8.0, 40.0][(case + block) % 3];
+                let v: [f32; 16] = std::array::from_fn(|_| {
+                    let x = (next() >> 40) as f32 / (1u64 << 24) as f32;
+                    if next() % 9 == 0 {
+                        0.0
+                    } else {
+                        (x - 0.5) * spread
+                    }
+                });
+                let mask = (next() & 0xffff) as u16 & if case % 4 == 0 { 0 } else { 0xffff };
+                fast.reduce16(block * 16, &v, mask, blank, keep, greedy);
+                seq.reduce_seq(block * 16, &v, mask, blank, keep, greedy);
+                assert_eq!(
+                    fast.max.to_bits(),
+                    seq.max.to_bits(),
+                    "case {case} block {block}"
+                );
+                assert_eq!(
+                    fast.sum_exp.to_bits(),
+                    seq.sum_exp.to_bits(),
+                    "case {case} block {block}"
+                );
+                assert_eq!(
+                    fast.blank_logit.to_bits(),
+                    seq.blank_logit.to_bits(),
+                    "case {case}"
+                );
+                assert_eq!(fast.has_non_finite, seq.has_non_finite, "case {case}");
+                let bits = |p: &PartialFrameReduce| -> Vec<(u32, u32)> {
+                    p.top.iter().map(|&(i, x)| (i, x.to_bits())).collect()
+                };
+                assert_eq!(bits(&fast), bits(&seq), "case {case} block {block}");
             }
         }
     }

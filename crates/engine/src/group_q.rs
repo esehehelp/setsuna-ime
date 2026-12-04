@@ -356,6 +356,51 @@ enum Path {
     Plain,
 }
 
+#[inline(always)]
+fn gelu_and_quantize(
+    h: &mut [f32],
+    q: &mut [u8],
+    xs: &mut [(f32, i32)],
+    a: &mut [f32],
+    k: usize,
+    g: usize,
+) {
+    for (r, hr) in h.chunks_exact_mut(k).enumerate() {
+        for v in hr.iter_mut() {
+            *v = gelu(*v);
+        }
+        let groups = k / g;
+        xs[r] =
+            GroupWeights::quantize_one(hr, &mut q[r * k..][..k], &mut a[r * groups..][..groups], g);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn gelu_and_quantize_avx2(
+    h: &mut [f32],
+    q: &mut [u8],
+    xs: &mut [(f32, i32)],
+    a: &mut [f32],
+    k: usize,
+    g: usize,
+) {
+    gelu_and_quantize(h, q, xs, a, k, g);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn gelu_and_quantize_avx(
+    h: &mut [f32],
+    q: &mut [u8],
+    xs: &mut [(f32, i32)],
+    a: &mut [f32],
+    k: usize,
+    g: usize,
+) {
+    gelu_and_quantize(h, q, xs, a, k, g);
+}
+
 enum Codes {
     Packed(Vec<u8>),
     Unpacked(Vec<i8>),
@@ -711,16 +756,19 @@ impl GroupWeights {
         self.resize_quantized(h.len(), q, xs, a);
         let (k, g) = (self.k, self.g);
         #[cfg(target_arch = "x86_64")]
-        if self.path == Path::Vnni512 {
-            return unsafe { x86::gelu_and_quantize_rows_avx512(h, q, xs, a, k, g) };
-        }
-        for (r, hr) in h.chunks_exact_mut(k).enumerate() {
-            for v in hr.iter_mut() {
-                *v = gelu(*v);
+        match self.path {
+            Path::Vnni512 => {
+                return unsafe { x86::gelu_and_quantize_rows_avx512(h, q, xs, a, k, g) };
             }
-            let groups = k / g;
-            xs[r] = Self::quantize_one(hr, &mut q[r * k..][..k], &mut a[r * groups..][..groups], g);
+            Path::Vnni256 | Path::Avx2 if crate::cpu::avx2() => {
+                return unsafe { gelu_and_quantize_avx2(h, q, xs, a, k, g) };
+            }
+            Path::Avx if crate::cpu::level() >= crate::cpu::Level::Avx => {
+                return unsafe { gelu_and_quantize_avx(h, q, xs, a, k, g) };
+            }
+            _ => {}
         }
+        gelu_and_quantize(h, q, xs, a, k, g);
     }
 
     /// `forward_bias` of `rows` rows quantized by `quantize_rows`.
