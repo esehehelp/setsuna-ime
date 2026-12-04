@@ -139,9 +139,11 @@ impl SymbolDict {
         let Some(e) = self.map.get(reading) else {
             return candidates;
         };
+        let symbol_first = candidates.first().is_some_and(|c| e.has(c));
         let mut out: Vec<String> = candidates.into_iter().filter(|c| !e.has(c)).collect();
         let at = match e.place {
-            Place::First => 0,
+            Place::First if symbol_first => 0,
+            Place::First => out.len().min(1),
             Place::After => {
                 // right after the kana forms, which `arrange` put 3rd / 4th (or
                 // left in the model's top two)
@@ -217,10 +219,16 @@ mod tests {
     }
 
     #[test]
-    fn a_symbol_name_puts_its_symbols_first() {
+    fn a_symbol_name_puts_its_symbols_right_after_the_models_first() {
         let got = builtin().insert("やじるし", v(&["矢印", "矢印し", "やじるし", "ヤジルシ"]));
-        assert_eq!(&got[..3], &v(&["→", "←", "↑"])[..]);
-        assert_eq!(got[8], "矢印");
+        assert_eq!(&got[..4], &v(&["矢印", "→", "←", "↑"])[..]);
+        assert_eq!(got[9], "矢印し");
+        let got = builtin().insert("やじるし", v(&["→", "矢印", "やじるし"]));
+        assert_eq!(&got[..2], &v(&["→", "←"])[..]);
+        assert!(builtin()
+            .insert("なかぐろ", Vec::new())
+            .first()
+            .is_some_and(|c| c == "・"));
     }
 
     #[test]
