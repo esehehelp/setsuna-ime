@@ -428,6 +428,14 @@ function Set-CoreName {
         }
     }
     Write-Log INFO "core.txt names $Name"
+    foreach ($wait in 1500, 1500) {
+        Start-Sleep -Milliseconds $wait
+        try {
+            (Get-Item -LiteralPath $coreTxt).LastWriteTimeUtc = [DateTime]::UtcNow
+        } catch {
+            Write-Log WARN "core.txt not touched again: $_"
+        }
+    }
 }
 
 # fetch-model.ps1's download cache: what is installed from it is a hard link

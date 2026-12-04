@@ -204,8 +204,12 @@ fn named_core() -> Result<(PathBuf, Stamp)> {
         None => {
             let file = dir.join("core.txt");
             let stamp = file_stamp(&file);
-            let text = std::fs::read_to_string(&file)
-                .map_err(|e| Error::new(E_FAIL, format!("{}: {e}", file.display())))?;
+            let text = std::fs::read_to_string(&file).map_err(|e| {
+                let code = e
+                    .raw_os_error()
+                    .map_or(E_FAIL, |c| HRESULT::from_win32(c as u32));
+                Error::new(code, format!("{}: {e}", file.display()))
+            })?;
             (text.trim().to_string(), stamp)
         }
     };
@@ -610,7 +614,11 @@ impl ShimTip_Impl {
             Ok(c) => c,
             Err(e) => {
                 log(format!("swap: no new core: {}", e.message()));
-                self.state.borrow_mut().failed = now;
+                if busy(&e) {
+                    unsafe { SetTimer(hwnd, TIMER_RETRY, RETRY_MS, None) };
+                } else {
+                    self.state.borrow_mut().failed = now;
+                }
                 return;
             }
         };
@@ -997,9 +1005,30 @@ extern "system" fn DllInstall(install: BOOL, cmdline: PCWSTR) -> HRESULT {
     }
 }
 
+fn busy(e: &Error) -> bool {
+    [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
+        .iter()
+        .any(|c| e.code() == HRESULT::from_win32(c.0))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::core_hash;
+    use super::{busy, core_hash};
+    use windows::core::{Error, HRESULT};
+    use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, E_FAIL};
+
+    #[test]
+    fn core_txt_held_by_its_writer_is_tried_again_and_nothing_else() {
+        assert!(busy(&Error::new(
+            HRESULT::from_win32(ERROR_SHARING_VIOLATION.0),
+            "core.txt"
+        )));
+        assert!(!busy(&Error::new(
+            HRESULT::from_win32(ERROR_ACCESS_DENIED.0),
+            "core.txt"
+        )));
+        assert!(!busy(&Error::new(E_FAIL, "core.txt names no core")));
+    }
 
     #[test]
     fn a_core_is_named_by_its_hash_and_nothing_else() {
