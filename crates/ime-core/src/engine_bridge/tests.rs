@@ -442,6 +442,41 @@ fn the_command_reading_offers_switches_that_commit_nothing() {
 }
 
 #[test]
+fn a_segment_read_as_the_command_reading_offers_no_switches() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let switches = |bridge: &EngineBridge| {
+        bridge
+            .segmented()
+            .unwrap()
+            .segs
+            .iter()
+            .flat_map(|s| s.cands.clone())
+            .filter(|c| c.starts_with('【'))
+            .collect::<Vec<_>>()
+    };
+    type_str(&mut bridge, "komandowo");
+    mock.set_aligned("こまんどを", &["コマンドを"], &[&[0, 1, 2, 3, 4]]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    bridge.handle_move_cursor(1);
+    let out = bridge.handle_resize(-1);
+    assert_eq!(segments_shown(&out.actions).0, v(&["こまんど", "を"]));
+    mock.answer_last(&["コマンド", "こまんど"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.segmented().unwrap().segs[0].cands[0], "コマンド");
+    assert!(switches(&bridge).is_empty(), "{:?}", switches(&bridge));
+    bridge.handle_escape();
+    bridge.handle_escape();
+    type_str(&mut bridge, "komando");
+    mock.set_aligned("こまんど", &["コマンド"], &[&[0, 1, 2, 3]]);
+    bridge.apply_async_result();
+    let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+    assert!(list.iter().any(|c| c.starts_with('【')), "{list:?}");
+    bridge.handle_move_cursor(1);
+    assert!(switches(&bridge).is_empty(), "{:?}", switches(&bridge));
+}
+
+#[test]
 fn a_pinned_candidate_comes_first_until_it_is_unpinned() {
     let dir = std::env::temp_dir().join(format!("setsuna-bridge-pin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

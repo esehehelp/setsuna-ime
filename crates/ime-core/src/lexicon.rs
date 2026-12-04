@@ -411,8 +411,6 @@ impl Lexicon {
         lo
     }
 
-    /// Every surface of the lexicon that `text` starts with, as its length in
-    /// bytes and its entries, shortest first.
     pub fn for_each_entry<'a>(&'a self, mut f: impl FnMut(&'a str, Entry<'a>)) -> Result<()> {
         ensure!(self.packed.is_none(), "a packed lexicon is not read out");
         for k in 0..self.keys {

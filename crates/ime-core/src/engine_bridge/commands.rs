@@ -53,7 +53,10 @@ impl EngineBridge {
     }
 
     pub(super) fn command_candidates(&self, reading: &str) -> Vec<String> {
-        if reading != READING {
+        if reading != READING
+            || self.composing.full_reading() != READING
+            || matches!(self.phase, Phase::Converting { seg: Some(_), .. })
+        {
             return Vec::new();
         }
         SWITCHES

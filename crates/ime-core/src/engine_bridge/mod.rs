@@ -454,9 +454,6 @@ impl EngineBridge {
         !matches!(self.phase, Phase::Empty)
     }
 
-    /// An engine client whose backend is still up: false after the daemon
-    /// exited (killed by an install, crashed), so that the frontend starts
-    /// a new one instead of dispatching to it forever.
     pub(super) fn analysis(&self, text: &str) -> Option<Vec<crate::engine_client::Word>> {
         if let Some(words) = self.analyses.borrow().get(text) {
             return Some(words.clone());
