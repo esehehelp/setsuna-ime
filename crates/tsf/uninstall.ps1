@@ -183,7 +183,7 @@ if (($RegisteredDllPath -or (Test-Path -LiteralPath $InstallDir)) -and
     $argv += @('-InstallDir', (Format-Argument $InstallDir))
     try {
         # on the PowerShell running this: pwsh may not be installed
-        $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList $argv -Verb RunAs -Wait -PassThru
+        $p = Start-Process (Get-Process -Id $PID).Path -ArgumentList $argv -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         Write-Log INFO "elevated uninstall exit code: $($p.ExitCode)"
         exit $p.ExitCode
     } catch {

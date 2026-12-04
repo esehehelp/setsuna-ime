@@ -896,7 +896,7 @@ if (-not (Test-IsAdmin) -and -not $NoElevate) {
     if ($Force) { $argv += '-Force' }
     if ($PSBoundParameters.ContainsKey('InstallDir')) { $argv += @('-InstallDir', (Format-Argument $InstallDir)) }
     try {
-        $p = Start-Process $PsExe -ArgumentList $argv -Verb RunAs -Wait -PassThru
+        $p = Start-Process $PsExe -ArgumentList $argv -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         Write-Log INFO "elevated install exit code: $($p.ExitCode)"
         exit $p.ExitCode
     } catch {
