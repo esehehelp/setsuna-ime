@@ -472,6 +472,73 @@ pub fn insert(reading: &str, candidates: Vec<String>, generated: Vec<String>) ->
     out
 }
 
+const LONGEST_READING: usize = 24;
+const LONGEST_FORM: usize = 32;
+
+fn shape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.nfkc() {
+        let c = match c {
+            '0'..='9' | '元' => '0',
+            '月' | '火' | '水' | '木' | '金' | '土' | '日' => '\u{E000}',
+            '前' => '後',
+            c => c,
+        };
+        if c != '0' || !out.ends_with('0') {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn shapes(reading: &str) -> HashSet<String> {
+    candidates(reading, &chrono::Utc::now())
+        .iter()
+        .map(|c| shape(c))
+        .collect()
+}
+
+pub fn writes_generated(reading: &str, text: &str) -> bool {
+    if is_reading(reading) && shapes(reading).contains(&shape(text)) {
+        return true;
+    }
+    if !text.nfkc().any(|c| c.is_ascii_digit()) {
+        return false;
+    }
+    let r: Vec<char> = reading.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let mut known: std::collections::HashMap<String, HashSet<String>> = Default::default();
+    let mut parts: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..r.len() {
+        for j in i + 1..=(i + LONGEST_READING).min(r.len()) {
+            let part: String = r[i..j].iter().collect();
+            if (i, j) == (0, r.len()) || !is_reading(&part) {
+                continue;
+            }
+            if !known.contains_key(&part) {
+                let wanted = shapes(&part).into_iter().filter(|s| s.contains('0'));
+                known.insert(part.clone(), wanted.collect());
+            }
+            parts.push((i, j, part));
+        }
+    }
+    if parts.is_empty() {
+        return false;
+    }
+    let any: HashSet<&String> = known.values().flatten().collect();
+    let spans: Vec<(usize, usize, String)> = (0..t.len())
+        .flat_map(|x| (x + 1..=(x + LONGEST_FORM).min(t.len())).map(move |y| (x, y)))
+        .map(|(x, y)| (x, y, shape(&t[x..y].iter().collect::<String>())))
+        .filter(|(_, _, s)| any.contains(s))
+        .collect();
+    let fits = |s: &[char], r: &[char]| crate::reading_align::align(s, r).is_some();
+    parts.iter().any(|(i, j, part)| {
+        spans.iter().any(|(x, y, s)| {
+            known[part].contains(s) && fits(&t[..*x], &r[..*i]) && fits(&t[*y..], &r[*j..])
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,6 +748,42 @@ mod tests {
         assert_eq!(&c[..4], ["今日", "京", "きょう", "キョウ"]);
         assert_eq!(&c[4..], date);
         assert_eq!(HashSet::<_>::from_iter(c.iter()).len(), c.len());
+    }
+
+    #[test]
+    fn a_date_or_time_generated_on_any_day_is_told_from_a_conversion() {
+        for (reading, text) in [
+            ("きょう", "2026/11/10"),
+            ("きょう", "2026-11-10"),
+            ("きょう", "2026/11/10(火)"),
+            ("きょう", "２０２６／１１／１０（火）"),
+            ("きょう", "令和8年11月10日（火）"),
+            ("きょう", "火曜日"),
+            ("あした", "2027年1月1日"),
+            ("いま", "9:05"),
+            ("いま", "午前9時5分"),
+            ("ことし", "2025年"),
+            ("らいしゅう", "2026/11/16〜2026/11/22"),
+            ("きょうは", "2026/11/10は"),
+            ("きょうは", "11月10日（火）は"),
+            ("あしたのごぜん", "2026-11-11の午前"),
+        ] {
+            assert!(writes_generated(reading, text), "{reading} {text}");
+        }
+        for (reading, text) in [
+            ("きょう", "今日"),
+            ("きょう", "京"),
+            ("きょう", "きょう"),
+            ("ことし", "今年"),
+            ("きょうは", "今日は"),
+            ("じゅういちがつとおか", "11月10日"),
+            ("きょうはじゅういちがつとおか", "今日は11月10日"),
+            ("いまさんじごふん", "今3時5分"),
+            ("2026/11/10", "2026/11/10"),
+            ("にせんにじゅうろくねん", "2026年"),
+        ] {
+            assert!(!writes_generated(reading, text), "{reading} {text}");
+        }
     }
 
     #[test]

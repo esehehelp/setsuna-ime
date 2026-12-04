@@ -4402,6 +4402,54 @@ fn a_date_is_never_learned_nor_put_first_by_learning() {
 }
 
 #[test]
+fn a_date_learned_on_another_day_is_not_put_up_either() {
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-old-date-learning-{}.jsonl",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let cfg = crate::config::LearningCfg::default();
+    let then = Local::now() - chrono::Duration::days(25);
+    let old: Vec<String> = crate::date_time::candidates("きょう", &then);
+    let dashed = old.iter().find(|c| c.contains('-')).unwrap().clone();
+    let learning = Learning::at(path.clone(), &cfg);
+    let mut learning = learning;
+    learning.record("きょう", &dashed, "今日").unwrap();
+    learning.record("きょう", &old[0], "きょう").unwrap();
+    learning
+        .record("きょうは", &format!("{}は", old[0]), "今日は")
+        .unwrap();
+    for (typed, reading, engine) in [
+        ("kyou", "きょう", &["今日", "京"][..]),
+        ("kyouha", "きょうは", &["今日は", "京は"][..]),
+    ] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.set_learning(Some(Learning::at(path.clone(), &cfg)));
+        type_str(&mut bridge, typed);
+        answer_scored(&mock, engine, &[-0.1, -2.0]);
+        assert_eq!(
+            preedit(&bridge.apply_async_result()).as_deref(),
+            Some(engine[0]),
+            "{reading}"
+        );
+        let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+        assert_eq!(list[0], engine[0], "{reading}: {list:?}");
+        assert!(
+            !list
+                .iter()
+                .any(|c| old.iter().any(|d| c.starts_with(d.as_str()))),
+            "{reading}: {list:?}"
+        );
+    }
+    let (mut bridge, _mock) = bridge_with_mock();
+    bridge.set_learning(Some(Learning::at(path.clone(), &cfg)));
+    type_str(&mut bridge, "kyou");
+    let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+    assert!(!list.iter().any(|c| old.contains(c)), "{list:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn space_before_the_engine_answers_does_not_convert_to_the_date() {
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kyou");

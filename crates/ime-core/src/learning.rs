@@ -410,7 +410,9 @@ impl Learning {
             return;
         }
         if let Some(w) = r.word {
-            self.apply_word(w, n);
+            if !crate::date_time::writes_generated(&w.span, &w.chosen) {
+                self.apply_word(w, n);
+            }
             return;
         }
         if r.forget {
@@ -422,7 +424,11 @@ impl Learning {
             }
             return;
         }
-        if r.reading.is_empty() || r.chosen.is_empty() || r.chosen == r.rejected {
+        if r.reading.is_empty()
+            || r.chosen.is_empty()
+            || r.chosen == r.rejected
+            || crate::date_time::writes_generated(&r.reading, &r.chosen)
+        {
             return;
         }
         if !r.no_words {
@@ -857,6 +863,21 @@ mod tests {
             got,
             list(&["貴社に連絡", "記者に連絡", "汽車に連絡", "帰社に連絡"])
         );
+    }
+
+    #[test]
+    fn a_date_chosen_on_another_day_is_no_choice_in_effect() {
+        let t = TempFile::new("dated");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("きょう", "2026-11-10", "今日").unwrap();
+        l.record("きょうは", "2026/11/10は", "今日は").unwrap();
+        l.record("いま", "9:05", "今").unwrap();
+        assert_eq!(l.len(), 0);
+        let cands = list(&["今日", "京", "きょう", "2026/12/05"]);
+        assert_eq!(l.rerank("きょう", cands.clone()), cands);
+        l.record("きょう", "京", "今日").unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!(Learning::load(t.0.clone(), &cfg()).len(), 1);
     }
 
     #[test]

@@ -1637,7 +1637,7 @@ impl EngineBridge {
             !self.ctx.private_field
                 && prediction.is_none()
                 && !external
-                && !self.date_time_candidates(reading).contains(&text)
+                && !crate::date_time::writes_generated(reading, &text)
         });
         if let (Some((reading, rejected)), Some(learning)) = (learn, self.learning.as_mut()) {
             if let Err(e) = learning.record(&reading, &text, &rejected) {
