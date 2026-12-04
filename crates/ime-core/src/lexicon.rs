@@ -221,9 +221,9 @@ impl std::fmt::Debug for Lexicon {
 }
 
 /// The coarse parts of speech of the table's class column, by index.
-pub const CLASSES: [&str; 15] = [
+pub const CLASSES: [&str; 17] = [
     "other", "noun", "propn", "verb", "adj", "adjn", "adv", "adnom", "conj", "intj", "part", "aux",
-    "pref", "suff", "sym",
+    "pref", "suff", "sym", "verbta", "verbda",
 ];
 /// The class of a prefix.
 const PREFIX: usize = 12;
@@ -734,7 +734,9 @@ impl Lexicon {
                 let suru = class == "verb" && suru(surface);
                 if surface == &text[at..at + len]
                     && (matches!(class, "part" | "aux")
-                        || suru && at == 0 && !matches!(after.0, "verb" | "adj" | "aux"))
+                        || suru
+                            && at == 0
+                            && !matches!(after.0, "verb" | "verbta" | "verbda" | "adj" | "aux"))
                     && (at > 0 || suru || attaches(after, surface, class))
                 {
                     let c = here
@@ -1349,6 +1351,19 @@ fn suru(surface: &str) -> bool {
 }
 
 fn attaches((after, head): (&str, &str), surface: &str, class: &str) -> bool {
+    match after {
+        "verbta" => {
+            return surface.starts_with('た')
+                || surface.starts_with('て')
+                || surface.starts_with("ちゃ");
+        }
+        "verbda" => {
+            return surface.starts_with('だ')
+                || surface.starts_with('で')
+                || surface.starts_with("じゃ");
+        }
+        _ => {}
+    }
     let last = head.chars().last().unwrap_or(' ');
     let inflects = matches!(after, "verb" | "adj");
     if last == 'っ' {
@@ -1563,6 +1578,7 @@ mod tests {
              静\tしず\t9.0\tpropn\nかな\tかな\t6.0\tpart\n\
              乾い\tかわい\t9.0\tverb\nが\tが\t3.0\tpart\nて\tて\t3.0\tpart\n\
              破っ\tやぶっ\t9.0\tverb\nと\tと\t3.0\tpart\n\
+             開い\tあい\t9.0\tverbta\n泳い\tおよい\t9.0\tverbda\nだ\tだ\t4.0\taux\nた\tた\t4.0\taux\n\
              目標\tもくひょう\t9.0\tnoun\n目ひょう\tもくひょう\t12.0\tnoun\n\
              愛国\tあいこく\t9.0\tnoun\n",
         );
@@ -1591,6 +1607,10 @@ mod tests {
         assert!(!listed.contains(&"乾いが".to_string()), "{listed:?}");
         let listed = words("かわいて");
         assert!(listed.contains(&"乾いて".to_string()), "{listed:?}");
+        assert!(!words("あいだ").contains(&"開いだ".to_string()));
+        assert!(words("あいた").contains(&"開いた".to_string()));
+        assert!(words("およいだ").contains(&"泳いだ".to_string()));
+        assert!(!words("およいた").contains(&"泳いた".to_string()));
         let listed = words("やぶっと");
         assert!(listed.is_empty(), "{listed:?}");
         let listed = words("もくひょうを");
