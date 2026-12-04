@@ -68,7 +68,7 @@ fn main() -> Result<()> {
             let reading = &args[2];
             for surface in &args[3..] {
                 let t = std::time::Instant::now();
-                let cost = lex.cost(surface, reading);
+                let cost = lex.cost_and_shape(surface, reading);
                 let us = t.elapsed().as_micros();
                 let entries: Vec<String> = lex
                     .get(surface)

@@ -98,24 +98,27 @@ pub(super) fn order_candidates_with(
         let model_top = order.first().copied();
         let r: String = reading.iter().collect();
         let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
-        let judged: Vec<Option<(f32, usize)>> = result
+        let judged: Vec<Option<(f32, usize, usize)>> = result
             .candidates
             .iter()
             .map(|c| {
                 let c: String = c.nfkc().collect();
-                lex.cost_and_pieces(&c, &r)
-                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_pieces(&c, f)))
+                lex.cost_and_shape(&c, &r)
+                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
             })
             .collect();
-        let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _)| c)).collect();
-        let mut pieces: Vec<Option<usize>> = judged.iter().map(|j| j.map(|(_, p)| p)).collect();
+        let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _, _)| c)).collect();
+        let mut shapes: Vec<Option<(usize, usize)>> =
+            judged.iter().map(|j| j.map(|(_, p, b)| (p, b))).collect();
         let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         let near = cheapest + crate::lexicon::PIECES_OVER;
-        let most = model_top.and_then(|t| pieces[t]).map(|m| m.max(1));
-        let plain = |p: Option<usize>, c: Option<f32>| {
-            most.is_none_or(|m| {
-                p.is_none_or(|p| p <= m || p == m + 1 && c.is_some_and(|c| c <= near))
-            })
+        let first = model_top.and_then(|t| shapes[t]);
+        let plain = |shape: Option<(usize, usize)>, c: Option<f32>| {
+            let (Some((m, mb)), Some((p, b))) = (first, shape) else {
+                return true;
+            };
+            let m = m.max(1);
+            (p <= m || m > 1 && p == m + 1 && c.is_some_and(|c| c <= near)) && (mb > 0 || b == 0)
         };
         // the lexicon's own conversions the engine missed (大島村 for
         // おおしまむら, where it gave おおしま村) and the homophones
@@ -138,15 +141,15 @@ pub(super) fn order_candidates_with(
             {
                 continue;
             }
-            let p = lex.cost_and_pieces(&surface, &r).map(|(_, p)| p);
-            if !plain(p, Some(cost)) {
+            let shape = lex.cost_and_shape(&surface, &r).map(|(_, p, b)| (p, b));
+            if !plain(shape, Some(cost)) {
                 continue;
             }
             order.push(result.candidates.len());
             result.candidates.push(surface);
             scores.push(top - crate::lexicon::ADDED_BELOW);
             costs.push(Some(cost));
-            pieces.push(p);
+            shapes.push(shape);
             if result.reading_pos.len() == n {
                 result.reading_pos.push(Vec::new());
             }
@@ -161,7 +164,7 @@ pub(super) fn order_candidates_with(
             let keep = |i: &usize| {
                 *i == 0
                     || Some(*i) == model_top
-                    || costs[*i].is_some_and(|c| c <= worst) && plain(pieces[*i], costs[*i])
+                    || costs[*i].is_some_and(|c| c <= worst) && plain(shapes[*i], costs[*i])
                     || chars
                         .iter()
                         .any(|w| result.candidates[*i].nfkc().eq(w.chars()))

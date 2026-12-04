@@ -59,7 +59,7 @@ pub const WEIGHT: f32 = 0.4;
 /// A candidate whose cost is this far above the cheapest of its list is
 /// dropped, the engine's top kept: 59% / 54% of the candidates of
 /// wiki_fresh_v2 / AJIMEE go, and none of their golds.
-pub const MARGIN: f32 = 20.0;
+pub const MARGIN: f32 = 10.0;
 /// The lexicon's own conversions (`convert`) tried for the engine's list:
 /// a conversion no more than `ADDED_OVER` dearer than the engine's cheapest
 /// candidate is added, scored `ADDED_BELOW` under its top, for the lexicon's
@@ -957,10 +957,10 @@ impl Lexicon {
     /// spells the reading out (a kana out of place, a reading char left
     /// over).
     pub fn cost(&self, surface: &str, reading: &str) -> Option<f32> {
-        self.cost_and_pieces(surface, reading).map(|(c, _)| c)
+        self.cost_and_shape(surface, reading).map(|(c, _, _)| c)
     }
 
-    pub fn cost_and_pieces(&self, surface: &str, reading: &str) -> Option<(f32, usize)> {
+    pub fn cost_and_shape(&self, surface: &str, reading: &str) -> Option<(f32, usize, usize)> {
         let s: Vec<(usize, char)> = surface.char_indices().collect();
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (s.len(), r.len());
@@ -976,21 +976,27 @@ impl Lexicon {
         }
         // the cheapest path to each (surface char, reading char) by the right
         // id it ends with
-        let mut best: Vec<Vec<(u16, f32, usize)>> = vec![Vec::new(); (n + 1) * (m + 1)];
+        const START: u8 = u8::MAX;
+        const TYPED: u8 = u8::MAX - 1;
+        type Step = (u16, f32, (usize, usize), u8);
+        let mut best: Vec<Vec<Step>> = vec![Vec::new(); (n + 1) * (m + 1)];
         let idx = |i: usize, j: usize| i * (m + 1) + j;
-        best[idx(0, 0)].push((BOS, 0.0, 0));
-        let relax = |v: &mut Vec<(u16, f32, usize)>, rid: u16, c: f32, p: usize| match v
+        best[idx(0, 0)].push((BOS, 0.0, (0, 0), START));
+        let relax = |v: &mut Vec<Step>, rid: u16, c: f32, p: (usize, usize), k: u8| match v
             .iter_mut()
             .find(|x| x.0 == rid)
         {
-            Some(x) if c < x.1 => (x.1, x.2) = (c, p),
+            Some(x) if c < x.1 => (x.1, x.2, x.3) = (c, p, k),
             Some(_) => {}
-            None => v.push((rid, c, p)),
+            None => v.push((rid, c, p, k)),
         };
-        let cheapest = |v: &[(u16, f32, usize)]| {
+        let cheapest = |v: &[Step]| {
             v.iter()
                 .map(|x| (x.1, x.2))
-                .fold((f32::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a })
+                .fold(
+                    (f32::INFINITY, (0, 0)),
+                    |a, b| if b.0 < a.0 { b } else { a },
+                )
         };
         for i in 0..n {
             for j in 0..=m {
@@ -999,31 +1005,56 @@ impl Lexicon {
                 if here.is_empty() {
                     continue;
                 }
-                let (plain, plain_pieces) = cheapest(&here);
+                let (plain, (pieces, breaks)) = cheapest(&here);
+                let head: String = r[j.saturating_sub(1)..j].iter().collect();
                 for (chars, wr, e) in &words[i] {
                     if r.len() - j >= wr.len() && r[j..j + wr.len()] == wr[..] {
-                        let (c, p) = here
-                            .iter()
-                            .map(|&(rid, c, p)| (c + self.connection(rid, e.lid), p))
-                            .fold((f32::INFINITY, 0), |a, b| if b.0 < a.0 { b } else { a });
                         let (i2, j2) = (i + chars, j + wr.len());
-                        let c = c + e.cost + e.ending(i2 == n && j2 == m);
-                        let meaning = !matches!(
-                            CLASSES.get(usize::from(e.class)).copied(),
-                            Some("part" | "aux" | "sym")
-                        );
-                        relax(&mut best[idx(i2, j2)], e.rid, c, p + usize::from(meaning));
+                        let word = &surface[at(i)..at(i2)];
+                        let read: String = wr.iter().collect();
+                        let class = CLASSES
+                            .get(usize::from(e.class))
+                            .copied()
+                            .unwrap_or("other");
+                        let own = e.cost + e.ending(i2 == n && j2 == m);
+                        let lone = usize::from(n > 1 && lone_katakana(word));
+                        for &(rid, c, (p, b), before) in &here {
+                            let after = CLASSES.get(usize::from(before)).copied();
+                            let counted = match class {
+                                "part" | "aux" => match after {
+                                    _ if before == START => 1,
+                                    Some(a) if !matches!(a, "part" | "aux" | "sym") => {
+                                        usize::from(!attaches((a, &head), word, class))
+                                    }
+                                    _ => 0,
+                                },
+                                "sym" => 0,
+                                _ if word.chars().all(char::is_numeric) => 0,
+                                "verb" if i > 0 && (suru(word) || leaning_verb(word)) => 0,
+                                "noun" if i > 0 && formal(word, &read) => 0,
+                                _ => 1,
+                            };
+                            let broke = counted > 0
+                                && !matches!(class, "part" | "aux")
+                                && matches!(after, Some("part" | "aux"));
+                            let c = c + self.connection(rid, e.lid) + own;
+                            let shape = (p + counted + lone, b + usize::from(broke));
+                            relax(&mut best[idx(i2, j2)], e.rid, c, shape, e.class);
+                        }
                     }
                 }
                 let c = s[i].1;
                 let rc = r.get(j).copied();
                 if is_kana(c) {
                     if rc.is_some_and(|rc| to_hira(c) == rc) {
+                        let lone = n > 1 && lone_katakana(&surface[at(i)..at(i + 1)]);
+                        let shape = (pieces + 1 + usize::from(lone), breaks);
                         relax(
                             &mut best[idx(i + 1, j + 1)],
                             NO_ID,
                             plain + KANA_COST,
-                            plain_pieces + 1,
+                            shape,
+                            TYPED,
                         );
                     }
                     continue;
@@ -1032,23 +1063,31 @@ impl Lexicon {
                     || (!c.is_alphanumeric()
                         && rc.is_some_and(|rc| !rc.is_alphanumeric() && !is_kana(rc)))
                 {
-                    let p = plain_pieces + usize::from(c.is_alphabetic());
-                    relax(&mut best[idx(i + 1, j + 1)], NO_ID, plain + TYPED_COST, p);
+                    let shape = (pieces + usize::from(c.is_alphabetic()), breaks);
+                    relax(
+                        &mut best[idx(i + 1, j + 1)],
+                        NO_ID,
+                        plain + TYPED_COST,
+                        shape,
+                        TYPED,
+                    );
                 }
                 if c.is_alphanumeric() {
                     for k in 1..=4.min(m - j) {
+                        let shape = (pieces + 1, breaks);
                         relax(
                             &mut best[idx(i + 1, j + k)],
                             NO_ID,
                             plain + UNKNOWN_COST,
-                            plain_pieces + 1,
+                            shape,
+                            TYPED,
                         );
                     }
                 }
             }
         }
-        let (total, pieces) = cheapest(&best[idx(n, m)]);
-        total.is_finite().then_some((total, pieces))
+        let (total, (pieces, breaks)) = cheapest(&best[idx(n, m)]);
+        total.is_finite().then_some((total, pieces, breaks))
     }
 
     /// Compile `table` and `connection` (see the module docs) into the bytes
@@ -1273,6 +1312,35 @@ pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
         .clone()
 }
 
+fn formal(word: &str, reading: &str) -> bool {
+    let kanji = match reading {
+        "の" | "ん" => "",
+        "こと" => "事",
+        "もの" => "物者",
+        "ため" => "為",
+        "よう" => "様",
+        "ところ" => "所",
+        "はず" => "筈",
+        "わけ" => "訳",
+        "まま" => "儘",
+        "とき" => "時",
+        "ほう" => "方",
+        _ => return false,
+    };
+    word == reading || word.chars().count() == 1 && word.chars().all(|c| kanji.contains(c))
+}
+
+fn leaning_verb(word: &str) -> bool {
+    ["れ", "られ", "せ", "させ"]
+        .iter()
+        .any(|p| word.starts_with(p))
+}
+
+fn lone_katakana(word: &str) -> bool {
+    let mut chars = word.chars();
+    matches!((chars.next(), chars.next()), (Some('ァ'..='ヺ'), None))
+}
+
 fn suru(surface: &str) -> bool {
     matches!(
         surface,
@@ -1315,7 +1383,7 @@ fn attaches((after, head): (&str, &str), surface: &str, class: &str) -> bool {
         "verb" | "adj" | "aux" => !(class == "part" && matches!(surface, "を" | "へ")),
         _ if surface == "な" => after == "adjn",
         _ => {
-            class == "part"
+            class == "part" && surface != "て"
                 || ["だ", "で", "じゃ", "なら", "なの", "なん", "らし", "みたい"]
                     .iter()
                     .any(|p| surface.starts_with(p))
@@ -1340,18 +1408,31 @@ mod tests {
     #[test]
     fn a_reading_counts_its_words_and_kana_as_typed_not_its_particles_or_digits() {
         let lex = Lexicon::from_table(
-            "月曜日\tげつようび\t12.0\tnoun\n月曜\tげつよう\t11.0\tnoun\n\
-             美\tび\t5.0\tsuff\nに\tに\t3.0\tpart\n位\tい\t6.0\tsuff\n",
+            "月曜日\tげつようび\t12.0\tnoun\n月曜\tげつよう\t11.0\tnoun\n美\tび\t5.0\tsuff\n\
+             に\tに\t3.0\tpart\n位\tい\t6.0\tsuff\n1\tいち\t6.0\tnoun\nだ\tだ\t3.0\taux\n\
+             際\tさい\t7.0\tnoun\nダサい\tださい\t9.0\tadj\n到着\tとうちゃく\t9.0\tnoun\n\
+             する\tする\t4.0\tverb\nる\tる\t4.0\taux\n混む\tこむ\t9.0\tverb\nの\tの\t3.0\tnoun\n\
+             を\tを\t3.0\tpart\n朝\tあさ\t8.0\tnoun\nは\tは\t3.0\tpart\n灸\tやいと\t9.0\tnoun\n\
+             早い\tはやい\t8.0\tadj\nと\tと\t3.0\tpart\n",
         );
-        let pieces = |s: &str, r: &str| lex.cost_and_pieces(s, r).map(|(_, p)| p);
-        assert_eq!(pieces("月曜日", "げつようび"), Some(1));
-        assert_eq!(pieces("月曜日に", "げつようびに"), Some(1));
-        assert_eq!(pieces("月曜美", "げつようび"), Some(2));
-        assert_eq!(pieces("月曜び", "げつようび"), Some(2));
-        assert_eq!(pieces("1位", "1い"), Some(1));
+        let shape = |s: &str, r: &str| lex.cost_and_shape(s, r).map(|(_, p, b)| (p, b));
+        assert_eq!(shape("月曜日", "げつようび"), Some((1, 0)));
+        assert_eq!(shape("月曜日に", "げつようびに"), Some((1, 0)));
+        assert_eq!(shape("月曜美", "げつようび"), Some((2, 0)));
+        assert_eq!(shape("月曜び", "げつようび"), Some((2, 0)));
+        assert_eq!(shape("1位", "1い"), Some((1, 0)));
+        assert_eq!(shape("1位", "いちい"), Some((1, 0)));
+        assert_eq!(shape("ダサい", "ださい"), Some((1, 0)));
+        assert_eq!(shape("だ際", "ださい"), Some((2, 1)));
+        assert_eq!(shape("到着する", "とうちゃくする"), Some((1, 0)));
+        assert_eq!(shape("到着スる", "とうちゃくする"), Some((3, 0)));
+        assert_eq!(shape("混むのを", "こむのを"), Some((1, 0)));
+        assert_eq!(shape("朝早いと", "あさはやいと"), Some((2, 0)));
+        assert_eq!(shape("朝は灸", "あさはやいと"), Some((2, 1)));
         assert_eq!(
             lex.cost("月曜美", "げつようび"),
-            lex.cost_and_pieces("月曜美", "げつようび").map(|(c, _)| c)
+            lex.cost_and_shape("月曜美", "げつようび")
+                .map(|(c, _, _)| c)
         );
     }
 

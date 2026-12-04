@@ -3152,7 +3152,7 @@ fn a_lexicon_conversion_learned_first_shows_at_once() {
 #[test]
 fn a_reading_of_one_word_lists_the_lexicons_words_the_model_left_out() {
     let table = "研修\tけんしゅう\t9.4\tnoun\n検収\tけんしゅう\t14.6\tnoun\n\
-                 献酬\tけんしゅう\t20.2\tnoun\n";
+                 献酬\tけんしゅう\t18.2\tnoun\n";
     let path = std::env::temp_dir().join(format!(
         "setsuna-bridge-words-{}.lexicon",
         std::process::id()
@@ -4220,7 +4220,10 @@ fn without_a_lexicon_the_candidates_far_below_the_top_go() {
 fn a_list_leaves_out_what_takes_more_words_than_the_models_first() {
     let table = "月曜日\tげつようび\t12.0\tnoun\n月曜\tげつよう\t11.0\tnoun\n\
                  美\tび\t5.0\tsuff\n日\tび\t5.0\tsuff\n今日\tきょう\t8.7\tnoun\n\
-                 京\tきょう\t12.7\tpropn\n今\tこん\t9.0\tnoun\n陽\tよう\t9.0\tnoun\n";
+                 京\tきょう\t12.7\tpropn\n今\tこん\t9.0\tnoun\n陽\tよう\t9.0\tnoun\n\
+                 ダサい\tださい\t9.0\tadj\nだ\tだ\t3.0\taux\n際\tさい\t7.0\tnoun\n\
+                 朝\tあさ\t8.0\tnoun\nは\tは\t3.0\tpart\n灸\tやいと\t9.0\tnoun\n\
+                 早い\tはやい\t8.0\tadj\n速い\tはやい\t9.0\tadj\nと\tと\t3.0\tpart\n";
     let path = std::env::temp_dir().join(format!(
         "setsuna-bridge-pieces-{}.lexicon",
         std::process::id()
@@ -4240,6 +4243,20 @@ fn a_list_leaves_out_what_takes_more_words_than_the_models_first() {
             &[-0.1, -3.0, -4.0][..],
             &["今日", "京"][..],
             &["今陽"][..],
+        ),
+        (
+            "dasai",
+            &["ダサい", "だ際"][..],
+            &[-0.1, -3.0][..],
+            &["ダサい"][..],
+            &["だ際"][..],
+        ),
+        (
+            "asahayaito",
+            &["朝早いと", "朝は灸", "朝速いと"][..],
+            &[-0.1, -2.0, -3.0][..],
+            &["朝早いと", "朝速いと"][..],
+            &["朝は灸"][..],
         ),
     ] {
         let (mut bridge, mock) = bridge_with_mock();
