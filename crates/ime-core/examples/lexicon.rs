@@ -114,9 +114,52 @@ fn main() -> Result<()> {
             let starts = lex.split_reading(&args[3], &args[2]);
             println!("{} {}: {starts:?}", args[2], args[3]);
         }
+        Some("dump") if args.len() == 3 || args.len() == 4 => {
+            use std::io::Write;
+            let lex = open(&args[1])?;
+            let mut w = std::io::BufWriter::new(
+                std::fs::File::create(&args[2]).with_context(|| args[2].clone())?,
+            );
+            let id = |v: u16| {
+                if v == u16::MAX {
+                    String::new()
+                } else {
+                    v.to_string()
+                }
+            };
+            let mut failed = None;
+            lex.for_each_entry(|surface, e| {
+                let class = CLASSES.get(usize::from(e.class)).copied().unwrap_or("other");
+                if let Err(err) = writeln!(
+                    w,
+                    "{surface}\t{}\t{:.2}\t{class}\t\t{}\t{}",
+                    e.reading,
+                    e.cost,
+                    id(e.lid),
+                    id(e.rid)
+                ) {
+                    failed.get_or_insert(err);
+                }
+            })?;
+            if let Some(err) = failed {
+                return Err(err.into());
+            }
+            w.flush()?;
+            if let Some(path) = args.get(3) {
+                let (n, costs) = lex.connection_table()?;
+                let mut w =
+                    std::io::BufWriter::new(std::fs::File::create(path).with_context(|| path.clone())?);
+                writeln!(w, "{n}")?;
+                for c in costs {
+                    writeln!(w, "{c:.2}")?;
+                }
+                w.flush()?;
+            }
+            eprintln!("{} entries", lex.len());
+        }
         _ => bail!(
             "usage: lexicon build <table.tsv> [connection.txt] <out> | lexicon cost <lexicon> <reading> <surface>... \
-             | lexicon convert <lexicon> <reading>... | lexicon words <lexicon> <reading>... \n             | lexicon split <lexicon> <reading> <text>"
+             | lexicon convert <lexicon> <reading>... | lexicon words <lexicon> <reading>... \n             | lexicon split <lexicon> <reading> <text> | lexicon dump <lexicon> <table.tsv> [connection.txt]"
         ),
     }
     Ok(())

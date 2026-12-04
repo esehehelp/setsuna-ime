@@ -413,6 +413,31 @@ impl Lexicon {
 
     /// Every surface of the lexicon that `text` starts with, as its length in
     /// bytes and its entries, shortest first.
+    pub fn for_each_entry<'a>(&'a self, mut f: impl FnMut(&'a str, Entry<'a>)) -> Result<()> {
+        ensure!(self.packed.is_none(), "a packed lexicon is not read out");
+        for k in 0..self.keys {
+            let surface = std::str::from_utf8(self.key(k)).context("surface")?;
+            for e in self.u32_in(2, k)..self.u32_in(2, k + 1) {
+                f(surface, self.entry(e));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn connection_table(&self) -> Result<(usize, Vec<f32>)> {
+        ensure!(self.packed.is_none(), "a packed lexicon is not read out");
+        let n = self.ids;
+        let mut out = Vec::with_capacity(n * n);
+        for r in 0..n {
+            for l in 0..n {
+                let o = self.at[7] + 2 * (r * n + l);
+                let c = i16::from_le_bytes(self.bytes[o..o + 2].try_into().unwrap());
+                out.push(f32::from(c) / 100.0);
+            }
+        }
+        Ok((n, out))
+    }
+
     pub fn prefixes<'a>(&'a self, text: &str, mut f: impl FnMut(usize, Entry<'a>)) {
         if let Some(p) = &self.packed {
             p.prefixes(&self.bytes, text, MAX_KEY_CHARS, |len, e| f(len, e));
