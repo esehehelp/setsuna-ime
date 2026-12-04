@@ -2674,6 +2674,50 @@ fn the_held_end_starts_after_what_is_shown_converted_already() {
 }
 
 #[test]
+fn a_word_shown_converted_in_part_is_held_from_its_start() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let word = |surface: &str, start: usize, end: usize, reading: &str, pos: &str| {
+        crate::engine_client::Word {
+            surface: surface.into(),
+            start,
+            end,
+            reading: Some(reading.into()),
+            pos: pos.into(),
+            ..Default::default()
+        }
+    };
+    mock.state.analyses.borrow_mut().insert(
+        "資料を作せ".into(),
+        vec![
+            word("資料", 0, 2, "しりょう", "名詞"),
+            word("を", 2, 3, "を", "助詞"),
+            word("作", 3, 4, "さく", "名詞"),
+            word("せ", 4, 5, "せ", "助動詞"),
+        ],
+    );
+    mock.state.analyses.borrow_mut().insert(
+        "資料を作成".into(),
+        vec![
+            word("資料", 0, 2, "しりょう", "名詞"),
+            word("を", 2, 3, "を", "助詞"),
+            word("作成", 3, 5, "さくせい", "名詞"),
+        ],
+    );
+    type_str(&mut bridge, "shiryouwosakuse");
+    mock.set_aligned("しりょうをさくせ", &["資料を作せ"], &[&[0, 2, 4, 5, 7]]);
+    assert_eq!(
+        preedit(&bridge.apply_async_result()).as_deref(),
+        Some("資料を作せ")
+    );
+    type_str(&mut bridge, "i");
+    mock.set_aligned("しりょうをさくせい", &["資料を作成"], &[&[0, 2, 4, 5, 7]]);
+    assert_eq!(
+        preedit(&bridge.apply_async_result()).as_deref(),
+        Some("資料をさくせい")
+    );
+}
+
+#[test]
 fn backspace_on_the_held_end_takes_the_last_kana_typed() {
     let (mut bridge, _) = live_ashitae(&[-0.1, -4.0, -5.0]);
     assert_eq!(bridge.live_preedit(), "明日え");

@@ -247,6 +247,10 @@ impl EngineBridge {
             .zip(shown.chars())
             .take_while(|(a, b)| a == b)
             .count();
+        let kept = open
+            .iter()
+            .find(|w| w.start < kept && kept < w.end)
+            .map_or(kept, |w| w.start);
         let n = reading.chars().count();
         let from = (open.first()?.start.max(kept)..top.chars().count())
             .find(|&i| aligned.unit_starts_at(i))?;
