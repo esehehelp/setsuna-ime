@@ -777,15 +777,7 @@ pub fn symbol_name(c: char, ro_key: bool) -> Option<&'static str> {
 pub fn typed_symbol(c: char, ro_key: bool, symbols: &BTreeMap<String, String>) -> String {
     symbol_name(c, ro_key)
         .and_then(|name| symbols.get(name).cloned())
-        .unwrap_or_else(|| full_width(c).to_string())
-}
-
-/// The full-width form of a printable ASCII char.
-fn full_width(c: char) -> char {
-    match c {
-        '!'..='~' => char::from_u32(c as u32 - 0x21 + 0xFF01).unwrap_or(c),
-        _ => c,
-    }
+        .unwrap_or_else(|| crate::postprocess::to_full_ascii(c).to_string())
 }
 
 /// What each symbol key types by default: `、。・「」` for `, . / [ ]`, `￥`
@@ -801,7 +793,7 @@ pub fn default_symbol_map() -> BTreeMap<String, String> {
     for (name, c) in SYMBOL_CHARS {
         if !map.contains_key(name) {
             let c = if crate::postprocess::usually_full(c, 0) {
-                full_width(c)
+                crate::postprocess::to_full_ascii(c)
             } else {
                 c
             };
@@ -845,7 +837,7 @@ pub fn symbol_forms(name: &str) -> Option<SymbolForms> {
             .iter()
             .find(|(k, _)| *k == name)
             .map(|&(_, s)| s),
-        full: full_width(c).to_string(),
+        full: crate::postprocess::to_full_ascii(c).to_string(),
         half: c.to_string(),
     })
 }

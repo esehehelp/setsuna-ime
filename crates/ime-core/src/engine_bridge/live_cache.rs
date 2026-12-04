@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase, ANALYSIS_WAIT, END_REVEAL_IDLE, LIVE_MIN_DISPATCH_CHARS};
+use super::state::{consumed, Phase, END_REVEAL_IDLE, LIVE_MIN_DISPATCH_CHARS};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -169,21 +169,8 @@ impl EngineBridge {
         text: &str,
         common: usize,
     ) -> Option<(String, usize)> {
-        let mut starts = self
-            .comp
-            .kept
-            .as_ref()
-            .filter(|(r, t, _)| r == reading && t == text)
-            .map(|(_, _, s)| s.clone())
-            .or_else(|| self.list_starts_for(reading, text))
-            .or_else(|| crate::segments::char_starts(reading, text, None))?;
+        let starts = self.aligned(reading, text)?.starts;
         let n = reading.chars().count();
-        if !starts_fit(&starts, text, n) {
-            return None;
-        }
-        if let Some(lex) = &self.lexicon {
-            split_runs(lex, reading, text, &mut starts);
-        }
         // char i reads starts[i] .. starts[i + 1] (the last, up to n); chars
         // sharing a start are one unit (今日, きょう), cut after its last
         let ends: Vec<usize> = starts.iter().skip(1).copied().chain([n]).collect();
@@ -243,19 +230,12 @@ impl EngineBridge {
         {
             return None;
         }
-        let words = self
-            .client
-            .as_ref()?
-            .analyze(&[top.to_string()], ANALYSIS_WAIT)?
-            .pop()?;
-        let starts = self
-            .comp
-            .list_starts
-            .get(top)
-            .cloned()
-            .or_else(|| crate::segments::char_starts(reading, top, None))?;
-        let (fixed, segments) = crate::bunsetsu::cut(top, reading, &words, &starts)?;
-        let last = segments.last()?;
+        let words = self.analysis(top)?;
+        let aligned = self.aligned(reading, top)?;
+        if !aligned.placed {
+            return None;
+        }
+        let last = aligned.segments.last()?;
         let tail: Vec<&crate::engine_client::Word> =
             words.iter().filter(|w| w.start >= last.text.0).collect();
         let open = tail
@@ -268,34 +248,22 @@ impl EngineBridge {
             .take_while(|(a, b)| a == b)
             .count();
         let n = reading.chars().count();
-        let word_at = crate::bunsetsu::word_starts(&words, reading)?;
-        let (from, at) = match open.iter().position(|w| w.start >= kept) {
-            Some(k) => {
-                let w = open[k];
-                let i = words.iter().position(|x| x.start == w.start)?;
-                (w.start, *word_at.get(i)?)
-            }
-            None => {
-                let w = open.iter().find(|w| w.start < kept && kept < w.end)?;
-                let i = words.iter().position(|x| x.start == w.start)?;
-                let (a, b) = (*word_at.get(i)?, word_at.get(i + 1).copied().unwrap_or(n));
-                let read: String = reading.chars().skip(a).take(b.saturating_sub(a)).collect();
-                let split = self.lexicon.as_ref()?.split_reading(&w.surface, &read)?;
-                (kept, a + *split.get(kept - w.start)?)
-            }
-        };
-        if !top.chars().skip(from).any(is_converted)
-            || at > n
-            || fixed[..from].iter().any(|&s| s > at)
-        {
+        let from = (open.first()?.start.max(kept)..top.chars().count())
+            .find(|&i| aligned.unit_starts_at(i))?;
+        if !top.chars().skip(from).any(is_converted) {
             return None;
         }
+        let at = aligned.starts[from];
         let typed: String = reading.chars().skip(at).collect();
         let held: String = top.chars().take(from).chain(typed.chars()).collect();
         if held == top {
             return None;
         }
-        let held_starts = fixed[..from].iter().copied().chain(at..n).collect();
+        let held_starts = aligned.starts[..from]
+            .iter()
+            .copied()
+            .chain(at..n)
+            .collect();
         Some((held, held_starts))
     }
 
@@ -390,21 +358,8 @@ impl EngineBridge {
             return None;
         }
         let shown = self.live_preedit();
-        let mut starts = self
-            .comp
-            .kept
-            .as_ref()
-            .filter(|(r, t, _)| *r == reading && *t == shown)
-            .map(|(_, _, s)| s.clone())
-            .or_else(|| self.list_starts_for(&reading, &shown))
-            .or_else(|| crate::segments::char_starts(&reading, &shown, None))?;
+        let starts = self.aligned(&reading, &shown)?.starts;
         let n = reading.chars().count();
-        if !starts_fit(&starts, &shown, n) {
-            return None;
-        }
-        if let Some(lex) = &self.lexicon {
-            split_runs(lex, &reading, &shown, &mut starts);
-        }
         let last = *starts.last()?;
         if last >= n {
             return None;
@@ -467,16 +422,6 @@ impl EngineBridge {
         Some(consumed(vec![Action::UpdatePreedit {
             text: self.live_preedit(),
         }]))
-    }
-
-    /// The list's reading starts of the chars of `text`, where the list is
-    /// `reading`'s: those of another reading (the list before a Backspace,
-    /// or one not yet replaced) do not fit it.
-    fn list_starts_for(&self, reading: &str, text: &str) -> Option<Vec<usize>> {
-        if self.comp.list_reading != reading {
-            return None;
-        }
-        self.comp.list_starts.get(text).cloned()
     }
 
     /// Reading starts of the chars of each candidate in `list`: from the
@@ -566,65 +511,8 @@ impl EngineBridge {
     }
 }
 
-/// Split each run of chars `starts` places at one reading char (a kanji
-/// run without the engine's positions: 東京 both at the と of とう), and
-/// each run of kanji, by the lexicon's readings of its chars
-/// (`Lexicon::split_reading`). The engine's positions inside a kanji run are
-/// the frames its tokens came out at, not where their readings start (会社
-/// of かいしゃ: 会 at か, 社 at ゃ, which left し with 会 and hid it when
-/// Backspace took 社). A kanji run the lexicon does not split goes as one
-/// (今日, きょう).
-fn split_runs(lex: &crate::lexicon::Lexicon, reading: &str, text: &str, starts: &mut [usize]) {
-    let r: Vec<char> = reading.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    if !starts_fit(starts, text, r.len()) {
-        return;
-    }
-    let mut i = 0;
-    while i < t.len() {
-        let mut j = i + 1;
-        while j < t.len() && (starts[j] == starts[i] || is_kanji(t[j - 1]) && is_kanji(t[j])) {
-            j += 1;
-        }
-        let end = if j < t.len() { starts[j] } else { r.len() };
-        if j - i > 1 && starts[i] < end {
-            let run: String = t[i..j].iter().collect();
-            let read: String = r[starts[i]..end].iter().collect();
-            match lex
-                .split_reading(&run, &read)
-                .or_else(|| lex.split_words(&run, &read))
-                .filter(|s| s.len() == j - i)
-            {
-                Some(split) => {
-                    for (k, s) in split.into_iter().enumerate() {
-                        starts[i + k] = starts[i] + s;
-                    }
-                }
-                None => {
-                    let s = starts[i];
-                    starts[i..j].iter_mut().for_each(|x| *x = s);
-                }
-            }
-        }
-        i = j;
-    }
-}
-
-/// Whether `starts` can be the reading starts of the chars of `text` in a
-/// reading of `n` chars: one per char, in order, none past the end.
-pub(super) fn starts_fit(starts: &[usize], text: &str, n: usize) -> bool {
-    starts.len() == text.chars().count()
-        && starts.windows(2).all(|w| w[0] <= w[1])
-        && starts.last().is_none_or(|&s| s <= n)
-}
-
-/// A kanji, or an iteration or abbreviation mark read as one (々, 〆, ヶ).
-fn is_kanji(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆' | 'ヶ')
-}
-
 const CLOSING: [&str; 3] = ["助詞", "助動詞", "補助記号"];
 
 fn is_converted(c: char) -> bool {
-    is_kanji(c) || matches!(c, 'ァ'..='ヺ')
+    crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ヺ')
 }

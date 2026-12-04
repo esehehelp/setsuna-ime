@@ -1,4 +1,3 @@
-use super::live_cache::starts_fit;
 use super::state::*;
 use super::*;
 use crate::engine_client::EngineResult;
@@ -2322,6 +2321,36 @@ fn converting_kisha() -> (EngineBridge, MockClient) {
     (bridge, mock)
 }
 
+#[test]
+fn a_segment_lists_the_lexicons_words_before_its_own_conversion_comes() {
+    let table = "記者\tきしゃ\t9.0\tnoun\n帰社\tきしゃ\t12.0\tnoun\n喜捨\tきしゃ\t13.0\tnoun\n\
+                 の\tの\t3.0\tpart\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-segment-words-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_lexicon(&crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    });
+    type_str(&mut bridge, "kishanokisha");
+    let pos: &[u32] = &[0, 2, 3, 4, 6];
+    mock.set_aligned(
+        "きしゃのきしゃ",
+        &["記者の記者", "汽車の記者", "記者の汽車"],
+        &[pos, pos, pos],
+    );
+    bridge.apply_async_result();
+    bridge.handle_space();
+    let out = bridge.handle_move_cursor(1);
+    let (list, selected, _) = segment_list(&out.actions);
+    assert_eq!(list[selected], "記者の");
+    assert!(list.contains(&"帰社の".to_string()), "{list:?}");
+    assert!(list.contains(&"喜捨の".to_string()), "{list:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
 fn segments_shown(actions: &[Action]) -> (Vec<String>, usize) {
     actions
         .iter()
@@ -3139,14 +3168,6 @@ fn a_candidate_with_numbers_in_digits_and_kanji_goes_below_one_in_digits() {
     assert_eq!(list[..2], ["1日10時間", "一日十時間"]);
     let pos = |c: &str| list.iter().position(|x| x == c).unwrap();
     assert!(pos("一日10時間") > pos("一日十時間"), "{list:?}");
-}
-
-#[test]
-fn reading_starts_fit_only_their_text_and_reading() {
-    assert!(starts_fit(&[0, 2, 2], "東京に", 4));
-    assert!(!starts_fit(&[0, 2], "東京に", 4));
-    assert!(!starts_fit(&[0, 3, 2], "東京に", 4));
-    assert!(!starts_fit(&[0, 2, 5], "東京に", 4));
 }
 
 #[test]

@@ -17,6 +17,51 @@ pub(crate) fn is_kana(c: char) -> bool {
     matches!(c, '\u{3041}'..='\u{3094}' | '\u{30A1}'..='\u{30F4}' | '\u{30F7}'..='\u{30FA}' | 'ー')
 }
 
+pub(crate) fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '々' | '〆' | 'ヵ' | 'ヶ')
+}
+
+const VOICED: [(char, char); 26] = [
+    ('が', 'か'),
+    ('ぎ', 'き'),
+    ('ぐ', 'く'),
+    ('げ', 'け'),
+    ('ご', 'こ'),
+    ('ざ', 'さ'),
+    ('じ', 'し'),
+    ('ず', 'す'),
+    ('ぜ', 'せ'),
+    ('ぞ', 'そ'),
+    ('だ', 'た'),
+    ('ぢ', 'ち'),
+    ('づ', 'つ'),
+    ('で', 'て'),
+    ('ど', 'と'),
+    ('ば', 'は'),
+    ('び', 'ひ'),
+    ('ぶ', 'ふ'),
+    ('べ', 'へ'),
+    ('ぼ', 'ほ'),
+    ('ぱ', 'は'),
+    ('ぴ', 'ひ'),
+    ('ぷ', 'ふ'),
+    ('ぺ', 'へ'),
+    ('ぽ', 'ほ'),
+    ('ゔ', 'う'),
+];
+
+pub(crate) fn unvoiced(c: char) -> char {
+    VOICED.iter().find(|(v, _)| *v == c).map_or(c, |&(_, u)| u)
+}
+
+pub(crate) fn voicings(c: char) -> Vec<char> {
+    VOICED
+        .iter()
+        .filter(|(_, u)| *u == c)
+        .map(|&(v, _)| v)
+        .collect()
+}
+
 pub(crate) fn to_hira(c: char) -> char {
     match c {
         '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),

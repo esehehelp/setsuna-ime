@@ -73,21 +73,18 @@ impl Segmented {
         selected: usize,
         starts: &HashMap<String, Vec<usize>>,
         words: Option<&[crate::engine_client::Word]>,
+        lexicon: Option<&crate::lexicon::Lexicon>,
     ) -> Option<Self> {
         let chosen = list.get(selected)?;
         let reading_chars: Vec<char> = reading.chars().collect();
-        let chosen_starts = match starts.get(chosen) {
-            Some(s) => s.clone(),
-            None => segments::char_starts(reading, chosen, None)?,
-        };
-        let by_words = words.and_then(|w| crate::bunsetsu::cut(chosen, reading, w, &chosen_starts));
-        let (chosen_starts, cut) = match by_words {
-            Some(cut) => cut,
-            None => {
-                let cut = segments::segment(chosen, &chosen_starts, reading_chars.len());
-                (chosen_starts, cut)
-            }
-        };
+        let aligned = crate::alignment::align(
+            reading,
+            chosen,
+            starts.get(chosen).map(Vec::as_slice),
+            words,
+            lexicon,
+        )?;
+        let (chosen_starts, cut) = (aligned.starts, aligned.segments);
         if cut.is_empty() {
             return None;
         }
@@ -293,7 +290,7 @@ mod tests {
         for c in &list {
             starts.insert(c.clone(), vec![0, 2, 3, 4, 6]);
         }
-        Segmented::build(reading, &list, 0, &starts, None).unwrap()
+        Segmented::build(reading, &list, 0, &starts, None, None).unwrap()
     }
 
     #[test]

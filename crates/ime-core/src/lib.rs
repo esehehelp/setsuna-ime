@@ -9,6 +9,7 @@
 //! `crates/android`) hands `session` X keysyms (`keysym`) and renders its
 //! `View`.
 
+pub mod alignment;
 pub mod bunsetsu;
 pub mod char_forms;
 pub mod child_daemon;

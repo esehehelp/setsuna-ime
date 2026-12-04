@@ -9,7 +9,7 @@ use std::io::{BufRead, Write};
 
 use anyhow::{Context, Result};
 use setsuna_core::engine_client::Word;
-use setsuna_core::segments::{char_starts, segment};
+use setsuna_core::segments::char_starts;
 
 fn main() -> Result<()> {
     let stdout = std::io::stdout();
@@ -20,21 +20,11 @@ fn main() -> Result<()> {
         let text = v["text"].as_str().context("text")?;
         let pos: Option<Vec<u32>> = serde_json::from_value(v["pos"].clone()).ok();
         let words: Option<Vec<Word>> = serde_json::from_value(v["words"].clone()).ok();
-        let mut starts = char_starts(reading, text, pos.as_deref());
-        let segs = match (&starts, &words) {
-            (Some(s), Some(w)) => setsuna_core::bunsetsu::cut(text, reading, w, s),
-            _ => None,
-        };
-        let segs = match segs {
-            Some((fixed, segs)) => {
-                starts = Some(fixed);
-                segs
-            }
-            None => starts
-                .as_ref()
-                .map(|s| segment(text, s, reading.chars().count()))
-                .unwrap_or_default(),
-        };
+        let given = char_starts(reading, text, pos.as_deref());
+        let aligned =
+            setsuna_core::alignment::align(reading, text, given.as_deref(), words.as_deref(), None);
+        let starts = aligned.as_ref().map(|a| a.starts.clone());
+        let segs = aligned.map(|a| a.segments).unwrap_or_default();
         let segments: Vec<[usize; 4]> = segs
             .iter()
             .map(|g| [g.reading.0, g.reading.1, g.text.0, g.text.1])

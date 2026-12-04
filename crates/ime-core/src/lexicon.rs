@@ -46,6 +46,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use crate::reading_align::{is_kana, to_hira, voicings};
 use anyhow::{bail, ensure, Context, Result};
 
 mod packed;
@@ -582,42 +583,99 @@ impl Lexicon {
     /// the model's.
     pub fn word_candidates(&self, reading: &str) -> Vec<(String, f32)> {
         let m = reading.chars().count();
-        let mut best: Option<usize> = None;
+        let mut ends: Vec<usize> = Vec::new();
         self.reading_prefixes(reading, |len, _, e| {
             let whole = len == reading.len();
             let content = !matches!(
                 CLASSES.get(usize::from(e.class)).copied(),
                 Some("part" | "aux" | "suff" | "pref" | "sym")
             );
-            if (whole || content) && best.is_none_or(|b| len > b) {
-                best = Some(len);
+            if (whole || content) && !ends.contains(&len) {
+                ends.push(len);
             }
         });
-        let Some(len) = best else {
+        let Some(&longest) = ends.iter().max() else {
             return Vec::new();
         };
-        let rest = &reading[len..];
-        let rest_chars = rest.chars().count();
-        let leans = rest
-            .chars()
-            .next()
-            .is_some_and(|c| "ぁぃぅぇぉっゃゅょゎんー".contains(c));
-        if rest_chars > WORD_REST
-            || rest_chars > m - rest_chars
-            || leans
-            || !rest
+        let fits = |len: usize| {
+            let rest = &reading[len..];
+            let rest_chars = rest.chars().count();
+            let leans = rest
                 .chars()
-                .all(|c| is_kana(c) || (!c.is_alphanumeric() && !c.is_whitespace()))
-        {
-            return Vec::new();
+                .next()
+                .is_some_and(|c| "ぁぃぅぇぉっゃゅょゎんー".contains(c));
+            let typed = rest_chars <= WORD_REST
+                && rest_chars <= m - rest_chars
+                && !leans
+                && rest
+                    .chars()
+                    .all(|c| is_kana(c) || (!c.is_alphanumeric() && !c.is_whitespace()));
+            typed
+                && (len == longest
+                    || reading[..len].chars().count() > 1 && self.function_words(rest))
+        };
+        let mut out: Vec<(String, f32)> = Vec::new();
+        for &len in ends.iter().filter(|&&len| fits(len)) {
+            let rest = &reading[len..];
+            let tails_ok = rest.is_empty() || self.function_words(rest);
+            for (s, c) in self.words(&reading[..len], WORDS) {
+                let text = format!("{s}{rest}");
+                if out.iter().any(|(t, _)| *t == text) {
+                    continue;
+                }
+                let inflected = self.get(&s).iter().any(|e| {
+                    e.reading == reading[..len]
+                        && matches!(
+                            CLASSES.get(usize::from(e.class)).copied(),
+                            Some("verb" | "adj" | "aux")
+                        )
+                });
+                if inflected && !tails_ok {
+                    continue;
+                }
+                let cost = if rest.is_empty() {
+                    c
+                } else {
+                    self.cost(&text, reading).unwrap_or(f32::INFINITY)
+                };
+                out.push((text, cost));
+            }
         }
-        let words = self.words(&reading[..len], WORDS);
-        let floor = words.first().map_or(0.0, |w| w.1) + WORD_MARGIN;
-        words
-            .into_iter()
-            .filter(|w| w.1 <= floor)
-            .map(|(s, c)| (format!("{s}{rest}"), c))
-            .collect()
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let floor = out.first().map_or(0.0, |w| w.1) + WORD_MARGIN;
+        out.retain(|w| w.1 <= floor);
+        out.truncate(WORDS);
+        out
+    }
+
+    fn function_words(&self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        let mut reach = vec![false; text.len() + 1];
+        reach[0] = true;
+        for at in 0..text.len() {
+            if !reach[at] || !text.is_char_boundary(at) {
+                continue;
+            }
+            if text[at..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_alphanumeric())
+            {
+                let next = at + text[at..].chars().next().map_or(0, char::len_utf8);
+                reach[next] = true;
+            }
+            self.reading_prefixes(&text[at..], |len, _, e| {
+                if matches!(
+                    CLASSES.get(usize::from(e.class)).copied(),
+                    Some("part" | "aux")
+                ) {
+                    reach[at + len] = true;
+                }
+            });
+        }
+        reach[text.len()]
     }
 
     /// The one-char words of a reading of one or two kana (`CHAR_READING`),
@@ -1058,7 +1116,7 @@ impl Lexicon {
     }
 
     #[cfg(test)]
-    fn from_table(table: &str) -> Self {
+    pub(crate) fn from_table(table: &str) -> Self {
         Self::from_bytes(Bytes::Owned(Self::build(table, None).unwrap())).unwrap()
     }
 }
@@ -1082,28 +1140,6 @@ pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
             }
         })
         .clone()
-}
-
-fn is_kana(c: char) -> bool {
-    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ー')
-}
-
-/// The voiced kana of `c` (か -> が, は -> ば and ぱ).
-fn voicings(c: char) -> Vec<char> {
-    let at = |k: u32| char::from_u32(c as u32 + k);
-    match c {
-        'か' | 'き' | 'く' | 'け' | 'こ' | 'さ' | 'し' | 'す' | 'せ' | 'そ' | 'た' | 'ち'
-        | 'つ' | 'て' | 'と' => at(1).into_iter().collect(),
-        'は' | 'ひ' | 'ふ' | 'へ' | 'ほ' => [at(1), at(2)].into_iter().flatten().collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn to_hira(c: char) -> char {
-    match c {
-        '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
-        _ => c,
-    }
 }
 
 #[cfg(test)]
@@ -1282,6 +1318,48 @@ mod tests {
         assert!(words("みこみっと").is_empty());
         assert!(words("ぞくがきまった").is_empty());
         assert!(words("ほげ").is_empty());
+    }
+
+    #[test]
+    fn a_word_and_a_particle_read_as_another_word_lists_both() {
+        let table = format!(
+            "{TABLE}教派\tきょうは\t15.2\tnoun\n強\tきょう\t11.3\tnoun\n京\tきょう\t12.7\tnoun\n\
+             は\tは\t3.0\tpart\n県\tけん\t9.0\tnoun\n研修\tけんしゅう\t9.4\tnoun\n"
+        );
+        let lex = Lexicon::from_table(&table);
+        let words = |r: &str| -> Vec<String> {
+            lex.word_candidates(r).into_iter().map(|(w, _)| w).collect()
+        };
+        assert_eq!(words("きょうは"), ["今日は", "強は", "教派", "京は"]);
+        assert_eq!(words("けんしゅう"), ["研修"]);
+        assert_eq!(
+            words("きょうはが"),
+            ["今日はが", "強はが", "教派が", "京はが"]
+        );
+    }
+
+    #[test]
+    fn an_inflected_word_takes_only_function_words_after_it() {
+        let lex = Lexicon::from_table(
+            "開始\tかいし\t9.0\tnoun\n介し\tかいし\t10.0\tverb\nた\tた\t3.5\taux\n",
+        );
+        let words = |r: &str| -> Vec<String> {
+            lex.word_candidates(r).into_iter().map(|(w, _)| w).collect()
+        };
+        assert_eq!(words("かいしする"), ["開始する"]);
+        assert!(words("かいした").contains(&"介した".to_string()));
+    }
+
+    #[test]
+    fn a_word_of_one_kana_takes_no_particle_off_a_longer_word() {
+        let lex = Lexicon::from_table(
+            "岸\tきし\t9.0\tnoun\n木\tき\t9.0\tnoun\nし\tし\t3.0\tpart\nを\tを\t3.0\tpart\n",
+        );
+        let words = |r: &str| -> Vec<String> {
+            lex.word_candidates(r).into_iter().map(|(w, _)| w).collect()
+        };
+        assert_eq!(words("きし"), ["岸"]);
+        assert_eq!(words("きを"), ["木を"]);
     }
 
     #[test]

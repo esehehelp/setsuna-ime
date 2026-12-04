@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::config::{FrontendCfg, SymbolWidth};
+use crate::reading_align::is_kana;
 
 fn nfkc(c: char) -> String {
     c.to_string().nfkc().collect()
@@ -36,10 +37,6 @@ fn is_open(c: char) -> bool {
 
 fn is_close(c: char) -> bool {
     matches!(c, ')' | '）')
-}
-
-fn is_kana(c: char) -> bool {
-    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | 'ー')
 }
 
 /// Full-width form of an ASCII symbol (U+0021..U+007E -> U+FF01..U+FF5E).
@@ -600,7 +597,7 @@ pub(crate) fn to_half(c: char) -> char {
 }
 
 /// Full-width form of a printable ASCII char, digits and letters included.
-fn to_full_ascii(c: char) -> char {
+pub(crate) fn to_full_ascii(c: char) -> char {
     match c {
         '!'..='~' => char::from_u32(c as u32 - 0x21 + 0xFF01).unwrap_or(c),
         _ => c,

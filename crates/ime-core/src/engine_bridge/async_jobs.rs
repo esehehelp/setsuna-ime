@@ -69,7 +69,19 @@ impl EngineBridge {
                 .as_ref()
                 .is_some_and(|alt| alt.req_id == Some(result.req_id));
         let unordered = quick.then(|| result.clone());
-        self.order_engine_result_with(&mut result, !quick);
+        let order = if self
+            .comp
+            .seg_requests
+            .iter()
+            .any(|&(id, _, _, _)| id == result.req_id)
+        {
+            super::ranking::Order::Segment
+        } else if quick {
+            super::ranking::Order::Quick
+        } else {
+            super::ranking::Order::Whole
+        };
+        self.order_engine_result_with(&mut result, order);
         if self
             .comp
             .alt

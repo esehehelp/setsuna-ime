@@ -209,6 +209,7 @@ pub struct EngineBridge {
     saves_settings: bool,
     /// Prediction from the commits (`predict`).
     predictor: Option<std::cell::RefCell<crate::predict::Predictor>>,
+    analyses: std::cell::RefCell<HashMap<String, Vec<crate::engine_client::Word>>>,
 }
 
 impl EngineBridge {
@@ -230,6 +231,7 @@ impl EngineBridge {
             result_floor: 1,
             live_rtt_ms: 0.0,
             client,
+            analyses: Default::default(),
             rewriter: None,
             lexicon: None,
             symbol_dict: frontend
@@ -455,6 +457,45 @@ impl EngineBridge {
     /// An engine client whose backend is still up: false after the daemon
     /// exited (killed by an install, crashed), so that the frontend starts
     /// a new one instead of dispatching to it forever.
+    pub(super) fn analysis(&self, text: &str) -> Option<Vec<crate::engine_client::Word>> {
+        if let Some(words) = self.analyses.borrow().get(text) {
+            return Some(words.clone());
+        }
+        let words = self
+            .client
+            .as_ref()?
+            .analyze(&[text.to_string()], state::ANALYSIS_WAIT)?
+            .pop()?;
+        let mut cache = self.analyses.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(text.to_string(), words.clone());
+        Some(words)
+    }
+
+    pub(super) fn aligned(&self, reading: &str, text: &str) -> Option<crate::alignment::Aligned> {
+        let given = self
+            .comp
+            .kept
+            .as_ref()
+            .filter(|(r, t, _)| r == reading && t == text)
+            .map(|(_, _, s)| s.clone())
+            .or_else(|| {
+                (self.comp.list_reading == reading)
+                    .then(|| self.comp.list_starts.get(text).cloned())
+                    .flatten()
+            });
+        let words = self.analysis(text);
+        crate::alignment::align(
+            reading,
+            text,
+            given.as_deref(),
+            words.as_deref(),
+            self.lexicon.as_deref(),
+        )
+    }
+
     pub fn has_client(&self) -> bool {
         self.client.as_ref().is_some_and(|c| c.is_alive())
     }

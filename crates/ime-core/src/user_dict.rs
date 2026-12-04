@@ -275,7 +275,7 @@ impl UserDict {
     /// The words of `reading` as a whole (shortcuts too), in file order,
     /// the suppressed ones left out.
     pub fn words(&self, reading: &str) -> Vec<String> {
-        self.apply(reading, Vec::new())
+        self.apply(reading, Vec::new(), None)
     }
 
     /// Whether `word` is a shortcut (短縮よみ) of `reading`, and no plain
@@ -290,7 +290,12 @@ impl UserDict {
     /// `candidates` for `reading` with the user's words: those of the whole
     /// reading first, then the first candidates with the words inside the
     /// reading put in, then the rest; the suppressed ones left out.
-    pub fn apply(&self, reading: &str, candidates: Vec<String>) -> Vec<String> {
+    pub fn apply(
+        &self,
+        reading: &str,
+        candidates: Vec<String>,
+        lexicon: Option<&crate::lexicon::Lexicon>,
+    ) -> Vec<String> {
         if self.is_empty() {
             return candidates;
         }
@@ -308,7 +313,7 @@ impl UserDict {
         let spans = self.spans_in(reading);
         if !spans.is_empty() {
             for c in candidates.iter().take(INNER_CANDIDATES) {
-                if let Some(with) = put_in(reading, c, &spans) {
+                if let Some(with) = put_in(reading, c, &spans, lexicon) {
                     push(&mut out, with);
                 }
             }
@@ -355,8 +360,13 @@ impl UserDict {
 /// `candidate` with each span's chars (those whose reading starts fall in
 /// it, and only they) replaced by its word; `None` when no span lines up
 /// with the candidate's chars or nothing changes.
-fn put_in(reading: &str, candidate: &str, spans: &[(usize, usize, String)]) -> Option<String> {
-    let starts = crate::segments::char_starts(reading, candidate, None)?;
+fn put_in(
+    reading: &str,
+    candidate: &str,
+    spans: &[(usize, usize, String)],
+    lexicon: Option<&crate::lexicon::Lexicon>,
+) -> Option<String> {
+    let starts = crate::alignment::align(reading, candidate, None, None, lexicon)?.starts;
     let chars: Vec<char> = candidate.chars().collect();
     let n = reading.chars().count();
     let mut out = String::new();
@@ -494,22 +504,22 @@ mod tests {
     fn a_whole_reading_puts_its_word_first() {
         let d = dict("せつな\t刹那\t名詞\n");
         assert_eq!(
-            d.apply("せつな", list(&["切な", "せつな"])),
+            d.apply("せつな", list(&["切な", "せつな"]), None),
             list(&["刹那", "切な", "せつな"])
         );
-        assert_eq!(d.apply("べつ", list(&["別"])), list(&["別"]));
+        assert_eq!(d.apply("べつ", list(&["別"]), None), list(&["別"]));
     }
 
     #[test]
     fn a_word_inside_a_reading_replaces_its_part() {
         let d = dict("せつな\tSetsuna\t固有名詞\n");
-        let out = d.apply("せつなをつかう", list(&["切なを使う", "刹那を使う"]));
+        let out = d.apply("せつなをつかう", list(&["切なを使う", "刹那を使う"]), None);
         assert_eq!(out[0], "Setsunaを使う");
         assert_eq!(out[1..], list(&["切なを使う", "刹那を使う"])[..]);
         // a word of one char of reading stays out of longer readings
         let d = dict("き\t樹\t名詞\n");
         assert_eq!(
-            d.apply("きをきる", list(&["木を切る"])),
+            d.apply("きをきる", list(&["木を切る"]), None),
             list(&["木を切る"])
         );
     }
@@ -519,19 +529,22 @@ mod tests {
         let d =
             dict("じゅうしょ\t東京都千代田区1-1\t短縮よみ\nかみ\t加味\t抑制単語\n\t糞\t抑制単語\n");
         assert_eq!(
-            d.apply("じゅうしょ", list(&["住所"]))[0],
+            d.apply("じゅうしょ", list(&["住所"]), None)[0],
             "東京都千代田区1-1"
         );
         // a shortcut is never put inside a longer reading
         assert_eq!(
-            d.apply("じゅうしょを", list(&["住所を"])),
+            d.apply("じゅうしょを", list(&["住所を"]), None),
             list(&["住所を"])
         );
         assert_eq!(
-            d.apply("かみ", list(&["紙", "加味", "神"])),
+            d.apply("かみ", list(&["紙", "加味", "神"]), None),
             list(&["紙", "神"])
         );
-        assert_eq!(d.apply("くそ", list(&["糞", "くそ"])), list(&["くそ"]));
+        assert_eq!(
+            d.apply("くそ", list(&["糞", "くそ"]), None),
+            list(&["くそ"])
+        );
     }
 
     #[test]
@@ -563,9 +576,15 @@ mod tests {
         assert!(skipped.is_empty());
         let d = UserDict::new(&e);
         assert_eq!(d.words("w"), list(&["(笑)"]));
-        assert_eq!(d.apply("lol", list(&["lol"])), list(&["(爆笑)", "lol"]));
+        assert_eq!(
+            d.apply("lol", list(&["lol"]), None),
+            list(&["(爆笑)", "lol"])
+        );
         // not put inside a longer reading of letters
-        assert_eq!(d.apply("lolです", list(&["lolです"])), list(&["lolです"]));
+        assert_eq!(
+            d.apply("lolです", list(&["lolです"]), None),
+            list(&["lolです"])
+        );
     }
 
     #[test]

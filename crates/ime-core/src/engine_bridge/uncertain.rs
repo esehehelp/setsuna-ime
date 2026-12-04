@@ -2,9 +2,10 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::engine_client::Word;
+use crate::reading_align::is_kanji;
 use crate::segmented::Segmented;
 
-use super::state::{Phase, ANALYSIS_WAIT};
+use super::state::Phase;
 use super::{Action, EngineBridge};
 
 pub(super) const UNCERTAIN_IDLE: Duration = Duration::from_millis(600);
@@ -61,10 +62,6 @@ impl Checked {
     }
 }
 
-fn is_kanji(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '々' | '〆' | 'ヵ' | 'ヶ')
-}
-
 fn spelling_variant(a: &str, b: &str) -> bool {
     let ka: Vec<char> = a.chars().filter(|&c| is_kanji(c)).collect();
     let kb: Vec<char> = b.chars().filter(|&c| is_kanji(c)).collect();
@@ -92,17 +89,31 @@ fn changed_range(a: &[char], b: &[char]) -> Option<(usize, usize)> {
     }
 }
 
-pub(super) fn check(
-    reading: &str,
-    list: &[String],
-    selected: usize,
-    starts: &HashMap<String, Vec<usize>>,
-    scores: &HashMap<String, f32>,
-    corrected: Option<&str>,
-    words: Option<&[Word]>,
-) -> Option<Checked> {
+#[derive(Clone, Copy)]
+pub(super) struct Shown<'a> {
+    pub(super) reading: &'a str,
+    pub(super) list: &'a [String],
+    pub(super) selected: usize,
+    pub(super) starts: &'a HashMap<String, Vec<usize>>,
+    pub(super) scores: &'a HashMap<String, f32>,
+    pub(super) corrected: Option<&'a str>,
+    pub(super) words: Option<&'a [Word]>,
+    pub(super) lexicon: Option<&'a crate::lexicon::Lexicon>,
+}
+
+pub(super) fn check(shown: Shown<'_>) -> Option<Checked> {
+    let Shown {
+        reading,
+        list,
+        selected,
+        starts,
+        scores,
+        corrected,
+        words,
+        lexicon,
+    } = shown;
     let text = list.get(selected)?.clone();
-    let seg = Segmented::build(reading, list, selected, starts, words)?;
+    let seg = Segmented::build(reading, list, selected, starts, words, lexicon)?;
     let ranges: Vec<(usize, usize)> = seg.segs.iter().map(|s| (s.start, s.end)).collect();
     let shown: Vec<String> = seg
         .segs
@@ -213,20 +224,17 @@ impl EngineBridge {
             return None;
         }
         let selected = candidates.iter().position(|c| c == text)?;
-        let words = self
-            .client
-            .as_ref()
-            .and_then(|c| c.analyze(std::slice::from_ref(text), ANALYSIS_WAIT))
-            .and_then(|mut w| w.pop());
-        check(
+        let words = self.analysis(text);
+        check(Shown {
             reading,
-            candidates,
+            list: candidates,
             selected,
-            &self.comp.list_starts,
-            &self.comp.list_scores,
-            self.comp.corrected_reading.as_deref(),
-            words.as_deref(),
-        )
+            starts: &self.comp.list_starts,
+            scores: &self.comp.list_scores,
+            corrected: self.comp.corrected_reading.as_deref(),
+            words: words.as_deref(),
+            lexicon: self.lexicon.as_deref(),
+        })
     }
 
     pub(super) fn checked_now(&mut self) -> Option<&Checked> {
@@ -355,7 +363,17 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let c = check(reading, &list, 0, &starts, &scores, None, None).unwrap();
+        let c = check(Shown {
+            reading,
+            list: &list,
+            selected: 0,
+            starts: &starts,
+            scores: &scores,
+            corrected: None,
+            words: None,
+            lexicon: None,
+        })
+        .unwrap();
         let flagged: Vec<&str> = c
             .segments
             .iter()
@@ -384,7 +402,17 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let c = check(reading, &list, 0, &starts, &scores, None, None).unwrap();
+        let c = check(Shown {
+            reading,
+            list: &list,
+            selected: 0,
+            starts: &starts,
+            scores: &scores,
+            corrected: None,
+            words: None,
+            lexicon: None,
+        })
+        .unwrap();
         assert!(c.marks().is_empty());
     }
 

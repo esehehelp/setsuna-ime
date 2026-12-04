@@ -27,6 +27,7 @@
 use std::collections::HashMap;
 
 use crate::engine_client::Word;
+use crate::reading_align::{is_kanji, unvoiced};
 use crate::segments::Segment;
 
 /// Cost of a reading that differs from a word's only by voicing.
@@ -35,43 +36,6 @@ pub const VOICE: i32 = 1000;
 fn hira(s: &str) -> Vec<char> {
     use unicode_normalization::UnicodeNormalization;
     s.nfkc().map(crate::reading_align::to_hira).collect()
-}
-
-const VOICED: [(char, char); 26] = [
-    ('が', 'か'),
-    ('ぎ', 'き'),
-    ('ぐ', 'く'),
-    ('げ', 'け'),
-    ('ご', 'こ'),
-    ('ざ', 'さ'),
-    ('じ', 'し'),
-    ('ず', 'す'),
-    ('ぜ', 'せ'),
-    ('ぞ', 'そ'),
-    ('だ', 'た'),
-    ('ぢ', 'ち'),
-    ('づ', 'つ'),
-    ('で', 'て'),
-    ('ど', 'と'),
-    ('ば', 'は'),
-    ('び', 'ひ'),
-    ('ぶ', 'ふ'),
-    ('べ', 'へ'),
-    ('ぼ', 'ほ'),
-    ('ぱ', 'は'),
-    ('ぴ', 'ひ'),
-    ('ぷ', 'ふ'),
-    ('ぺ', 'へ'),
-    ('ぽ', 'ほ'),
-    ('ゔ', 'う'),
-];
-
-fn unvoiced(c: char) -> char {
-    VOICED.iter().find(|(v, _)| *v == c).map_or(c, |&(_, u)| u)
-}
-
-fn is_kanji(c: char) -> bool {
-    matches!(c, '\u{3400}'..='\u{9fff}' | '々' | '〆' | 'ヵ' | 'ヶ')
 }
 
 fn is_digit(c: char) -> bool {
@@ -296,7 +260,7 @@ pub fn cut(
     reading: &str,
     words: &[Word],
     starts: &[usize],
-) -> Option<(Vec<usize>, Vec<Segment>)> {
+) -> Option<(Vec<usize>, Vec<Segment>, bool)> {
     let n = text.chars().count();
     let reading_len = reading.chars().count();
     if words.is_empty() || starts.len() != n || reading_len == 0 {
@@ -317,6 +281,7 @@ pub fn cut(
     let placed = (hira(reading).len() == reading_len)
         .then(|| word_starts(words, reading))
         .flatten();
+    let is_placed = placed.is_some();
     if let Some(ws) = placed {
         for (k, w) in words.iter().enumerate() {
             let (a, b) = (ws[k], ws.get(k + 1).copied().unwrap_or(reading_len));
@@ -348,7 +313,7 @@ pub fn cut(
         reading: (read_start, reading_len),
         text: (text_start, n),
     });
-    Some((fixed, out))
+    Some((fixed, out, is_placed))
 }
 
 #[cfg(test)]
@@ -405,7 +370,7 @@ mod tests {
     }
 
     fn cut_of(text: &str, reading: &str, spec: &str, starts: &[usize]) -> Vec<(String, String)> {
-        let (_, segs) = cut(text, reading, &words(spec), starts).unwrap();
+        let (_, segs, _) = cut(text, reading, &words(spec), starts).unwrap();
         texts(text, reading, &segs)
     }
 
@@ -431,7 +396,7 @@ mod tests {
         });
         assert!(cut("前に", "まえに", &w, &[0, 2]).is_none());
         // a reading NFKC makes longer (… is ...): the starts given stay
-        let (fixed, _) = cut(
+        let (fixed, _, _) = cut(
             "前…に",
             "まえ…に",
             &words("前/まえ/名詞/普通名詞 …/…/補助記号/一般 に/に/助詞/格助詞"),
@@ -505,7 +470,7 @@ mod tests {
     fn the_words_correct_the_engines_char_starts() {
         // the engine put 法 at the の: ま|ほうの
         let spec = "魔法/まほう/名詞/普通名詞 の/の/助詞/格助詞 呪文/じゅもん/名詞/普通名詞";
-        let (fixed, segs) = cut(
+        let (fixed, segs, _) = cut(
             "魔法の呪文",
             "まほうのじゅもん",
             &words(spec),

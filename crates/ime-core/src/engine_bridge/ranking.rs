@@ -17,7 +17,14 @@ use super::EngineBridge;
 /// does not has lost a char or put a kana out of place (ゼロプラモデル for
 /// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE.
 pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut EngineResult) {
-    order_candidates_with(lexicon, result, true);
+    order_candidates_with(lexicon, result, Order::Whole);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Order {
+    Quick,
+    Whole,
+    Segment,
 }
 
 /// `order_candidates`, with the lexicon's costs and conversions
@@ -30,13 +37,13 @@ pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut 
 pub(super) fn order_candidates_with(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &mut EngineResult,
-    lexicon_costs: bool,
+    mode: Order,
 ) {
     use unicode_normalization::UnicodeNormalization;
     // the lexicon that judges the engine's candidates: not a partial one,
     // whose missing words are no slips (Lexicon::partial)
     let ranking = lexicon.filter(|l| !l.partial());
-    if ranking.is_none() {
+    if ranking.is_none() || mode == Order::Segment {
         drop_far_below_top(result);
     }
     let mut n = result.candidates.len();
@@ -80,7 +87,7 @@ pub(super) fn order_candidates_with(
     if any_mixed {
         order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     }
-    if let (Some(lex), true) = (ranking.filter(|_| lexicon_costs), scored) {
+    if let (Some(lex), true) = (ranking.filter(|_| mode != Order::Quick), scored) {
         // the model's top as ordered so far stays first: the lexicon's costs
         // read no context, and putting their cheapest first lost more than
         // it won (Cymbidium-v1.1-xsmall's top 20, EM1: AJIMEE v2-fix2 77.9
@@ -108,7 +115,12 @@ pub(super) fn order_candidates_with(
         // them
         let top = result.scores[0];
         let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
-        for (surface, cost) in lex.convert(&r, crate::lexicon::CONVERSIONS) {
+        let conversions = if mode == Order::Whole {
+            lex.convert(&r, crate::lexicon::CONVERSIONS)
+        } else {
+            Vec::new()
+        };
+        for (surface, cost) in conversions {
             if cost > cheapest + crate::lexicon::ADDED_OVER
                 || result
                     .candidates
@@ -212,13 +224,11 @@ impl EngineBridge {
     /// The engine's candidates in the IME's order (`order_candidates`),
     /// with this bridge's lexicon.
     pub(super) fn order_engine_result(&self, result: &mut EngineResult) {
-        self.order_engine_result_with(result, true);
+        self.order_engine_result_with(result, Order::Whole);
     }
 
-    /// `order_engine_result`, with or without the lexicon's costs
-    /// (`order_candidates_with`).
-    pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, lexicon_costs: bool) {
-        order_candidates_with(self.lexicon.as_deref(), result, lexicon_costs);
+    pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
+        order_candidates_with(self.lexicon.as_deref(), result, order);
     }
 
     /// Whether the lexicon's costs would change the order of a result: a
@@ -405,13 +415,19 @@ impl EngineBridge {
             .any(|c| crate::postprocess::to_half(c).is_ascii_alphabetic());
         if let (Some(lex), false) = (&self.lexicon, english) {
             use unicode_normalization::UnicodeNormalization;
+            let at = crate::lexicon::WORDS_AT.min(arranged.len());
             let words: Vec<String> = lex
                 .word_candidates(reading)
                 .into_iter()
                 .map(|(w, _)| w)
-                .filter(|w| !arranged.iter().any(|c| c.nfkc().eq(w.nfkc())))
+                .filter(|w| !arranged[..at].iter().any(|c| c.nfkc().eq(w.nfkc())))
                 .collect();
-            let at = crate::lexicon::WORDS_AT.min(arranged.len());
+            let mut i = 0;
+            arranged.retain(|c| {
+                let keep = i < at || !words.iter().any(|w| c.nfkc().eq(w.nfkc()));
+                i += 1;
+                keep
+            });
             arranged.splice(at..at, words);
             // a reading of a kana or two: its one-char words however dear
             // (阿 吾 唖 for あ), after the first page
@@ -450,7 +466,7 @@ impl EngineBridge {
             list = dict.insert(reading, list);
         }
         if let Some(dict) = self.user_dict() {
-            list = dict.apply(reading, list);
+            list = dict.apply(reading, list, self.lexicon.as_deref());
         }
         if rerank {
             list = self.rerank_learned(reading, list);
