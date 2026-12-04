@@ -925,6 +925,7 @@ impl MixedModel {
                     Some(JA) if first && !spaced => (0.0, 2),
                     // after a space Japanese starts over
                     Some(JA) if first || spaced => (0.0, 0),
+                    Some(EN) if spaced && chars[start].is_ascii_digit() => (0.0, 0),
                     Some(EN) => (p.switch_out, if spaced { 0 } else { 1 }),
                     // Japanese right after Japanese is one span; JA_EN
                     // is followed by English
@@ -1348,6 +1349,10 @@ impl MixedModel {
         let mut whole = String::new();
         let mut piece = Piece::default();
         for (k, &c) in chars.iter().enumerate() {
+            if is_decimal_point(chars, k) && chars.get(k + 1).is_some_and(char::is_ascii_digit) {
+                whole.push(c);
+                continue;
+            }
             if is_joiner(c) {
                 // Joiners stand alone, but for a URL's `://` and `++`.
                 if k > 0 && is_joiner(chars[k - 1]) {
@@ -2736,6 +2741,18 @@ pub(crate) mod tests {
         let mut m = m;
         m.add_names("photo\t1\n");
         assert_eq!(shown(&m, "PhotoShop", None), "PhotoShop");
+    }
+
+    #[test]
+    fn a_version_after_a_word_keeps_the_word_english() {
+        let m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        assert_eq!(shown(&m, "Qwen2.5wotsukau", None), "Qwen2.5をつかう");
+        assert_eq!(shown(&m, "Qwen 2.5wotsukau", None), "Qwen 2.5をつかう");
+        assert_eq!(shown(&m, "Qwen 3wo", None), "Qwen 3を");
+        assert_eq!(shown(&m, "Windows 11ni", None), "Windows 11に");
+        assert_eq!(shown(&m, "Llama3.1wotsukau", None), "Llama3.1をつかう");
+        assert_eq!(shown(&m, "2.5baino", None), "2.5ばいの");
     }
 
     #[test]

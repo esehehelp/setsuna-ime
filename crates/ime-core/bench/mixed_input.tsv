@@ -216,6 +216,9 @@ alnum-symbol	node.jsdeugokasu	Node.jsでうごかす
 alnum-symbol	README.mdwoyomu	README.mdをよむ
 alnum-symbol	gpt-4wotsukau	GPT-4をつかう
 alnum-symbol	100kmhashiru	100kmはしる
+alnum-symbol	Qwen2.5wotsukau	Qwen2.5をつかう
+alnum-symbol	Qwen 2.5wotsukau	Qwen 2.5をつかう
+alnum-symbol	Windows 11nikoushin	Windows 11にこうしん
 #
 # context: words that read both ways, decided by the text before the caret.
 context	sushi	sushi	I love␣
