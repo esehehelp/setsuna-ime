@@ -60,13 +60,13 @@ pub struct NativeConfig {
 
 /// A tensor of the file.
 #[derive(Debug, Clone)]
-pub enum Weight {
-    I8(Vec<i8>, Vec<usize>),
-    U8(Vec<u8>, Vec<usize>),
+pub enum Weight<'a> {
+    I8(std::borrow::Cow<'a, [i8]>, Vec<usize>),
+    U8(std::borrow::Cow<'a, [u8]>, Vec<usize>),
     F32(Vec<f32>, Vec<usize>),
 }
 
-impl Weight {
+impl Weight<'_> {
     fn kind(&self) -> &'static str {
         match self {
             Weight::I8(..) => "int8",
@@ -78,12 +78,12 @@ impl Weight {
 
 /// The file's tensors by name.
 #[derive(Debug, Clone, Default)]
-pub struct Weights(pub HashMap<String, Weight>);
+pub struct Weights<'a>(pub HashMap<String, Weight<'a>>);
 
-impl Weights {
+impl Weights<'_> {
     pub(crate) fn i8(&self, name: &str, shape: &[usize]) -> Result<&[i8]> {
         match self.0.get(name) {
-            Some(Weight::I8(v, s)) if s == shape => Ok(v),
+            Some(Weight::I8(v, s)) if s == shape => Ok(v.as_ref()),
             Some(Weight::I8(_, s)) => anyhow::bail!("{name} is {s:?}, expected {shape:?}"),
             Some(w) => anyhow::bail!("{name} is {}, expected int8", w.kind()),
             None => anyhow::bail!("{name} missing"),
@@ -102,7 +102,7 @@ impl Weights {
     /// An int8 tensor of any shape, with its shape.
     pub(crate) fn i8_any(&self, name: &str) -> Result<(&[i8], &[usize])> {
         match self.0.get(name) {
-            Some(Weight::I8(v, s)) => Ok((v, s)),
+            Some(Weight::I8(v, s)) => Ok((v.as_ref(), s)),
             Some(w) => anyhow::bail!("{name} is {}, expected int8", w.kind()),
             None => anyhow::bail!("{name} missing"),
         }
@@ -111,7 +111,7 @@ impl Weights {
     /// A uint8 tensor of any shape, with its shape.
     pub(crate) fn u8_any(&self, name: &str) -> Result<(&[u8], &[usize])> {
         match self.0.get(name) {
-            Some(Weight::U8(v, s)) => Ok((v, s)),
+            Some(Weight::U8(v, s)) => Ok((v.as_ref(), s)),
             Some(w) => anyhow::bail!("{name} is {}, expected uint8", w.kind()),
             None => anyhow::bail!("{name} missing"),
         }
@@ -120,12 +120,16 @@ impl Weights {
 
 /// A native step file: a safetensors file (a little-endian u64 header length, the JSON header, the data), its
 /// `__metadata__` holding `format` ([`NATIVE_FORMAT`]) and `config` ([`NativeConfig`] as JSON); I8 and F32 tensors.
-pub fn read(path: &Path) -> Result<(NativeConfig, Weights)> {
-    let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    parse(&data).with_context(|| format!("native AR step {}", path.display()))
+pub(crate) fn map(path: &Path) -> Result<memmap2::Mmap> {
+    let file = std::fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+    unsafe { memmap2::Mmap::map(&file) }.with_context(|| format!("map {}", path.display()))
 }
 
-fn parse(data: &[u8]) -> Result<(NativeConfig, Weights)> {
+fn as_i8(b: &[u8]) -> &[i8] {
+    unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<i8>(), b.len()) }
+}
+
+fn parse(data: &[u8]) -> Result<(NativeConfig, Weights<'_>)> {
     let (config, weights) = parse_safetensors(data, NATIVE_FORMAT)?;
     Ok((
         serde_json::from_str::<NativeConfig>(&config).context("config")?,
@@ -136,7 +140,7 @@ fn parse(data: &[u8]) -> Result<(NativeConfig, Weights)> {
 /// A safetensors file of the engine's own implementations (this step, `pipeline::native_encoder`'s encoder): a
 /// little-endian u64 header length, the JSON header, the data; its `__metadata__` holding `format` (which must be
 /// `format`) and `config` (JSON, returned as it is); I8, U8 and F32 tensors.
-pub(crate) fn parse_safetensors(data: &[u8], format: &str) -> Result<(String, Weights)> {
+pub(crate) fn parse_safetensors<'a>(data: &'a [u8], format: &str) -> Result<(String, Weights<'a>)> {
     anyhow::ensure!(data.len() >= 8, "shorter than its header length");
     let n = u64::from_le_bytes(data[..8].try_into().expect("8 bytes")) as usize;
     anyhow::ensure!(
@@ -188,7 +192,7 @@ pub(crate) fn parse_safetensors(data: &[u8], format: &str) -> Result<(String, We
                     "{name}: {} bytes for {shape:?}",
                     bytes.len()
                 );
-                Weight::I8(bytes.iter().map(|&x| x as i8).collect(), shape)
+                Weight::I8(std::borrow::Cow::Borrowed(as_i8(bytes)), shape)
             }
             "U8" => {
                 anyhow::ensure!(
@@ -196,7 +200,7 @@ pub(crate) fn parse_safetensors(data: &[u8], format: &str) -> Result<(String, We
                     "{name}: {} bytes for {shape:?}",
                     bytes.len()
                 );
-                Weight::U8(bytes.to_vec(), shape)
+                Weight::U8(std::borrow::Cow::Borrowed(bytes), shape)
             }
             "F32" => {
                 anyhow::ensure!(
@@ -358,7 +362,9 @@ pub struct NativeDecoder {
 
 impl NativeDecoder {
     pub fn load(path: &Path) -> Result<Self> {
-        let (config, weights) = read(path)?;
+        let data = map(path)?;
+        let (config, weights) =
+            parse(&data).with_context(|| format!("native AR step {}", path.display()))?;
         Self::new(config, &weights).with_context(|| format!("native AR step {}", path.display()))
     }
 
@@ -1865,13 +1871,13 @@ mod tests {
         (q, s)
     }
 
-    fn weights(c: &NativeConfig, seed: u64) -> Weights {
+    fn weights(c: &NativeConfig, seed: u64) -> Weights<'static> {
         let mut rng = Rng(seed);
         let (d, f, v) = (c.hidden, c.ffn, c.vocab);
         let mut w = Weights::default();
         let lin = |w: &mut Weights, rng: &mut Rng, name: &str, out: usize, inp: usize| {
             let (q, s) = q8(&rng.vec(out * inp, 0.4), out);
-            w.0.insert(format!("{name}.q"), Weight::I8(q, vec![out, inp]));
+            w.0.insert(format!("{name}.q"), Weight::I8(q.into(), vec![out, inp]));
             w.0.insert(format!("{name}.scale"), Weight::F32(s, vec![out]));
             w.0.insert(
                 format!("{name}.bias"),
@@ -1889,7 +1895,7 @@ mod tests {
             );
         };
         let (q, s) = q8(&rng.vec(v * d, 1.0), v);
-        w.0.insert("embedding.q".into(), Weight::I8(q, vec![v, d]));
+        w.0.insert("embedding.q".into(), Weight::I8(q.into(), vec![v, d]));
         w.0.insert("embedding.scale".into(), Weight::F32(s, vec![v]));
         w.0.insert(
             "positions".into(),
@@ -2069,7 +2075,7 @@ mod tests {
 
     /// The script latent's tensors as the export writes them: the prior's head, each class's offsets (before the
     /// logit scale), each token's class (its id mod 4).
-    fn with_script(c: &NativeConfig, mut w: Weights, seed: u64) -> Weights {
+    fn with_script(c: &NativeConfig, mut w: Weights<'static>, seed: u64) -> Weights<'static> {
         let mut rng = Rng(seed);
         let (d, v) = (c.hidden, c.vocab);
         w.0.insert(
@@ -2222,7 +2228,7 @@ mod tests {
         let mut w = with_script(&c, weights(&c, 7), 5);
         w.0.insert(
             "script_classes".into(),
-            Weight::I8(vec![4; c.vocab], vec![c.vocab]),
+            Weight::I8(vec![4; c.vocab].into(), vec![c.vocab]),
         );
         assert!(NativeDecoder::new(c, &w).is_err());
     }
@@ -2678,7 +2684,8 @@ mod tests {
             out.extend((-2.0f32).to_le_bytes());
             out
         };
-        let (c, w) = parse(&file(NATIVE_FORMAT)).unwrap();
+        let data = file(NATIVE_FORMAT);
+        let (c, w) = parse(&data).unwrap();
         assert_eq!(
             (c.hidden, c.ffn, c.activation.as_str(), c.eos_id),
             (4, 8, "relu", 2)

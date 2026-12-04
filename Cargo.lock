@@ -2493,6 +2493,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libc",
+ "memmap2",
  "ndarray",
  "serde",
  "serde_json",

@@ -834,16 +834,6 @@ pub struct NativeEncoder {
     scratch: Scratch,
 }
 
-/// The file's config and tensors.
-pub fn read(path: &Path) -> Result<(EncoderConfig, Weights)> {
-    let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
-    let (config, weights) = parse_safetensors(&data, ENCODER_FORMAT)
-        .with_context(|| format!("native encoder {}", path.display()))?;
-    let config = serde_json::from_str(&config)
-        .with_context(|| format!("native encoder {}: config", path.display()))?;
-    Ok((config, weights))
-}
-
 impl NativeEncoder {
     /// The config the weights were loaded and checked by.
     pub fn config(&self) -> &EncoderConfig {
@@ -851,7 +841,11 @@ impl NativeEncoder {
     }
 
     pub fn load(path: &Path) -> Result<Self> {
-        let (config, weights) = read(path)?;
+        let data = crate::pipeline::ar_native::map(path)?;
+        let (config, weights) = parse_safetensors(&data, ENCODER_FORMAT)
+            .with_context(|| format!("native encoder {}", path.display()))?;
+        let config = serde_json::from_str(&config)
+            .with_context(|| format!("native encoder {}: config", path.display()))?;
         Self::new(config, &weights).with_context(|| format!("native encoder {}", path.display()))
     }
 
@@ -2824,8 +2818,11 @@ mod tests {
     #[test]
     fn tables_dequantize_as_dequantize_linear() {
         let mut w = Weights::default();
-        w.0.insert("t.q".into(), Weight::U8(vec![0, 128, 255, 10], vec![2, 2]));
-        w.0.insert("t.zero".into(), Weight::U8(vec![128], vec![1]));
+        w.0.insert(
+            "t.q".into(),
+            Weight::U8(vec![0, 128, 255, 10].into(), vec![2, 2]),
+        );
+        w.0.insert("t.zero".into(), Weight::U8(vec![128].into(), vec![1]));
         w.0.insert("t.scale".into(), Weight::F32(vec![0.5], vec![1]));
         let t = Table8::load(&w, "t", 2, 2).unwrap();
         let mut row = [0f32; 2];

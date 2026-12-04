@@ -15,6 +15,7 @@ name = "setsuna-engine"
 path = "src/bin/main.rs"
 
 [dependencies]
+memmap2 = "0.9"
 setsuna-artifact = { path = "../artifact" }
 # `--analyzer`: the daemon answers `analyze` requests too
 setsuna-analyzer = { path = "../analyzer" }
