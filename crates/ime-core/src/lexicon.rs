@@ -643,20 +643,10 @@ impl Lexicon {
             let rest = &reading[len..];
             let tails_ok = rest.is_empty() || self.function_words(rest);
             for (s, c) in self.words(&reading[..len], WORDS) {
+                if s.chars().any(|c| matches!(c, '\u{1B000}'..='\u{1B16F}')) {
+                    continue;
+                }
                 let text = format!("{s}{rest}");
-                if out.iter().any(|(t, _)| *t == text) {
-                    continue;
-                }
-                let inflected = self.get(&s).iter().any(|e| {
-                    e.reading == reading[..len]
-                        && matches!(
-                            CLASSES.get(usize::from(e.class)).copied(),
-                            Some("verb" | "adj" | "aux")
-                        )
-                });
-                if inflected && !tails_ok {
-                    continue;
-                }
                 let cost = if rest.is_empty() {
                     c
                 } else if tails_ok {
@@ -667,7 +657,7 @@ impl Lexicon {
                             .get(usize::from(e.class))
                             .copied()
                             .unwrap_or("other");
-                        if let Some(tail) = self.function_cost(e.rid, class, rest) {
+                        if let Some(tail) = self.function_cost(e.rid, (class, head), rest) {
                             let c = self.connection(BOS, e.lid) + e.cost + e.ending(false) + tail;
                             best = best.min(c);
                         }
@@ -676,14 +666,25 @@ impl Lexicon {
                 } else {
                     self.cost(&text, reading).unwrap_or(f32::INFINITY)
                 };
-                if cost.is_finite() {
-                    out.push((text, cost));
-                    words.push((s, rest.len()));
+                if !cost.is_finite() {
+                    continue;
+                }
+                match out.iter().position(|(t, _)| *t == text) {
+                    Some(i) if out[i].1 <= cost => {}
+                    Some(i) => {
+                        out[i].1 = cost;
+                        words[i] = (s, rest.len());
+                    }
+                    None => {
+                        out.push((text, cost));
+                        words.push((s, rest.len()));
+                    }
                 }
             }
         }
-        let kanji_first = |w: &str| w.chars().next().is_some_and(crate::reading_align::is_kanji);
-        let kana_then_kanji = |w: &str| {
+        let kana = |w: &str| w.chars().filter(|c| matches!(c, 'ぁ'..='ゖ')).count();
+        let kanji = |w: &str| w.chars().any(crate::reading_align::is_kanji);
+        let kana_before_kanji = |w: &str| {
             w.chars().next().is_some_and(|c| matches!(c, 'ぁ'..='ゖ'))
                 && w.chars()
                     .find(|&c| !matches!(c, 'ぁ'..='ゖ'))
@@ -691,14 +692,12 @@ impl Lexicon {
         };
         let spelled_in_kanji = |i: usize| {
             let (w, rest) = &words[i];
-            let head = w.chars().count();
-            out.iter().zip(&words).any(|((_, c), (v, r))| {
-                r == rest && *c < out[i].1 && kanji_first(v) && v.chars().count() <= head
-            })
+            kana_before_kanji(w)
+                && out.iter().zip(&words).any(|((_, c), (v, r))| {
+                    r == rest && *c < out[i].1 && kanji(v) && kana(v) < kana(w)
+                })
         };
-        let keep: Vec<bool> = (0..out.len())
-            .map(|i| !(kana_then_kanji(&words[i].0) && spelled_in_kanji(i)))
-            .collect();
+        let keep: Vec<bool> = (0..out.len()).map(|i| !spelled_in_kanji(i)).collect();
         let mut k = keep.iter();
         out.retain(|_| *k.next().unwrap_or(&true));
         out.sort_by(|a, b| a.1.total_cmp(&b.1));
@@ -708,7 +707,7 @@ impl Lexicon {
         out
     }
 
-    fn function_cost(&self, rid: u16, after: &str, text: &str) -> Option<f32> {
+    fn function_cost(&self, rid: u16, after: (&str, &str), text: &str) -> Option<f32> {
         let n = text.len();
         let mut best: Vec<Vec<(u16, f32)>> = vec![Vec::new(); n + 1];
         best[0].push((rid, 0.0));
@@ -731,9 +730,11 @@ impl Lexicon {
                     .get(usize::from(e.class))
                     .copied()
                     .unwrap_or("other");
+                let suru = class == "verb" && suru(surface);
                 if surface == &text[at..at + len]
-                    && matches!(class, "part" | "aux")
-                    && (at > 0 || attaches(after, surface, class))
+                    && (matches!(class, "part" | "aux")
+                        || suru && at == 0 && !matches!(after.0, "verb" | "adj" | "aux"))
+                    && (at > 0 || suru || attaches(after, surface, class))
                 {
                     let c = here
                         .iter()
@@ -771,11 +772,11 @@ impl Lexicon {
                 let next = at + text[at..].chars().next().map_or(0, char::len_utf8);
                 reach[next] = true;
             }
-            self.reading_prefixes(&text[at..], |len, _, e| {
-                if matches!(
-                    CLASSES.get(usize::from(e.class)).copied(),
-                    Some("part" | "aux")
-                ) {
+            self.reading_prefixes(&text[at..], |len, surface, e| {
+                let class = CLASSES.get(usize::from(e.class)).copied();
+                if matches!(class, Some("part" | "aux"))
+                    || at == 0 && class == Some("verb") && suru(surface)
+                {
                     reach[at + len] = true;
                 }
             });
@@ -1228,19 +1229,6 @@ impl Lexicon {
 
 /// The lexicon at `path`, mapped once per process; `None` (logged) when it
 /// cannot be opened.
-fn attaches(after: &str, surface: &str, class: &str) -> bool {
-    match after {
-        "verb" | "adj" | "aux" => !(class == "part" && matches!(surface, "を" | "へ")),
-        _ => {
-            class == "part"
-                || (surface == "な" && after != "propn")
-                || ["だ", "で", "じゃ", "なら", "なの", "なん", "らし", "みたい"]
-                    .iter()
-                    .any(|p| surface.starts_with(p))
-        }
-    }
-}
-
 pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
     type Cache = HashMap<String, Option<Arc<Lexicon>>>;
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
@@ -1258,6 +1246,56 @@ pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
             }
         })
         .clone()
+}
+
+fn suru(surface: &str) -> bool {
+    matches!(
+        surface,
+        "する" | "し" | "さ" | "せ" | "すれ" | "しろ" | "せよ" | "しよ"
+    )
+}
+
+fn attaches((after, head): (&str, &str), surface: &str, class: &str) -> bool {
+    let last = head.chars().last().unwrap_or(' ');
+    let inflects = matches!(after, "verb" | "adj");
+    if last == 'っ' {
+        return inflects && (surface.starts_with('て') || surface.starts_with('た'));
+    }
+    if after == "verb" && last == 'ん' {
+        return surface.starts_with('で') || surface.starts_with('だ');
+    }
+    let stem = after == "verb" && "いきしちにひみりぎじぢびぴえけせねへめれげぜべぺ".contains(last);
+    if stem
+        && class == "part"
+        && matches!(
+            surface,
+            "が" | "を"
+                | "へ"
+                | "と"
+                | "から"
+                | "より"
+                | "まで"
+                | "や"
+                | "か"
+                | "ので"
+                | "のに"
+                | "けど"
+                | "けれど"
+                | "けれども"
+        )
+    {
+        return false;
+    }
+    match after {
+        "verb" | "adj" | "aux" => !(class == "part" && matches!(surface, "を" | "へ")),
+        _ if surface == "な" => after == "adjn",
+        _ => {
+            class == "part"
+                || ["だ", "で", "じゃ", "なら", "なの", "なん", "らし", "みたい"]
+                    .iter()
+                    .any(|p| surface.starts_with(p))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1397,7 +1435,12 @@ mod tests {
              端\tはし\t9.0\tnoun\n派し\tはし\t9.0\tverb\nを\tを\t3.0\tpart\n\
              学生\tがくせい\t9.0\tnoun\nです\tです\t4.0\taux\n\
              資料\tしりょう\t9.0\tnoun\nし料\tしりょう\t12.0\tnoun\nご飯\tごはん\t9.0\tnoun\n\
-             静か\tしずか\t10.0\tnoun\n静香\tしずか\t9.0\tpropn\nな\tな\t4.0\taux\n",
+             静か\tしずか\t10.0\tadjn\n静香\tしずか\t9.0\tpropn\nな\tな\t4.0\taux\n\
+             静\tしず\t9.0\tpropn\nかな\tかな\t6.0\tpart\n\
+             乾い\tかわい\t9.0\tverb\nが\tが\t3.0\tpart\nて\tて\t3.0\tpart\n\
+             破っ\tやぶっ\t9.0\tverb\nと\tと\t3.0\tpart\n\
+             目標\tもくひょう\t9.0\tnoun\n目ひょう\tもくひょう\t12.0\tnoun\n\
+             愛国\tあいこく\t9.0\tnoun\n",
         );
         let words = |r: &str| -> Vec<String> {
             lex.word_candidates(r).into_iter().map(|(w, _)| w).collect()
@@ -1420,6 +1463,21 @@ mod tests {
         assert!(listed.contains(&"ご飯を".to_string()), "{listed:?}");
         let listed = words("しずかな");
         assert!(listed.contains(&"静かな".to_string()), "{listed:?}");
+        let listed = words("かわいが");
+        assert!(!listed.contains(&"乾いが".to_string()), "{listed:?}");
+        let listed = words("かわいて");
+        assert!(listed.contains(&"乾いて".to_string()), "{listed:?}");
+        let listed = words("やぶっと");
+        assert!(listed.is_empty(), "{listed:?}");
+        let listed = words("もくひょうを");
+        assert!(listed.contains(&"目標を".to_string()), "{listed:?}");
+        let cost = |r: &str, w: &str| {
+            lex.word_candidates(r)
+                .into_iter()
+                .find(|(t, _)| t == w)
+                .map(|(_, c)| c)
+        };
+        assert_eq!(cost("しずかな", "静かな"), Some(14.0));
         assert!(!listed.contains(&"静香な".to_string()), "{listed:?}");
     }
 
@@ -1446,7 +1504,7 @@ mod tests {
     #[test]
     fn a_reading_of_one_word_lists_its_words() {
         let table = format!(
-            "{TABLE}研修\tけんしゅう\t9.4\tnoun\n検収\tけんしゅう\t14.6\tnoun\n\
+            "{TABLE}研修\tけんしゅう\t9.4\tnoun\n検収\tけんしゅう\t14.6\tnoun\nを\tを\t3.0\tpart\n\
              謙\tけんしゅう\t25.7\tnoun\n見込み\tみこみ\t10.0\tnoun\n"
         );
         let lex = Lexicon::from_table(&table);
@@ -1459,7 +1517,6 @@ mod tests {
             lex.words("けんしゅう", 2),
             [("研修".to_string(), 9.4), ("検収".to_string(), 14.6)]
         );
-        // a particle, okurigana or punctuation after the word, as typed
         assert_eq!(words("けんしゅうを"), ["研修を", "検収を"]);
         assert_eq!(words("きょう？"), ["今日？"]);
         // a particle alone is its own word; after a word it is the rest
@@ -1493,7 +1550,8 @@ mod tests {
     #[test]
     fn an_inflected_word_takes_only_function_words_after_it() {
         let lex = Lexicon::from_table(
-            "開始\tかいし\t9.0\tnoun\n介し\tかいし\t10.0\tverb\nた\tた\t3.5\taux\n",
+            "開始\tかいし\t9.0\tnoun\n介し\tかいし\t10.0\tverb\nた\tた\t3.5\taux\n\
+             する\tする\t4.0\tverb\n",
         );
         let words = |r: &str| -> Vec<String> {
             lex.word_candidates(r).into_iter().map(|(w, _)| w).collect()
