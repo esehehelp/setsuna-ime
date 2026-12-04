@@ -73,14 +73,14 @@
   "components": {
     "lexicon": {
       "repository": "esehe/setsuna-ime-dict",
-      "revision": "a211a4a57a589eb3ef1404a4a4863c755702f1e3",
+      "revision": "89a931f3aaf64bd0c417dc678551d5a40fe48d4e",
       "license": "CC-BY-SA-4.0",
-      "entry": "lexicon-v2.lexicon",
+      "entry": "lexicon-v3.lexicon",
       "files": [
         {
-          "path": "lexicon-v2.lexicon",
-          "size": 28389376,
-          "sha256": "d7148093f33c1ebd4dcd84ee411a8b38287e439d2dd4d91b6c9506d4edea0da8"
+          "path": "lexicon-v3.lexicon",
+          "size": 28009912,
+          "sha256": "4290522e3aeb3b1a4fb455be2c968f9f19108fc92c0352d25c614ffd7b723992"
         }
       ]
     },
