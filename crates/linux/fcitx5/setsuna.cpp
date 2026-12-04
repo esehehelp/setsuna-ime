@@ -403,7 +403,7 @@ private:
             return;
         }
         deferredTimer_ = instance_->eventLoop().addTimeEvent(
-            CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + uint64_t(ms) * 1000, 0,
+            CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + uint64_t(ms) * 1000, 1,
             [this](EventSourceTime *source, uint64_t) {
                 if (setsuna_session_tick(session_)) {
                     if (auto *ic = ic_.get()) {
