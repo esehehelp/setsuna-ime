@@ -98,15 +98,25 @@ pub(super) fn order_candidates_with(
         let model_top = order.first().copied();
         let r: String = reading.iter().collect();
         let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
-        let mut costs: Vec<Option<f32>> = result
+        let judged: Vec<Option<(f32, usize)>> = result
             .candidates
             .iter()
             .map(|c| {
                 let c: String = c.nfkc().collect();
-                lex.cost(&c, &r)
-                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost(&c, f)))
+                lex.cost_and_pieces(&c, &r)
+                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_pieces(&c, f)))
             })
             .collect();
+        let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _)| c)).collect();
+        let mut pieces: Vec<Option<usize>> = judged.iter().map(|j| j.map(|(_, p)| p)).collect();
+        let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
+        let near = cheapest + crate::lexicon::PIECES_OVER;
+        let most = model_top.and_then(|t| pieces[t]).map(|m| m.max(1));
+        let plain = |p: Option<usize>, c: Option<f32>| {
+            most.is_none_or(|m| {
+                p.is_none_or(|p| p <= m || p == m + 1 && c.is_some_and(|c| c <= near))
+            })
+        };
         // the lexicon's own conversions the engine missed (大島村 for
         // おおしまむら, where it gave おおしま村) and the homophones
         // of its words (検収担当者 for 研修担当者), those no more than
@@ -114,7 +124,6 @@ pub(super) fn order_candidates_with(
         // scored `ADDED_BELOW` under its top: the lexicon's cost places
         // them
         let top = result.scores[0];
-        let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         let conversions = if mode == Order::Whole {
             lex.convert(&r, crate::lexicon::CONVERSIONS)
         } else {
@@ -129,10 +138,15 @@ pub(super) fn order_candidates_with(
             {
                 continue;
             }
+            let p = lex.cost_and_pieces(&surface, &r).map(|(_, p)| p);
+            if !plain(p, Some(cost)) {
+                continue;
+            }
             order.push(result.candidates.len());
             result.candidates.push(surface);
             scores.push(top - crate::lexicon::ADDED_BELOW);
             costs.push(Some(cost));
+            pieces.push(p);
             if result.reading_pos.len() == n {
                 result.reading_pos.push(Vec::new());
             }
@@ -147,7 +161,7 @@ pub(super) fn order_candidates_with(
             let keep = |i: &usize| {
                 *i == 0
                     || Some(*i) == model_top
-                    || costs[*i].is_some_and(|c| c <= worst)
+                    || costs[*i].is_some_and(|c| c <= worst) && plain(pieces[*i], costs[*i])
                     || chars
                         .iter()
                         .any(|w| result.candidates[*i].nfkc().eq(w.chars()))
