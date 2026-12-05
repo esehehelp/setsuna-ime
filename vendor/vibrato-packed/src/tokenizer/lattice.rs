@@ -20,6 +20,7 @@ pub struct Node {
     pub right_id: u16,
     pub min_idx: u16,
     pub min_cost: i32,
+    pub word_cost: i16,
 }
 
 impl Node {
@@ -40,6 +41,7 @@ pub struct Lattice {
     ends: Vec<Vec<Node>>,
     eos: Option<Node>,
     len_char: usize, // needed for avoiding to free ends
+    boundary: Option<usize>,
 }
 
 impl Lattice {
@@ -79,13 +81,36 @@ impl Lattice {
             right_id: BOS_EOS_CONNECTION_ID,
             min_idx: INVALID_IDX,
             min_cost: 0,
+            word_cost: 0,
         });
+    }
+
+    pub fn set_boundary(&mut self, boundary: Option<usize>) {
+        self.boundary = boundary;
+    }
+
+    #[inline(always)]
+    pub fn crosses(&self, start_word: usize, end_word: usize) -> bool {
+        self.boundary
+            .is_some_and(|b| start_word < b && b < end_word)
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.eos.is_some()
+    }
+
+    pub fn ends(&self) -> &[Vec<Node>] {
+        &self.ends[..=self.len_char]
     }
 
     pub fn insert_eos<C>(&mut self, start_node: usize, connector: &C)
     where
         C: ConnectorCost,
     {
+        if self.ends[start_node].is_empty() {
+            self.eos = None;
+            return;
+        }
         let (min_idx, min_cost) =
             self.search_min_node(start_node, BOS_EOS_CONNECTION_ID, connector);
         self.eos = Some(Node {
@@ -97,6 +122,7 @@ impl Lattice {
             right_id: u16::MAX,
             min_idx,
             min_cost,
+            word_cost: 0,
         });
     }
 
@@ -108,11 +134,15 @@ impl Lattice {
         word_idx: WordIdx,
         word_param: WordParam,
         connector: &C,
-    ) where
+    ) -> bool
+    where
         C: ConnectorCost,
     {
         debug_assert!(start_node <= start_word);
         debug_assert!(start_word < end_word);
+        if self.crosses(start_word, end_word) {
+            return false;
+        }
         let (min_idx, min_cost) = self.search_min_node(start_node, word_param.left_id, connector);
         self.ends[end_word].push(Node {
             word_id: word_idx.word_id,
@@ -123,7 +153,9 @@ impl Lattice {
             right_id: word_param.right_id,
             min_idx,
             min_cost: min_cost + i32::from(word_param.word_cost),
+            word_cost: word_param.word_cost,
         });
+        true
     }
 
     fn search_min_node<C>(&self, start_node: usize, left_id: u16, connector: &C) -> (u16, i32)
@@ -157,7 +189,9 @@ impl Lattice {
     }
 
     pub fn append_top_nodes(&self, top_nodes: &mut Vec<(usize, Node)>) {
-        let eos = self.eos.as_ref().unwrap();
+        let Some(eos) = self.eos.as_ref() else {
+            return;
+        };
         let mut end_node = eos.start_node;
         let mut min_idx = eos.min_idx;
         while end_node != 0 {

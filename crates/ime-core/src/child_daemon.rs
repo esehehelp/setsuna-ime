@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::engine_client::{EngineClient, EngineResult, Notify, Word};
+use crate::engine_client::{AnalyzeRequest, EngineClient, EngineResult, Notify, Word};
 
 #[cfg(windows)]
 mod pipe;
@@ -46,7 +46,7 @@ struct DaemonRequest<'a> {
     #[serde(skip_serializing_if = "is_zero")]
     continue_beam: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    analyze: Option<&'a [String]>,
+    analyze: Option<&'a [AnalyzeRequest]>,
 }
 
 /// Ids of analyses: above the bridge's conversion ids.
@@ -84,7 +84,7 @@ struct Pending {
     reading: String,
     continue_beam: u32,
     /// The texts of an analysis; empty for a conversion.
-    analyze: Vec<String>,
+    analyze: Vec<AnalyzeRequest>,
     dispatched_at: Instant,
 }
 
@@ -190,7 +190,7 @@ impl Shared {
 
     /// Queue an analysis of `texts` before any conversion and wait for it,
     /// at most `timeout`.
-    fn analyze(&self, texts: &[String], timeout: Duration) -> Option<Vec<Vec<Word>>> {
+    fn analyze(&self, texts: &[AnalyzeRequest], timeout: Duration) -> Option<Vec<Vec<Word>>> {
         if !self.has_analyzer
             || texts.is_empty()
             || !self.ready.load(Ordering::SeqCst)
@@ -373,7 +373,7 @@ impl EngineClient for ChildDaemonClient {
         self.shared.wait_latest(timeout)
     }
 
-    fn analyze(&self, texts: &[String], timeout: Duration) -> Option<Vec<Vec<Word>>> {
+    fn analyze(&self, texts: &[AnalyzeRequest], timeout: Duration) -> Option<Vec<Vec<Word>>> {
         self.shared.analyze(texts, timeout)
     }
 
@@ -892,7 +892,8 @@ mod tests {
                 let first = next_request(&shared).unwrap();
                 let line = request_line(&shared, &first).unwrap();
                 let v: serde_json::Value = serde_json::from_str(&line).unwrap();
-                assert_eq!(v["analyze"][0], "今日");
+                assert_eq!(v["analyze"][0]["text"], "今日");
+                assert!(v["analyze"][0].get("context").is_none());
                 let answer = format!(
                     r#"{{"id":{},"analyses":[[{{"surface":"今日","start":0,"end":2,"reading":"きょう","pos":"名詞","pos2":"普通名詞","cost":100}}]],"engine_ms":0.1}}"#,
                     first.req_id
@@ -903,7 +904,7 @@ mod tests {
             })
         };
         let words = shared
-            .analyze(&["今日".to_string()], Duration::from_secs(5))
+            .analyze(&[AnalyzeRequest::of("今日")], Duration::from_secs(5))
             .unwrap();
         engine.join().unwrap();
         assert_eq!(words[0][0].reading.as_deref(), Some("きょう"));
@@ -912,7 +913,7 @@ mod tests {
         let none = Shared::new(&EngineCfg::default());
         none.ready.store(true, Ordering::SeqCst);
         assert!(none
-            .analyze(&["今日".to_string()], Duration::from_secs(1))
+            .analyze(&[AnalyzeRequest::of("今日")], Duration::from_secs(1))
             .is_none());
         assert!(lock(&none.state).analysis.is_none());
         // unanswered in time: taken back
@@ -924,7 +925,7 @@ mod tests {
             analyze: false,
         });
         assert!(shared
-            .analyze(&["今日".to_string()], Duration::from_millis(20))
+            .analyze(&[AnalyzeRequest::of("今日")], Duration::from_millis(20))
             .is_none());
         assert!(lock(&shared.state).analysis.is_none());
     }

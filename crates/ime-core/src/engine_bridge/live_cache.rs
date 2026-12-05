@@ -234,7 +234,7 @@ impl EngineBridge {
         {
             return None;
         }
-        let words = self.analysis(top)?;
+        let words = self.analysis(top, reading)?;
         let aligned = self.aligned(reading, top)?;
         if !aligned.placed {
             return None;

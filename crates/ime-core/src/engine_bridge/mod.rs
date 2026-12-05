@@ -209,7 +209,9 @@ pub struct EngineBridge {
     saves_settings: bool,
     /// Prediction from the commits (`predict`).
     predictor: Option<std::cell::RefCell<crate::predict::Predictor>>,
-    analyses: std::cell::RefCell<HashMap<String, Vec<crate::engine_client::Word>>>,
+    analyses: std::cell::RefCell<
+        HashMap<crate::engine_client::AnalyzeRequest, Vec<crate::engine_client::Word>>,
+    >,
 }
 
 impl EngineBridge {
@@ -454,20 +456,29 @@ impl EngineBridge {
         !matches!(self.phase, Phase::Empty)
     }
 
-    pub(super) fn analysis(&self, text: &str) -> Option<Vec<crate::engine_client::Word>> {
-        if let Some(words) = self.analyses.borrow().get(text) {
+    pub(super) fn analysis(
+        &self,
+        text: &str,
+        reading: &str,
+    ) -> Option<Vec<crate::engine_client::Word>> {
+        let request = crate::engine_client::AnalyzeRequest {
+            text: text.to_string(),
+            context: self.ctx.context.clone(),
+            reading: (!reading.is_empty()).then(|| reading.to_string()),
+        };
+        if let Some(words) = self.analyses.borrow().get(&request) {
             return Some(words.clone());
         }
         let words = self
             .client
             .as_ref()?
-            .analyze(&[text.to_string()], state::ANALYSIS_WAIT)?
+            .analyze(std::slice::from_ref(&request), state::ANALYSIS_WAIT)?
             .pop()?;
         let mut cache = self.analyses.borrow_mut();
         if cache.len() >= 64 {
             cache.clear();
         }
-        cache.insert(text.to_string(), words.clone());
+        cache.insert(request, words.clone());
         Some(words)
     }
 
@@ -483,7 +494,7 @@ impl EngineBridge {
                     .then(|| self.comp.list_starts.get(text).cloned())
                     .flatten()
             });
-        let words = self.analysis(text);
+        let words = self.analysis(text, reading);
         crate::alignment::align(
             reading,
             text,

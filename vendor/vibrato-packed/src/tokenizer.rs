@@ -155,7 +155,7 @@ impl Tokenizer {
         if let Some(user_lexicon) = self.dict.user_lexicon() {
             for m in user_lexicon.common_prefix_iterator(suffix) {
                 debug_assert!(start_word + m.end_char <= sent.len_char());
-                lattice.insert_node(
+                has_matched |= lattice.insert_node(
                     start_node,
                     start_word,
                     start_word + m.end_char,
@@ -163,13 +163,12 @@ impl Tokenizer {
                     m.word_param,
                     connector,
                 );
-                has_matched = true;
             }
         }
 
         for m in self.dict.system_lexicon().common_prefix_iterator(suffix) {
             debug_assert!(start_word + m.end_char <= sent.len_char());
-            lattice.insert_node(
+            has_matched |= lattice.insert_node(
                 start_node,
                 start_word,
                 start_word + m.end_char,
@@ -177,7 +176,6 @@ impl Tokenizer {
                 m.word_param,
                 connector,
             );
-            has_matched = true;
         }
 
         self.dict.unk_handler().gen_unk_words(

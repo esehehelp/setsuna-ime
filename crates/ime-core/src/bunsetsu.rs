@@ -239,9 +239,13 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
         return prev.pos != "接頭辞";
     }
     if pos2 == "数詞" && prev.pos2 == "数詞" {
-        return true;
+        return !prev.surface.chars().last().is_some_and(is_numeral);
     }
     !(noun(pos) && noun(&prev.pos)) && prev.pos != "接頭辞"
+}
+
+fn is_numeral(c: char) -> bool {
+    c.is_numeric() || "〇一二三四五六七八九十百千万億兆".contains(c)
 }
 
 /// The words each segment after the first starts at.
@@ -445,6 +449,30 @@ mod tests {
                 ("2000年", "2000ねん"),
                 ("3月である", "3がつである")
             ])
+        );
+    }
+
+    #[test]
+    fn a_numeral_after_a_numeral_starts_a_segment_only_after_a_counter() {
+        let spec = "合計/ごうけい/名詞/普通名詞 で/で/助詞/格助詞 3万/さんまん/名詞/数詞 \
+                    5千円/ごせんえん/名詞/数詞 かかっ/かかっ/動詞/非自立可能 た/た/助動詞";
+        let text = "合計で3万5千円かかった";
+        let reading = "ごうけいで3まん5せんえんかかった";
+        let starts = (0..text.chars().count()).collect::<Vec<_>>();
+        assert_eq!(
+            cut_of(text, reading, spec, &starts),
+            pairs(&[
+                ("合計で", "ごうけいで"),
+                ("3万5千円かかった", "3まん5せんえんかかった")
+            ])
+        );
+        let spec = "二/に/名詞/数詞 十歳/じゅっさい/名詞/数詞 の/の/助詞/格助詞";
+        let text = "二十歳の";
+        let reading = "にじゅっさいの";
+        let starts = (0..text.chars().count()).collect::<Vec<_>>();
+        assert_eq!(
+            cut_of(text, reading, spec, &starts),
+            pairs(&[("二十歳の", "にじゅっさいの")])
         );
     }
 

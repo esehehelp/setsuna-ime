@@ -86,7 +86,11 @@ impl EngineClient for Timed {
     fn is_alive(&self) -> bool {
         self.inner.is_alive()
     }
-    fn analyze(&self, texts: &[String], timeout: Duration) -> Option<Vec<Vec<Word>>> {
+    fn analyze(
+        &self,
+        texts: &[setsuna_core::engine_client::AnalyzeRequest],
+        timeout: Duration,
+    ) -> Option<Vec<Vec<Word>>> {
         self.inner.analyze(texts, timeout)
     }
 }

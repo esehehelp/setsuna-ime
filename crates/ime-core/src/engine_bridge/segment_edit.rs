@@ -46,7 +46,9 @@ impl EngineBridge {
             } => candidates.get(*selected).cloned(),
             _ => None,
         };
-        let words = chosen.as_deref().and_then(|c| self.analysis(c));
+        let words = chosen
+            .as_deref()
+            .and_then(|c| self.analysis(c, &self.comp.list_reading));
         let lexicon = self.lexicon.clone();
         let scores = &self.comp.list_scores;
         let top = scores.values().copied().fold(f32::NEG_INFINITY, f32::max);

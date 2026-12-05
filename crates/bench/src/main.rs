@@ -491,7 +491,7 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
     if !analyze {
         return Ok(());
     }
-    use setsuna_core::engine_client::EngineClient;
+    use setsuna_core::engine_client::{AnalyzeRequest, EngineClient};
     let cfg = setsuna_core::config::Config::load_with_install();
     if cfg.engine.analyzer_manifest.is_none() {
         bail!("no [engine] analyzer_manifest in the config");
@@ -533,7 +533,7 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
     // (answered without words until it is in)
     let t0 = std::time::Instant::now();
     while client
-        .analyze(&["今日".to_string()], Duration::from_secs(30))
+        .analyze(&[AnalyzeRequest::of("今日")], Duration::from_secs(30))
         .is_none()
     {
         if t0.elapsed() > Duration::from_secs(120) {
@@ -544,7 +544,10 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
     let mut differ = 0;
     // the engine analyzes 16 texts a request at most
     for chunk in rows.chunks(16) {
-        let texts: Vec<String> = chunk.iter().map(|r| r.answers[0].clone()).collect();
+        let texts: Vec<AnalyzeRequest> = chunk
+            .iter()
+            .map(|r| AnalyzeRequest::of(&r.answers[0]))
+            .collect();
         let words = client
             .analyze(&texts, Duration::from_secs(30))
             .context("the analyzer did not answer")?;

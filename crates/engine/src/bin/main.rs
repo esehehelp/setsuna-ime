@@ -188,7 +188,30 @@ struct Request {
     continue_beam: usize,
     /// Texts to analyze instead of a conversion.
     #[serde(default)]
-    analyze: Option<Vec<String>>,
+    analyze: Option<Vec<Analyze>>,
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+enum Analyze {
+    Text(String),
+    In {
+        text: String,
+        #[serde(default)]
+        context: String,
+        #[serde(default)]
+        reading: Option<String>,
+    },
+}
+
+impl Analyze {
+    fn too_large(&self) -> bool {
+        let over = |s: &str| s.chars().count() > MAX_ANALYZE_CHARS;
+        match self {
+            Self::Text(text) => over(text),
+            Self::In { text, reading, .. } => over(text) || reading.as_deref().is_some_and(over),
+        }
+    }
 }
 
 /// The response to an `analyze` request: each text's words.
@@ -455,9 +478,7 @@ impl Daemon {
             slot.warm();
         }
         if let Some(texts) = &req.analyze {
-            if texts.len() > MAX_ANALYZE_TEXTS
-                || texts.iter().any(|t| t.chars().count() > MAX_ANALYZE_CHARS)
-            {
+            if texts.len() > MAX_ANALYZE_TEXTS || texts.iter().any(Analyze::too_large) {
                 return to_line(&Response::err(req.id, 0.0, "analysis too large"));
             }
             return self.analyze(req.id, texts, t0);
@@ -489,13 +510,31 @@ impl Daemon {
 
 impl Daemon {
     /// The response line to an `analyze` request.
-    fn analyze(&self, id: u64, texts: &[String], t0: Instant) -> String {
+    fn analyze(&self, id: u64, texts: &[Analyze], t0: Instant) -> String {
         let analyzer = match &self.analyzer {
             Some(slot) => slot.get(),
             None => Err("no analyzer (--analyzer)".to_string()),
         };
         let (analyses, error) = match &analyzer {
-            Ok(a) => (a.analyze_many(texts), None),
+            Ok(a) => {
+                let mut worker = a.worker();
+                let analyses = texts
+                    .iter()
+                    .map(|q| match q {
+                        Analyze::Text(text) => worker.analyze(text),
+                        Analyze::In {
+                            text,
+                            context,
+                            reading,
+                        } => worker.analyze_in(
+                            tail(context, MAX_CONTEXT_CHARS),
+                            text,
+                            reading.as_deref(),
+                        ),
+                    })
+                    .collect();
+                (analyses, None)
+            }
             Err(e) => (Vec::new(), Some(e.as_str())),
         };
         let response = AnalyzeResponse {
@@ -674,8 +713,32 @@ mod tests {
     #[test]
     fn analyze_requests_need_no_reading() {
         let r: Request = serde_json::from_str(r#"{"id":3,"analyze":["今日は"]}"#).unwrap();
-        assert_eq!(r.analyze.as_deref(), Some(&["今日は".to_string()][..]));
+        assert_eq!(
+            r.analyze.as_deref(),
+            Some(&[Analyze::Text("今日は".to_string())][..])
+        );
         assert_eq!(r.reading, None);
+        let r: Request = serde_json::from_str(
+            r#"{"id":5,"analyze":[{"text":"館では","context":"仏像","reading":"かんでは"},{"text":"下"}]}"#,
+        )
+        .unwrap();
+        let items = r.analyze.unwrap();
+        assert_eq!(
+            items[0],
+            Analyze::In {
+                text: "館では".into(),
+                context: "仏像".into(),
+                reading: Some("かんでは".into())
+            }
+        );
+        assert_eq!(
+            items[1],
+            Analyze::In {
+                text: "下".into(),
+                context: String::new(),
+                reading: None
+            }
+        );
         let r: Request = serde_json::from_str(r#"{"id":4,"reading":"きょう"}"#).unwrap();
         assert_eq!((r.reading.as_deref(), r.analyze), (Some("きょう"), None));
         // a manifest that is not there: loading, then its error

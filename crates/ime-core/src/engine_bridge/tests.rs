@@ -16,6 +16,7 @@ struct MockState {
     gone: std::cell::Cell<bool>,
     /// What `analyze` answers for a text (none: no analyzer).
     analyses: RefCell<HashMap<String, Vec<crate::engine_client::Word>>>,
+    asked: RefCell<Vec<crate::engine_client::AnalyzeRequest>>,
     /// Readings answered as soon as they are dispatched, within the
     /// wait of Enter (`wait_latest`).
     answers: RefCell<HashMap<String, Vec<String>>>,
@@ -122,11 +123,12 @@ impl EngineClient for MockClient {
     }
     fn analyze(
         &self,
-        texts: &[String],
+        texts: &[crate::engine_client::AnalyzeRequest],
         _timeout: std::time::Duration,
     ) -> Option<Vec<Vec<crate::engine_client::Word>>> {
+        self.state.asked.borrow_mut().extend_from_slice(texts);
         let a = self.state.analyses.borrow();
-        texts.iter().map(|t| a.get(t).cloned()).collect()
+        texts.iter().map(|t| a.get(&t.text).cloned()).collect()
     }
 }
 
@@ -2929,6 +2931,25 @@ fn segment_editing_cuts_by_the_engines_analysis() {
         ..Default::default()
     };
     assert_eq!(segments_of(Some(vec![word])), v(&["申し出る"]));
+}
+
+#[test]
+fn the_analysis_reads_the_conversion_after_the_context_as_typed() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_app_context(Some("仏像"));
+    type_str(&mut bridge, "kandeha");
+    mock.set_aligned("かんでは", &["館では"], &[&[0, 2, 3]]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    bridge.handle_move_cursor(1);
+    let asked = mock.state.asked.borrow();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|r| *r
+        == crate::engine_client::AnalyzeRequest {
+            text: "館では".into(),
+            context: "仏像".into(),
+            reading: Some("かんでは".into()),
+        }));
 }
 
 #[test]

@@ -2433,6 +2433,7 @@ dependencies = [
  "serde",
  "serde_json",
  "setsuna-artifact",
+ "unicode-normalization",
  "vibrato-packed",
  "zstd",
 ]

@@ -18,3 +18,4 @@ serde.workspace = true
 vibrato-packed = { path = "../../vendor/vibrato-packed", default-features = false }
 serde_json.workspace = true
 zstd = "0.13"
+unicode-normalization = "0.1"

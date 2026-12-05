@@ -224,7 +224,7 @@ impl EngineBridge {
             return None;
         }
         let selected = candidates.iter().position(|c| c == text)?;
-        let words = self.analysis(text);
+        let words = self.analysis(text, reading);
         check(Shown {
             reading,
             list: candidates,

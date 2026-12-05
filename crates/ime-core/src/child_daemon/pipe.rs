@@ -38,7 +38,7 @@ use super::{
     decode_flags, deliver, next_request, request_line, take_response, ChildDaemonClient,
     DaemonResponse, InFlight, Pending, Shared,
 };
-use crate::engine_client::{EngineClient, EngineResult, Notify, Word};
+use crate::engine_client::{AnalyzeRequest, EngineClient, EngineResult, Notify, Word};
 
 /// What the I/O thread needs to start the child it falls back to.
 struct Fallback {
@@ -257,7 +257,7 @@ impl EngineClient for PipeEngineClient {
             .wait_latest(timeout)
     }
 
-    fn analyze(&self, texts: &[String], timeout: Duration) -> Option<Vec<Vec<Word>>> {
+    fn analyze(&self, texts: &[AnalyzeRequest], timeout: Duration) -> Option<Vec<Vec<Word>>> {
         if let Some(child) = lock(&self.fallback.child).as_ref() {
             return child.analyze(texts, timeout);
         }
