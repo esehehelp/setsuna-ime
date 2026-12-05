@@ -598,7 +598,7 @@ function Remove-StaleFiles {
         (-not $NoElevate -and $_.Name -eq $DllName) -or
         $_.Extension -eq '.lexicon' })
     $stale += @(Get-ChildItem -LiteralPath $InstallDir -Directory | Where-Object { $_.Name -match '^rerank(_[0-9a-f]{12})?$' })
-    foreach ($sub in 'models\converter', 'models\lexicon', 'models\corrector') {
+    foreach ($sub in 'models\converter', 'models\lexicon', 'models\corrector', 'models\translator') {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-ChildItem -LiteralPath $dir -File -Recurse) }
     }
@@ -606,7 +606,7 @@ function Remove-StaleFiles {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-Item -LiteralPath $dir) }
     }
-    foreach ($sub in 'models\analyzer', 'models\corrector') {
+    foreach ($sub in 'models\analyzer', 'models\corrector', 'models\translator') {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-ChildItem -LiteralPath $dir -Directory) }
     }
