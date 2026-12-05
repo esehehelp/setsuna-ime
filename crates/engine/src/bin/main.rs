@@ -569,6 +569,9 @@ impl Daemon {
         if let Some(slot) = &self.analyzer {
             slot.warm();
         }
+        if let Some(slot) = &self.translator {
+            slot.warm();
+        }
         if let Some(texts) = &req.analyze {
             if texts.len() > MAX_ANALYZE_TEXTS || texts.iter().any(Analyze::too_large) {
                 return to_line(&Response::err(req.id, 0.0, "analysis too large"));

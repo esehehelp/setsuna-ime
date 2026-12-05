@@ -121,7 +121,7 @@ pub(crate) struct Inner {
     /// was read from and that file's modification time and size then.
     pub(crate) cfg: Config,
     pub(crate) config_path: Option<PathBuf>,
-    pub(crate) config_stamp: Option<(SystemTime, u64)>,
+    pub(crate) config_stamp: Option<ConfigStamp>,
     /// When the file was last looked at from the key path.
     pub(crate) config_checked: Option<Instant>,
     /// What the engine client and the candidate window were
@@ -557,9 +557,16 @@ fn installed_files() -> Config {
 }
 
 /// The file's modification time and size: a save changes them.
-fn config_stamp(path: Option<&Path>) -> Option<(SystemTime, u64)> {
+fn file_stamp(path: Option<&Path>) -> Option<(SystemTime, u64)> {
     let meta = std::fs::metadata(path?).ok()?;
     Some((meta.modified().ok()?, meta.len()))
+}
+
+pub(crate) type ConfigStamp = (Option<(SystemTime, u64)>, Option<(SystemTime, u64)>);
+
+fn config_stamp(path: Option<&Path>) -> Option<ConfigStamp> {
+    let installed = dll_dir().map(|d| d.join(setsuna_core::config::INSTALLED_TOML));
+    Some((file_stamp(path), file_stamp(installed.as_deref())))
 }
 
 /// Read `path`; a missing file is the defaults.
