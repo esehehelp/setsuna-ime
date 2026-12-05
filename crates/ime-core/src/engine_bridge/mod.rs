@@ -780,10 +780,14 @@ impl EngineBridge {
         if self.comp.unfinished.is_some() {
             return Some(Duration::ZERO);
         }
-        match (self.end_reveal_for(), self.uncertain_for()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [
+            self.end_reveal_for(),
+            self.uncertain_for(),
+            self.translate_ahead_for(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Predict from `predictor` (`None`: no prediction).

@@ -143,4 +143,8 @@ pub trait EngineClient {
         let _ = (text, timeout);
         None
     }
+
+    fn pretranslate(&self, text: &str) {
+        let _ = text;
+    }
 }

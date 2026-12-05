@@ -1,3 +1,4 @@
+pub mod background;
 pub mod model;
 pub mod spm;
 pub mod workers;
@@ -36,15 +37,22 @@ impl Translator {
     }
 
     pub fn translate(&self, text: &str) -> Result<String> {
+        Ok(self.translate_until(text, &|| false)?.unwrap_or_default())
+    }
+
+    pub fn translate_until(&self, text: &str, stop: &dyn Fn() -> bool) -> Result<Option<String>> {
         let text = text.trim();
         if text.is_empty() {
-            return Ok(String::new());
+            return Ok(Some(String::new()));
+        }
+        if stop() {
+            return Ok(None);
         }
         let ids = self.model.source_ids(self.pieces.encode(text));
         let memory = self.model.encode(&ids)?;
         let out = self
             .model
-            .beam(&memory, BEAM, MAX_NEW_TOKENS, LENGTH_PENALTY);
-        Ok(self.pieces.decode(&out))
+            .beam_until(&memory, BEAM, MAX_NEW_TOKENS, LENGTH_PENALTY, stop);
+        Ok(out.map(|out| self.pieces.decode(&out)))
     }
 }

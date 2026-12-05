@@ -49,6 +49,8 @@ struct DaemonRequest<'a> {
     analyze: Option<&'a [AnalyzeRequest]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     translate: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pretranslate: Option<&'a str>,
 }
 
 /// Ids of analyses: above the bridge's conversion ids.
@@ -90,6 +92,7 @@ struct Pending {
     /// The texts of an analysis; empty for a conversion.
     analyze: Vec<AnalyzeRequest>,
     translate: Option<String>,
+    ahead: bool,
     dispatched_at: Instant,
 }
 
@@ -219,6 +222,32 @@ impl Shared {
         answer.translation.filter(|t| !t.is_empty())
     }
 
+    fn pretranslate(&self, text: &str) {
+        if !self.has_translator
+            || text.trim().is_empty()
+            || !self.ready.load(Ordering::SeqCst)
+            || !self.alive.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        let mut st = lock(&self.state);
+        if st.analysis.is_some() {
+            return;
+        }
+        st.analysis = Some(Pending {
+            req_id: self.next_analysis.fetch_add(1, Ordering::SeqCst),
+            context: String::new(),
+            reading: String::new(),
+            continue_beam: 0,
+            analyze: Vec::new(),
+            translate: Some(text.to_string()),
+            ahead: true,
+            dispatched_at: Instant::now(),
+        });
+        drop(st);
+        self.cv.notify_all();
+    }
+
     fn side_request(
         &self,
         analyze: Vec<AnalyzeRequest>,
@@ -238,6 +267,7 @@ impl Shared {
             continue_beam: 0,
             analyze,
             translate,
+            ahead: false,
             dispatched_at: Instant::now(),
         });
         self.cv.notify_all();
@@ -392,6 +422,7 @@ impl EngineClient for ChildDaemonClient {
                 continue_beam,
                 analyze: Vec::new(),
                 translate: None,
+                ahead: false,
                 dispatched_at: Instant::now(),
             });
         }
@@ -412,6 +443,10 @@ impl EngineClient for ChildDaemonClient {
 
     fn translate(&self, text: &str, timeout: Duration) -> Option<String> {
         self.shared.translate(text, timeout)
+    }
+
+    fn pretranslate(&self, text: &str) {
+        self.shared.pretranslate(text);
     }
 
     fn is_ready(&self) -> bool {
@@ -479,7 +514,8 @@ fn request_line(shared: &Shared, pending: &Pending) -> Option<String> {
         reading: &reading,
         continue_beam: pending.continue_beam,
         analyze: (!pending.analyze.is_empty()).then_some(&pending.analyze[..]),
-        translate: pending.translate.as_deref(),
+        translate: pending.translate.as_deref().filter(|_| !pending.ahead),
+        pretranslate: pending.translate.as_deref().filter(|_| pending.ahead),
     };
     crate::diagnostics::log(format!(
         "writer send req_id={} {}",
@@ -931,6 +967,7 @@ mod tests {
             continue_beam: 0,
             analyze: Vec::new(),
             translate: None,
+            ahead: false,
             dispatched_at: Instant::now(),
         });
         // the engine's side: the analysis is sent first, then the conversion
@@ -1033,6 +1070,7 @@ mod tests {
             continue_beam: 0,
             analyze: Vec::new(),
             translate: None,
+            ahead: false,
             dispatched_at: Instant::now(),
         });
         let engine = {
@@ -1061,6 +1099,50 @@ mod tests {
         let none = Shared::new(&EngineCfg::default());
         none.ready.store(true, Ordering::SeqCst);
         assert!(none.translate("今日", Duration::from_secs(1)).is_none());
+    }
+
+    #[test]
+    fn a_translation_ahead_is_sent_unwaited_and_its_answer_goes_to_no_one() {
+        let cfg = EngineCfg {
+            translator_manifest: Some(PathBuf::from("t.json")),
+            ..EngineCfg::default()
+        };
+        let shared = Shared::new(&cfg);
+        shared.pretranslate("今日は晴れ");
+        assert!(lock(&shared.state).analysis.is_none());
+        shared.ready.store(true, Ordering::SeqCst);
+        shared.pretranslate("今日は晴れ");
+        let first = next_request(&shared).unwrap();
+        let line = request_line(&shared, &first).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["pretranslate"], "今日は晴れ");
+        assert!(v.get("translate").is_none());
+        let answer = format!(
+            r#"{{"id":{},"translation":"","engine_ms":0.1}}"#,
+            first.req_id
+        );
+        assert!(take_response(&shared, &answer).is_none());
+        assert!(lock(&shared.latest).is_none());
+        assert!(lock(&shared.state).in_flight.is_none());
+        lock(&shared.state).analysis = Some(Pending {
+            req_id: 9,
+            context: String::new(),
+            reading: String::new(),
+            continue_beam: 0,
+            analyze: vec![AnalyzeRequest::of("今日")],
+            translate: None,
+            ahead: false,
+            dispatched_at: Instant::now(),
+        });
+        shared.pretranslate("明日");
+        assert_eq!(
+            lock(&shared.state).analysis.as_ref().map(|p| p.req_id),
+            Some(9)
+        );
+        let none = Shared::new(&EngineCfg::default());
+        none.ready.store(true, Ordering::SeqCst);
+        none.pretranslate("今日");
+        assert!(lock(&none.state).analysis.is_none());
     }
 
     /// A request answered with an error, or with a line that does not

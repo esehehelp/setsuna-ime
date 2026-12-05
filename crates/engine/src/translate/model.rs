@@ -672,7 +672,9 @@ impl Model {
     }
 
     pub fn greedy(&self, memory: &Memory, max_new: usize) -> Vec<u32> {
-        self.net.greedy(&self.config, &self.data, memory, max_new)
+        self.net
+            .greedy(&self.config, &self.data, memory, max_new, &|| false)
+            .unwrap_or_default()
     }
 
     pub fn beam(
@@ -682,6 +684,18 @@ impl Model {
         max_new: usize,
         length_penalty: f32,
     ) -> Vec<u32> {
+        self.beam_until(memory, width, max_new, length_penalty, &|| false)
+            .unwrap_or_default()
+    }
+
+    pub fn beam_until(
+        &self,
+        memory: &Memory,
+        width: usize,
+        max_new: usize,
+        length_penalty: f32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<u32>> {
         self.net.beam(
             &self.config,
             &self.data,
@@ -689,6 +703,7 @@ impl Model {
             width,
             max_new,
             length_penalty,
+            stop,
         )
     }
 
@@ -1096,12 +1111,22 @@ impl Net {
         max_new.min(self.rope.cos.len() / self.rope.half)
     }
 
-    fn greedy(&self, c: &Config, data: &[u8], memory: &Memory, max_new: usize) -> Vec<u32> {
+    fn greedy(
+        &self,
+        c: &Config,
+        data: &[u8],
+        memory: &Memory,
+        max_new: usize,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<u32>> {
         let mut s = GroupScratch::default();
         let mut caches = vec![vec![(Vec::new(), Vec::new()); self.dec.len()]];
         let mut tok = c.bos_id;
         let mut out = Vec::new();
         for pos in 0..self.limit(max_new) {
+            if stop() {
+                return None;
+            }
             let x = self.step(c, data, memory, &[tok], pos, &mut caches, &mut s);
             let tops = self.head_top(&x, 1, 1, c.logit_softcap, false);
             let next = self.head_ids[tops[0].0[0].1 as usize];
@@ -1111,7 +1136,7 @@ impl Net {
             out.push(next);
             tok = next;
         }
-        out
+        Some(out)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1123,9 +1148,10 @@ impl Net {
         width: usize,
         max_new: usize,
         length_penalty: f32,
-    ) -> Vec<u32> {
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Vec<u32>> {
         if width <= 1 {
-            return self.greedy(c, data, memory, max_new);
+            return self.greedy(c, data, memory, max_new, stop);
         }
         let mut s = GroupScratch::default();
         let mut caches = vec![vec![(Vec::new(), Vec::new()); self.dec.len()]; width];
@@ -1137,6 +1163,9 @@ impl Net {
         let mut seqs: Vec<Vec<u32>> = vec![Vec::new(); width];
         let mut cands: Vec<(f32, usize, u32)> = Vec::new();
         for pos in 0..self.limit(max_new) {
+            if stop() {
+                return None;
+            }
             let x = self.step(c, data, memory, &toks, pos, &mut caches, &mut s);
             let tops = self.head_top(&x, width, width, c.logit_softcap, true);
             cands.clear();
@@ -1199,12 +1228,14 @@ impl Net {
             })
             .fold((f32::NEG_INFINITY, 0), |a, x| if x.0 > a.0 { x } else { a })
             .1;
-        seqs[best]
-            .iter()
-            .copied()
-            .take_while(|&t| t != c.eos_id)
-            .filter(|&t| t != c.pad_id && t != c.bos_id)
-            .collect()
+        Some(
+            seqs[best]
+                .iter()
+                .copied()
+                .take_while(|&t| t != c.eos_id)
+                .filter(|&t| t != c.pad_id && t != c.bos_id)
+                .collect(),
+        )
     }
 }
 

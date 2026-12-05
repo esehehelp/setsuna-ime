@@ -1153,16 +1153,13 @@ impl EngineBridge {
         consumed(actions)
     }
 
-    pub fn handle_translate(&mut self) -> KeyOutcome {
-        self.finish_list_now(true);
+    fn translate_source(&self) -> Option<String> {
         let live = self.comp.list_reading == self.composing.live_reading();
         let source = match &self.phase {
-            Phase::Empty => return not_consumed(),
+            Phase::Empty => return None,
             Phase::Alphabet { buffer } => buffer.clone(),
             Phase::Converting { seg: Some(s), .. } => s.text(),
-            Phase::Converting { .. } if self.shown_form() == Some(Form::English) => {
-                return consumed(Vec::new());
-            }
+            Phase::Converting { .. } if self.shown_form() == Some(Form::English) => return None,
             Phase::Converting {
                 candidates,
                 selected,
@@ -1173,9 +1170,45 @@ impl EngineBridge {
                 _ => self.composing.kana_reading(),
             },
         };
-        if source.trim().is_empty() {
-            return consumed(Vec::new());
+        (!source.trim().is_empty()).then_some(source)
+    }
+
+    pub(super) fn translate_ahead(&mut self) {
+        let due = self
+            .comp
+            .translate_due
+            .is_some_and(|d| std::time::Instant::now() >= d);
+        if !due {
+            return;
         }
+        self.comp.translate_due = None;
+        let live = self.comp.list_reading == self.composing.live_reading();
+        if !live || !matches!(self.phase, Phase::Composing { .. }) {
+            return;
+        }
+        if let (Some(source), Some(client)) = (self.translate_source(), &self.client) {
+            client.pretranslate(&source);
+        }
+    }
+
+    pub(super) fn translate_ahead_for(&self) -> Option<std::time::Duration> {
+        if !matches!(self.phase, Phase::Composing { .. }) {
+            return None;
+        }
+        self.comp
+            .translate_due
+            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    pub fn handle_translate(&mut self) -> KeyOutcome {
+        self.finish_list_now(true);
+        if matches!(self.phase, Phase::Empty) {
+            return not_consumed();
+        }
+        let live = self.comp.list_reading == self.composing.live_reading();
+        let Some(source) = self.translate_source() else {
+            return consumed(Vec::new());
+        };
         let translation = self
             .client
             .as_ref()

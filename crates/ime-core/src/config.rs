@@ -541,6 +541,7 @@ pub struct FrontendCfg {
     /// Keys that only turn it off (`ImeOff`: VK_IME_OFF).
     pub off_keys: Vec<String>,
     pub translate_keys: Vec<String>,
+    pub translate_ahead_ms: u64,
 }
 
 /// How far mixed input cases English typed in lowercase
@@ -696,6 +697,7 @@ impl Default for FrontendCfg {
             on_keys: vec!["ImeOn".to_string()],
             off_keys: vec!["ImeOff".to_string()],
             translate_keys: vec!["F11".to_string()],
+            translate_ahead_ms: 300,
         }
     }
 }

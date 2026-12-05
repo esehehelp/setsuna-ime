@@ -19,6 +19,7 @@ struct MockState {
     asked: RefCell<Vec<crate::engine_client::AnalyzeRequest>>,
     translations: RefCell<HashMap<String, String>>,
     translated: RefCell<Vec<String>>,
+    ahead: RefCell<Vec<String>>,
     /// Readings answered as soon as they are dispatched, within the
     /// wait of Enter (`wait_latest`).
     answers: RefCell<HashMap<String, Vec<String>>>,
@@ -135,6 +136,9 @@ impl EngineClient for MockClient {
     fn translate(&self, text: &str, _timeout: std::time::Duration) -> Option<String> {
         self.state.translated.borrow_mut().push(text.to_string());
         self.state.translations.borrow().get(text).cloned()
+    }
+    fn pretranslate(&self, text: &str) {
+        self.state.ahead.borrow_mut().push(text.to_string());
     }
 }
 
@@ -2496,13 +2500,13 @@ fn a_pause_underlines_the_segment_a_close_rival_reads_otherwise() {
         marks(&bridge.tick()),
         Some(("記者の記者".to_string(), vec![(3, 5)]))
     );
-    assert!(bridge.deferred_for().is_none());
+    assert!(bridge.uncertain_for().is_none());
     let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -9.0, -9.5]);
     bridge.comp.uncertain_due = Some(Instant::now());
     assert!(marks(&bridge.tick()).is_none());
     let (mut bridge, _mock) = live_kisha_scored(&[-1.0, -1.5, -9.0]);
     bridge.cfg.mark_uncertain = false;
-    assert!(bridge.deferred_for().is_none());
+    assert!(bridge.uncertain_for().is_none());
     bridge.comp.uncertain_due = Some(Instant::now());
     assert!(marks(&bridge.tick()).is_none());
 }
@@ -3543,6 +3547,40 @@ fn the_translate_key_shows_the_conversion_in_english_for_enter_to_commit() {
     );
     assert!(!bridge.is_active());
     assert!(!bridge.handle_translate().consumed);
+}
+
+#[test]
+fn a_pause_has_the_conversion_translated_ahead_for_the_translate_key() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    assert!(bridge.deferred_for().is_some());
+    bridge.tick();
+    assert!(mock.state.ahead.borrow().is_empty());
+    bridge.comp.translate_due = Some(Instant::now());
+    bridge.tick();
+    assert_eq!(mock.state.ahead.borrow().as_slice(), ["傘の"]);
+    bridge.tick();
+    assert_eq!(mock.state.ahead.borrow().len(), 1);
+    bridge.handle_translate();
+    assert_eq!(mock.state.translated.borrow().as_slice(), ["傘の"]);
+
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "ka");
+    bridge.comp.translate_due = Some(Instant::now());
+    bridge.tick();
+    assert!(mock.state.ahead.borrow().is_empty());
+
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.translate_ahead = None;
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    assert!(bridge.comp.translate_due.is_none());
 }
 
 #[test]
@@ -4641,6 +4679,7 @@ fn composition_state_clear_resets_all_transient_fields() {
         corrected_reading: Some("きょう".into()),
         uncertain_due: Some(Instant::now()),
         uncertain: Some(super::uncertain::Checked::default()),
+        translate_due: Some(Instant::now()),
         external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),
     };
     comp.clear();
@@ -4668,5 +4707,6 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.corrected_reading.is_none());
     assert!(comp.uncertain_due.is_none());
     assert!(comp.uncertain.is_none());
+    assert!(comp.translate_due.is_none());
     assert!(comp.external_shown.is_empty());
 }

@@ -209,6 +209,7 @@ pub(super) struct CompositionState {
     pub(super) corrected_reading: Option<String>,
     pub(super) uncertain_due: Option<Instant>,
     pub(super) uncertain: Option<super::uncertain::Checked>,
+    pub(super) translate_due: Option<Instant>,
     pub(super) external_shown: std::collections::HashSet<(String, String)>,
 }
 
@@ -286,6 +287,7 @@ pub(super) struct BridgeConfig {
     /// conversions offered by [`super::EngineBridge::suggestions`]).
     pub(super) live_conversion: bool,
     pub(super) mark_uncertain: bool,
+    pub(super) translate_ahead: Option<Duration>,
     pub(super) end_hold: Duration,
     pub(super) external: Vec<crate::config::ExternalDictCfg>,
     /// Rewrite mode: the conversion key also asks for a rewrite.
@@ -310,6 +312,9 @@ impl BridgeConfig {
             sentence_case: frontend.sentence_case,
             live_conversion: frontend.live_conversion.unwrap_or(true),
             mark_uncertain: frontend.mark_uncertain,
+            translate_ahead: (frontend.translate_ahead_ms > 0
+                && !frontend.translate_keys.is_empty())
+            .then(|| Duration::from_millis(frontend.translate_ahead_ms)),
             end_hold: Duration::from_millis(frontend.end_hold_ms.min(END_HOLD_MAX_MS)),
             external: frontend.external_dictionaries.clone(),
             rewrite_mode: false,

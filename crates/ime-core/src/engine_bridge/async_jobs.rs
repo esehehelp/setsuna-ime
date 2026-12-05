@@ -129,6 +129,11 @@ impl EngineBridge {
             self.comp.uncertain = None;
             self.comp.uncertain_due = (whole && !self.composing.n_pending())
                 .then(|| Instant::now() + super::uncertain::UNCERTAIN_IDLE);
+            self.comp.translate_due = self
+                .cfg
+                .translate_ahead
+                .filter(|_| whole && !self.composing.n_pending())
+                .map(|d| Instant::now() + d);
             // one that reads a pending n as ん is what Enter commits; the
             // preview keeps the conversion before it and shows the n, as
             // the next key may make it な (共犯 for きょうはn, then the whole
@@ -554,6 +559,7 @@ impl EngineBridge {
         if !finished.is_empty() {
             return finished;
         }
+        self.translate_ahead();
         let revealed = self.reveal_end();
         if !revealed.is_empty() {
             return revealed;

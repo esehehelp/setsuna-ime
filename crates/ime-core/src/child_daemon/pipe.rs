@@ -236,6 +236,7 @@ impl EngineClient for PipeEngineClient {
             continue_beam,
             analyze: Vec::new(),
             translate: None,
+            ahead: false,
             dispatched_at: Instant::now(),
         });
         drop(child);
@@ -270,6 +271,13 @@ impl EngineClient for PipeEngineClient {
             return child.translate(text, timeout);
         }
         self.shared.translate(text, timeout)
+    }
+
+    fn pretranslate(&self, text: &str) {
+        if let Some(child) = lock(&self.fallback.child).as_ref() {
+            return child.pretranslate(text);
+        }
+        self.shared.pretranslate(text);
     }
 
     fn is_ready(&self) -> bool {

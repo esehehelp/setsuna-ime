@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use setsuna_analyzer::{Analyzer, Token};
 use setsuna_artifact::CtcNatManifest;
 use setsuna_engine::candidate::identity_pos;
+use setsuna_engine::translate::background::Background;
 use setsuna_engine::translate::Translator;
 use setsuna_engine::{Candidate, CandidateSource, ConversionRequest, EngineSession};
 
@@ -195,6 +196,8 @@ struct Request {
     analyze: Option<Vec<Analyze>>,
     #[serde(default)]
     translate: Option<String>,
+    #[serde(default)]
+    pretranslate: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -327,6 +330,7 @@ const ANALYZER_IDLE: Duration = Duration::from_secs(120);
 const ANALYZER_CHECK: Duration = Duration::from_secs(15);
 const TRANSLATOR_IDLE: Duration = Duration::from_secs(300);
 const TRANSLATOR_WAIT: Duration = Duration::from_secs(10);
+const TRANSLATE_TIME: Duration = Duration::from_secs(5);
 const MAX_TRANSLATE_CHARS: usize = 1024;
 
 /// The analyzer: loaded on a thread of its own once anything is asked (a
@@ -482,6 +486,18 @@ impl<T: Send + Sync + 'static> LazySlot<T> {
     }
 }
 
+fn translations_of(slot: TranslatorSlot) -> Background {
+    Background::new(Box::new(move |text, stop| {
+        match slot.wait(TRANSLATOR_WAIT) {
+            Ok(t) => t
+                .translate_until(text, stop)
+                .map_err(|e| format!("{e:#}"))
+                .transpose(),
+            Err(e) => Some(Err(e)),
+        }
+    }))
+}
+
 fn lock_slot<T>(slot: &Mutex<Slot<T>>) -> std::sync::MutexGuard<'_, Slot<T>> {
     slot.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -528,6 +544,7 @@ struct Daemon {
     session: EngineSession,
     analyzer: Option<AnalyzerSlot>,
     translator: Option<TranslatorSlot>,
+    translations: Option<Background>,
 }
 
 impl Daemon {
@@ -544,10 +561,12 @@ impl Daemon {
         })?;
         let analyzer = args.analyzer.clone().map(AnalyzerSlot::new);
         let translator = args.translator.clone().map(TranslatorSlot::translator);
+        let translations = translator.clone().map(translations_of);
         let daemon = Self {
             session,
             analyzer,
             translator,
+            translations,
         };
         Ok((daemon, ready))
     }
@@ -563,7 +582,10 @@ impl Daemon {
         };
         let t0 = Instant::now();
         if let Some(text) = &req.translate {
-            return self.translate(req.id, text, t0);
+            return self.translate(req.id, text, t0, false);
+        }
+        if let Some(text) = &req.pretranslate {
+            return self.translate(req.id, text, t0, true);
         }
         // the user types: the analyzer segment editing will want comes in
         if let Some(slot) = &self.analyzer {
@@ -588,6 +610,9 @@ impl Daemon {
                 "reading or continue_beam too large",
             ));
         }
+        if let Some(b) = &self.translations {
+            b.cancel();
+        }
         let context = tail(&req.context, MAX_CONTEXT_CHARS);
         let result = decode_one(&mut self.session, context, reading, req.continue_beam);
         let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
@@ -604,7 +629,7 @@ impl Daemon {
 }
 
 impl Daemon {
-    fn translate(&self, id: u64, text: &str, t0: Instant) -> String {
+    fn translate(&self, id: u64, text: &str, t0: Instant, ahead: bool) -> String {
         let respond = |translation: String, error: Option<&str>| {
             let r = TranslateResponse {
                 id,
@@ -619,14 +644,16 @@ impl Daemon {
         if text.chars().count() > MAX_TRANSLATE_CHARS {
             return respond(String::new(), Some("text too long"));
         }
-        let Some(slot) = &self.translator else {
+        let (Some(slot), Some(b)) = (&self.translator, &self.translations) else {
             return respond(String::new(), Some("no translator (--translator)"));
         };
-        match slot.wait(TRANSLATOR_WAIT) {
-            Ok(t) => match t.translate(text) {
-                Ok(s) => respond(s, None),
-                Err(e) => respond(String::new(), Some(&format!("{e:#}"))),
-            },
+        slot.warm();
+        if ahead {
+            b.ahead(text);
+            return respond(String::new(), None);
+        }
+        match b.now(text, TRANSLATOR_WAIT + TRANSLATE_TIME) {
+            Ok(s) => respond(s, None),
             Err(e) => respond(String::new(), Some(&e)),
         }
     }
@@ -830,6 +857,16 @@ mod tests {
         assert!(
             Cli::try_parse_from(["setsuna-engine", "convert", "--manifest", "m.json"]).is_err()
         );
+    }
+
+    #[test]
+    fn a_translation_ahead_is_answered_at_once_and_needs_a_translator() {
+        let r: Request = serde_json::from_str(r#"{"id":2,"pretranslate":"今日は"}"#).unwrap();
+        assert_eq!(r.pretranslate.as_deref(), Some("今日は"));
+        assert_eq!((r.reading, r.translate), (None, None));
+        let b = translations_of(TranslatorSlot::translator(PathBuf::from("no such.json")));
+        b.ahead("今日は");
+        assert!(b.now("今日は", Duration::from_secs(10)).is_err());
     }
 
     #[test]
