@@ -209,6 +209,7 @@ pub(super) struct CompositionState {
     pub(super) corrected_reading: Option<String>,
     pub(super) uncertain_due: Option<Instant>,
     pub(super) uncertain: Option<super::uncertain::Checked>,
+    pub(super) conversion_ahead: Option<(String, Option<Instant>)>,
     pub(super) translate_due: Option<Instant>,
     pub(super) external_shown: std::collections::HashSet<(String, String)>,
 }

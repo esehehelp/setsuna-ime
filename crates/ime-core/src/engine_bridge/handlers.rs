@@ -1174,6 +1174,10 @@ impl EngineBridge {
     }
 
     pub(super) fn translate_ahead(&mut self) {
+        if matches!(self.phase, Phase::Converting { .. }) {
+            self.translate_conversion_ahead();
+            return;
+        }
         let due = self
             .comp
             .translate_due
@@ -1191,13 +1195,43 @@ impl EngineBridge {
         }
     }
 
-    pub(super) fn translate_ahead_for(&self) -> Option<std::time::Duration> {
-        if !matches!(self.phase, Phase::Composing { .. }) {
-            return None;
+    fn translate_conversion_ahead(&mut self) {
+        self.comp.translate_due = None;
+        let (Some(delay), Some(source)) = (self.cfg.translate_ahead, self.translate_source()) else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        match &mut self.comp.conversion_ahead {
+            Some((asked, due)) if *asked == source => {
+                if due.is_some_and(|d| now >= d) {
+                    *due = None;
+                    if let Some(client) = &self.client {
+                        client.pretranslate(&source);
+                    }
+                }
+            }
+            slot => *slot = Some((source, Some(now + delay))),
         }
-        self.comp
-            .translate_due
-            .map(|d| d.saturating_duration_since(std::time::Instant::now()))
+    }
+
+    pub(super) fn translate_ahead_for(&self) -> Option<std::time::Duration> {
+        let now = std::time::Instant::now();
+        match &self.phase {
+            Phase::Composing { .. } => self
+                .comp
+                .translate_due
+                .map(|d| d.saturating_duration_since(now)),
+            Phase::Converting { .. } if self.cfg.translate_ahead.is_some() => {
+                let source = self.translate_source()?;
+                match &self.comp.conversion_ahead {
+                    Some((asked, due)) if *asked == source => {
+                        due.map(|d| d.saturating_duration_since(now))
+                    }
+                    _ => Some(std::time::Duration::ZERO),
+                }
+            }
+            _ => None,
+        }
     }
 
     pub fn handle_translate(&mut self) -> KeyOutcome {

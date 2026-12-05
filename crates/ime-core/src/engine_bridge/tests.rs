@@ -3584,6 +3584,58 @@ fn a_pause_has_the_conversion_translated_ahead_for_the_translate_key() {
 }
 
 #[test]
+fn a_pause_among_the_candidates_has_the_one_chosen_translated_ahead() {
+    fn paused(bridge: &mut EngineBridge) {
+        if let Some((_, Some(due))) = &mut bridge.comp.conversion_ahead {
+            *due = Instant::now();
+        }
+        bridge.tick();
+    }
+    let (mut bridge, mock) = bridge_with_mock();
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("傘の".into(), "of the umbrella".into());
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    assert_eq!(bridge.translate_ahead_for(), Some(Duration::ZERO));
+    bridge.tick();
+    assert!(mock.state.ahead.borrow().is_empty());
+    assert!(bridge.translate_ahead_for().is_some_and(|d| !d.is_zero()));
+    paused(&mut bridge);
+    assert_eq!(mock.state.ahead.borrow().as_slice(), ["傘の"]);
+    assert_eq!(bridge.translate_ahead_for(), None);
+    paused(&mut bridge);
+    assert_eq!(mock.state.ahead.borrow().len(), 1);
+
+    bridge.handle_down();
+    assert_eq!(bridge.translate_ahead_for(), Some(Duration::ZERO));
+    bridge.tick();
+    paused(&mut bridge);
+    assert_eq!(mock.state.ahead.borrow().as_slice(), ["傘の", "笠の"]);
+
+    bridge.handle_up();
+    let out = bridge.handle_translate();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("of the umbrella"));
+    assert_eq!(bridge.translate_ahead_for(), None);
+    paused(&mut bridge);
+    assert_eq!(mock.state.ahead.borrow().len(), 2);
+
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.translate_ahead = None;
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    assert_eq!(bridge.translate_ahead_for(), None);
+    bridge.tick();
+    assert!(bridge.comp.conversion_ahead.is_none());
+    assert!(mock.state.ahead.borrow().is_empty());
+}
+
+#[test]
 fn escape_and_space_leave_a_form_for_the_conversion() {
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kasano");
@@ -4679,6 +4731,7 @@ fn composition_state_clear_resets_all_transient_fields() {
         corrected_reading: Some("きょう".into()),
         uncertain_due: Some(Instant::now()),
         uncertain: Some(super::uncertain::Checked::default()),
+        conversion_ahead: Some(("今日".into(), Some(Instant::now()))),
         translate_due: Some(Instant::now()),
         external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),
     };
@@ -4707,6 +4760,7 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.corrected_reading.is_none());
     assert!(comp.uncertain_due.is_none());
     assert!(comp.uncertain.is_none());
+    assert!(comp.conversion_ahead.is_none());
     assert!(comp.translate_due.is_none());
     assert!(comp.external_shown.is_empty());
 }
