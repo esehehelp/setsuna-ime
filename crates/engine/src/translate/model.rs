@@ -91,28 +91,26 @@ impl Table {
 }
 
 fn blocked(packed: &[u8], n: usize, k: usize, g: usize) -> Vec<u8> {
-    let code = |o: usize, i: usize| {
-        let b = packed[o * k / 2 + i / 2];
-        if i.is_multiple_of(2) {
-            b & 0x0f
-        } else {
-            b >> 4
-        }
-    };
-    let mut out = Vec::with_capacity(n * k / 2);
-    let mut block = Vec::with_capacity(64);
+    let mut codes = vec![0u8; n * k];
+    for (pair, b) in codes.chunks_exact_mut(2).zip(packed) {
+        pair[0] = b & 0x0f;
+        pair[1] = b >> 4;
+    }
+    let mut out = vec![0u8; n * k / 2];
+    let mut at = 0;
+    let mut block = [0u8; 64];
     for gi in 0..k / g {
         for ob in 0..n / 16 {
             for ig in 0..g / 4 {
-                block.clear();
+                let col = gi * g + ig * 4;
                 for j in 0..16 {
-                    for t in 0..4 {
-                        block.push(code(ob * 16 + j, gi * g + ig * 4 + t));
-                    }
+                    let row = &codes[(ob * 16 + j) * k + col..(ob * 16 + j) * k + col + 4];
+                    block[j * 4..j * 4 + 4].copy_from_slice(row);
                 }
                 for i in 0..32 {
-                    out.push((block[i] & 0x0f) | ((block[i + 32] & 0x0f) << 4));
+                    out[at + i] = block[i] | (block[i + 32] << 4);
                 }
+                at += 32;
             }
         }
     }
@@ -621,10 +619,9 @@ impl Net {
         );
         let isa = detect_isa();
         let norm = |name: &str, n: usize| -> Result<Vec<f32>> { Ok(w.f32(name, &[n])?.to_vec()) };
-        let mut enc = Vec::with_capacity(c.enc_layers);
-        for i in 0..c.enc_layers {
+        let enc_layer = |i: usize| -> Result<EncLayer> {
             let p = format!("enc_layers.{i}");
-            enc.push(EncLayer {
+            Ok(EncLayer {
                 self_norm: norm(&format!("{p}.self_norm.weight"), d)?,
                 self_post: norm(&format!("{p}.self_post_norm.weight"), d)?,
                 attn: Attn::load(w, &format!("{p}.self_attn"), c, c.enc_kv_heads, i > 0)?,
@@ -643,12 +640,11 @@ impl Net {
                     out: Lin::load(w, &format!("{p}.ple_block.out_proj"), d, c.ple_dim, g)?,
                     scale: norm(&format!("{p}.ple_block.layer_scale"), d)?,
                 },
-            });
-        }
-        let mut dec = Vec::with_capacity(c.dec_layers);
-        for i in 0..c.dec_layers {
+            })
+        };
+        let dec_layer = |i: usize| -> Result<DecLayer> {
             let p = format!("dec_layers.{i}");
-            dec.push(DecLayer {
+            Ok(DecLayer {
                 self_norm: norm(&format!("{p}.self_norm.weight"), d)?,
                 self_post: norm(&format!("{p}.self_post_norm.weight"), d)?,
                 attn: Attn::load(w, &format!("{p}.self_attn"), c, c.dec_kv_heads, i > 0)?,
@@ -658,8 +654,38 @@ impl Net {
                 ffn_norm: norm(&format!("{p}.ffn_norm.weight"), d)?,
                 ffn_post: norm(&format!("{p}.ffn_post_norm.weight"), d)?,
                 ffn: Ffn::load(w, &format!("{p}.ffn"), c, i < c.dec_first_dense, c.top_k)?,
+            })
+        };
+        let (enc, dec, head) = std::thread::scope(|sc| {
+            let enc: Vec<_> = (0..c.enc_layers)
+                .map(|i| sc.spawn(move || enc_layer(i)))
+                .collect();
+            let dec: Vec<_> = (0..c.dec_layers)
+                .map(|i| sc.spawn(move || dec_layer(i)))
+                .collect();
+            let head = sc.spawn(|| -> Result<Linear8> {
+                let (hq, hshape) = w.i8_any("lm_head.q8")?;
+                ensure!(hshape == [v, d], "lm_head.q8 is {hshape:?}");
+                let hs = w.f32("lm_head.scale", &[v])?;
+                Ok(Linear8::new(isa, hq, hs, None, v, d, 1.0))
             });
-        }
+            let join = |h: std::thread::ScopedJoinHandle<'_, Result<EncLayer>>| {
+                h.join()
+                    .map_err(|_| anyhow::anyhow!("a layer's load panicked"))?
+            };
+            let enc: Result<Vec<EncLayer>> = enc.into_iter().map(join).collect();
+            let dec: Result<Vec<DecLayer>> = dec
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .map_err(|_| anyhow::anyhow!("a layer's load panicked"))?
+                })
+                .collect();
+            let head = head
+                .join()
+                .map_err(|_| anyhow::anyhow!("the head's load panicked"))?;
+            Ok::<_, anyhow::Error>((enc?, dec?, head?))
+        })?;
         let logits = w.f32("enc_mem_logits", &[c.dec_layers, c.enc_layers - 1])?;
         let mut mem_weights = Vec::with_capacity(logits.len());
         for row in logits.chunks_exact(c.enc_layers - 1) {
@@ -673,10 +699,6 @@ impl Net {
             .iter()
             .map(|x| x.tanh())
             .collect();
-        let (hq, hshape) = w.i8_any("lm_head.q8")?;
-        ensure!(hshape == [v, d], "lm_head.q8 is {hshape:?}");
-        let hs = w.f32("lm_head.scale", &[v])?;
-        let head = Linear8::new(isa, hq, hs, None, v, d, 1.0);
         let positions = c.max_src_len.max(c.max_tgt_len) + 32;
         Ok(Self {
             isa,
