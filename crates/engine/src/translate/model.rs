@@ -1,7 +1,9 @@
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{ensure, Context, Result};
 
+use super::workers::Workers;
 use crate::group_q::{GroupScratch, GroupWeights};
 use crate::moe_op::{detect_isa, Isa};
 use crate::pipeline::ar_native::{map, parse_safetensors, LinScratch, Linear8, Weights};
@@ -152,6 +154,29 @@ impl Lin {
             Lin::Q4(w) => w.n(),
             Lin::F(_, n, _) => *n,
         }
+    }
+
+    fn forward_par(&self, x: &[f32], rows: usize, y: &mut Vec<f32>, w: &Workers) {
+        let parts = w.threads().min(rows / 8);
+        if parts <= 1 {
+            let mut s = GroupScratch::default();
+            return self.forward(x, rows, y, &mut s);
+        }
+        let (n, k) = (self.n(), x.len() / rows);
+        let per = rows.div_ceil(parts);
+        y.clear();
+        y.resize(rows * n, 0.0);
+        let chunks: Vec<Mutex<&mut [f32]>> = y.chunks_mut(per * n).map(Mutex::new).collect();
+        w.run(chunks.len(), &|i| {
+            let (r0, r1) = (i * per, ((i + 1) * per).min(rows));
+            let mut out = Vec::new();
+            let mut s = GroupScratch::default();
+            self.forward(&x[r0 * k..r1 * k], r1 - r0, &mut out, &mut s);
+            chunks[i]
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .copy_from_slice(&out);
+        });
     }
 
     fn forward(&self, x: &[f32], rows: usize, y: &mut Vec<f32>, s: &mut GroupScratch) {
@@ -307,10 +332,10 @@ impl Attn {
         v: &[f32],
         tq: usize,
         tk: usize,
-        s: &mut GroupScratch,
+        w: &Workers,
     ) -> Vec<f32> {
         let kvs = vec![(k, v); tq];
-        self.attend_rows(h, q, &kvs, tk, s)
+        self.attend_rows(h, q, &kvs, tk, w)
     }
 
     fn attend_rows(
@@ -319,44 +344,56 @@ impl Attn {
         q: &[f32],
         kvs: &[(&[f32], &[f32])],
         tk: usize,
-        s: &mut GroupScratch,
+        w: &Workers,
     ) -> Vec<f32> {
         let (heads, kv, hd) = (self.heads, self.kv, self.hd);
         let tq = kvs.len();
         let rep = heads / kv;
         let scale = 1.0 / (hd as f32).sqrt();
         let mut gate = Vec::new();
-        self.gate.forward(h, tq, &mut gate, s);
-        let mut out = vec![0f32; tq * heads * hd];
-        let mut p = vec![0f32; tk];
-        for (t, &(k, v)) in kvs.iter().enumerate() {
-            for hh in 0..heads {
-                let kh = hh / rep;
-                let qv = &q[(t * heads + hh) * hd..(t * heads + hh + 1) * hd];
-                let mut m = f32::NEG_INFINITY;
-                for j in 0..tk {
-                    let sc = dot(qv, &k[(j * kv + kh) * hd..(j * kv + kh + 1) * hd]) * scale;
-                    p[j] = sc;
-                    m = m.max(sc);
-                }
-                let mut sum = 0.0;
-                for x in p.iter_mut().take(tk) {
-                    *x = (*x - m).exp();
-                    sum += *x;
-                }
-                let gt = 2.0 * sigmoid(gate[t * heads + hh]) / sum;
-                let o = &mut out[(t * heads + hh) * hd..(t * heads + hh + 1) * hd];
-                for j in 0..tk {
-                    let pj = p[j] * gt;
-                    let vr = &v[(j * kv + kh) * hd..(j * kv + kh + 1) * hd];
-                    for (a, b) in o.iter_mut().zip(vr) {
-                        *a += pj * b;
+        self.gate.forward_par(h, tq, &mut gate, w);
+        let mut all = vec![0f32; tq * heads * hd];
+        let per = if tq >= 8 {
+            tq.div_ceil(w.threads())
+        } else {
+            tq
+        };
+        let chunks: Vec<Mutex<&mut [f32]>> =
+            all.chunks_mut(per * heads * hd).map(Mutex::new).collect();
+        w.run(chunks.len(), &|ci| {
+            let mut out = chunks[ci].lock().unwrap_or_else(PoisonError::into_inner);
+            let mut p = vec![0f32; tk];
+            for (lt, t) in (ci * per..((ci + 1) * per).min(tq)).enumerate() {
+                let (k, v) = kvs[t];
+                for hh in 0..heads {
+                    let kh = hh / rep;
+                    let qv = &q[(t * heads + hh) * hd..(t * heads + hh + 1) * hd];
+                    let mut m = f32::NEG_INFINITY;
+                    for j in 0..tk {
+                        let sc = dot(qv, &k[(j * kv + kh) * hd..(j * kv + kh + 1) * hd]) * scale;
+                        p[j] = sc;
+                        m = m.max(sc);
+                    }
+                    let mut sum = 0.0;
+                    for x in p.iter_mut().take(tk) {
+                        *x = (*x - m).exp();
+                        sum += *x;
+                    }
+                    let gt = 2.0 * sigmoid(gate[t * heads + hh]) / sum;
+                    let o = &mut out[(lt * heads + hh) * hd..(lt * heads + hh + 1) * hd];
+                    for j in 0..tk {
+                        let pj = p[j] * gt;
+                        let vr = &v[(j * kv + kh) * hd..(j * kv + kh + 1) * hd];
+                        for (a, b) in o.iter_mut().zip(vr) {
+                            *a += pj * b;
+                        }
                     }
                 }
             }
-        }
+        });
+        drop(chunks);
         let mut y = Vec::new();
-        self.o.forward(&out, tq, &mut y, s);
+        self.o.forward_par(&all, tq, &mut y, w);
         y
     }
 }
@@ -396,6 +433,17 @@ fn swiglu(
         *p = silu(*p) * q;
     }
     down.forward(&a, rows, &mut y, s);
+    y
+}
+
+fn swiglu_par(gate: &Lin, up: &Lin, down: &Lin, x: &[f32], rows: usize, w: &Workers) -> Vec<f32> {
+    let (mut a, mut b, mut y) = (Vec::new(), Vec::new(), Vec::new());
+    gate.forward_par(x, rows, &mut a, w);
+    up.forward_par(x, rows, &mut b, w);
+    for (p, q) in a.iter_mut().zip(&b) {
+        *p = silu(*p) * q;
+    }
+    down.forward_par(&a, rows, &mut y, w);
     y
 }
 
@@ -456,16 +504,9 @@ impl Ffn {
         })
     }
 
-    fn forward(
-        &self,
-        x: &[f32],
-        rows: usize,
-        d: usize,
-        scaling: f32,
-        s: &mut GroupScratch,
-    ) -> Vec<f32> {
+    fn forward(&self, x: &[f32], rows: usize, d: usize, scaling: f32, w: &Workers) -> Vec<f32> {
         match self {
-            Ffn::Dense { gate, up, down } => swiglu(gate, up, down, x, rows, s),
+            Ffn::Dense { gate, up, down } => swiglu_par(gate, up, down, x, rows, w),
             Ffn::Moe {
                 router,
                 bias,
@@ -473,7 +514,6 @@ impl Ffn {
                 shared,
                 top_k,
             } => {
-                let mut y = swiglu(&shared.0, &shared.1, &shared.2, x, rows, s);
                 let e = experts.len();
                 let mut chosen: Vec<Vec<(usize, f32)>> = vec![Vec::new(); e];
                 for r in 0..rows {
@@ -495,31 +535,44 @@ impl Ffn {
                     }
                 }
                 let f = experts.first().map_or(0, |x| x.down.k());
-                let (mut xin, mut gu, mut act, mut out) =
-                    (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-                for (j, rows_j) in chosen.iter().enumerate() {
-                    if rows_j.is_empty() {
-                        continue;
-                    }
-                    let n = rows_j.len();
-                    xin.clear();
-                    for &(r, _) in rows_j {
-                        xin.extend_from_slice(&x[r * d..(r + 1) * d]);
-                    }
-                    gu.clear();
-                    gu.resize(n * 2 * f, 0.0);
-                    experts[j].gate_up.forward_bias(&xin, &mut gu, None, s);
-                    act.clear();
-                    for t in 0..n {
-                        let row = &gu[t * 2 * f..(t + 1) * 2 * f];
-                        for i in 0..f {
-                            act.push(silu(row[i]) * row[f + i]);
+                let active: Vec<usize> = (0..e).filter(|&j| !chosen[j].is_empty()).collect();
+                let outs: Vec<Mutex<Vec<f32>>> =
+                    (0..=active.len()).map(|_| Mutex::new(Vec::new())).collect();
+                w.run(active.len() + 1, &|task| {
+                    let mut s = GroupScratch::default();
+                    let result = if task == 0 {
+                        swiglu(&shared.0, &shared.1, &shared.2, x, rows, &mut s)
+                    } else {
+                        let j = active[task - 1];
+                        let rows_j = &chosen[j];
+                        let n = rows_j.len();
+                        let mut xin = Vec::with_capacity(n * d);
+                        for &(r, _) in rows_j {
+                            xin.extend_from_slice(&x[r * d..(r + 1) * d]);
                         }
-                    }
-                    out.clear();
-                    out.resize(n * d, 0.0);
-                    experts[j].down.forward_bias(&act, &mut out, None, s);
-                    for (t, &(r, wt)) in rows_j.iter().enumerate() {
+                        let mut gu = vec![0f32; n * 2 * f];
+                        experts[j].gate_up.forward_bias(&xin, &mut gu, None, &mut s);
+                        let mut act = Vec::with_capacity(n * f);
+                        for t in 0..n {
+                            let row = &gu[t * 2 * f..(t + 1) * 2 * f];
+                            for i in 0..f {
+                                act.push(silu(row[i]) * row[f + i]);
+                            }
+                        }
+                        let mut out = vec![0f32; n * d];
+                        experts[j].down.forward_bias(&act, &mut out, None, &mut s);
+                        out
+                    };
+                    *outs[task].lock().unwrap_or_else(PoisonError::into_inner) = result;
+                });
+                let mut outs: Vec<Vec<f32>> = outs
+                    .into_iter()
+                    .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
+                    .collect();
+                let mut y = std::mem::take(&mut outs[0]);
+                for (task, &j) in active.iter().enumerate() {
+                    let out = &outs[task + 1];
+                    for (t, &(r, wt)) in chosen[j].iter().enumerate() {
                         for (a, b) in y[r * d..(r + 1) * d]
                             .iter_mut()
                             .zip(&out[t * d..(t + 1) * d])
@@ -563,6 +616,8 @@ struct DecLayer {
     ffn: Ffn,
 }
 
+type HeadParts = Vec<(Linear8, usize, usize)>;
+
 pub struct Model {
     pub config: Config,
     data: memmap2::Mmap,
@@ -582,9 +637,10 @@ struct Net {
     mem_gate: Vec<f32>,
     dec: Vec<DecLayer>,
     dec_norm: Vec<f32>,
-    head: Linear8,
+    heads: HeadParts,
     head_ids: Vec<u32>,
     rope: Rope,
+    workers: Workers,
 }
 
 pub struct Memory {
@@ -602,7 +658,7 @@ impl Model {
         let (config, w) =
             parse_safetensors(&data, FORMAT).with_context(|| format!("{}", path.display()))?;
         let c: Config = serde_json::from_str(&config).context("config")?;
-        let net = Net::load(&c, &w, &data, outputs)?;
+        let net = Net::load(&c, &w, &data, outputs, Workers::for_this_machine())?;
         drop(w);
         Ok(Self {
             config: c,
@@ -645,7 +701,14 @@ impl Model {
 }
 
 impl Net {
-    fn load(c: &Config, w: &Weights, base: &[u8], outputs: Option<&[u32]>) -> Result<Self> {
+    fn load(
+        c: &Config,
+        w: &Weights,
+        base: &[u8],
+        outputs: Option<&[u32]>,
+        workers: Workers,
+    ) -> Result<Self> {
+        let parts = workers.threads().max(1);
         let (d, g, v) = (c.d_model, c.group, c.vocab);
         ensure!(
             c.heads.is_multiple_of(c.enc_kv_heads)
@@ -698,7 +761,7 @@ impl Net {
             let dec: Vec<_> = (0..c.dec_layers)
                 .map(|i| sc.spawn(move || dec_layer(i)))
                 .collect();
-            let head = sc.spawn(|| -> Result<(Linear8, Vec<u32>)> {
+            let head = sc.spawn(|| -> Result<(HeadParts, Vec<u32>)> {
                 let (hq, hshape) = w.i8_any("lm_head.q8")?;
                 ensure!(hshape == [v, d], "lm_head.q8 is {hshape:?}");
                 let hs = w.f32("lm_head.scale", &[v])?;
@@ -710,13 +773,19 @@ impl Net {
                     ids.contains(&c.eos_id),
                     "the outputs leave out the end of sentence"
                 );
-                let mut q = Vec::with_capacity(ids.len() * d);
-                let mut sc = Vec::with_capacity(ids.len());
-                for &i in &ids {
-                    q.extend_from_slice(&hq[i as usize * d..(i as usize + 1) * d]);
-                    sc.push(hs[i as usize]);
+                let per = ids.len().div_ceil(parts).div_ceil(16) * 16;
+                let mut heads = Vec::new();
+                for (pi, part) in ids.chunks(per).enumerate() {
+                    let mut q = Vec::with_capacity(part.len() * d);
+                    let mut sc = Vec::with_capacity(part.len());
+                    for &i in part {
+                        q.extend_from_slice(&hq[i as usize * d..(i as usize + 1) * d]);
+                        sc.push(hs[i as usize]);
+                    }
+                    let lin = Linear8::new(isa, &q, &sc, None, part.len(), d, 1.0);
+                    heads.push((lin, pi * per, part.len()));
                 }
-                Ok((Linear8::new(isa, &q, &sc, None, ids.len(), d, 1.0), ids))
+                Ok((heads, ids))
             });
             let join = |h: std::thread::ScopedJoinHandle<'_, Result<EncLayer>>| {
                 h.join()
@@ -735,7 +804,7 @@ impl Net {
                 .map_err(|_| anyhow::anyhow!("the head's load panicked"))?;
             Ok::<_, anyhow::Error>((enc?, dec?, head?))
         })?;
-        let (head, head_ids) = head;
+        let (heads, head_ids) = head;
         let logits = w.f32("enc_mem_logits", &[c.dec_layers, c.enc_layers - 1])?;
         let mut mem_weights = Vec::with_capacity(logits.len());
         for row in logits.chunks_exact(c.enc_layers - 1) {
@@ -770,9 +839,10 @@ impl Net {
             mem_gate,
             dec,
             dec_norm: norm("dec_norm.weight", d)?,
-            head,
+            heads,
             head_ids,
             rope: Rope::new(c.head_dim, positions, c.rope_theta),
+            workers,
         })
     }
 
@@ -784,7 +854,7 @@ impl Net {
             t + 32 <= self.rope.cos.len() / self.rope.half,
             "source of {t} tokens too long"
         );
-        let mut s = GroupScratch::default();
+        let wk = &self.workers;
         let mut raw = vec![0f32; t * d];
         let emb_scale = (d as f32).sqrt();
         for (r, &id) in ids.iter().enumerate() {
@@ -797,7 +867,7 @@ impl Net {
         let pd = c.ple_dim;
         let pw = c.enc_layers * pd;
         let mut ple = Vec::new();
-        self.base_proj.forward(&raw, t, &mut ple, &mut s);
+        self.base_proj.forward_par(&raw, t, &mut ple, wk);
         rms_norm(&mut ple, &self.base_norm, eps);
         let mut row = vec![0f32; pw];
         let half = std::f32::consts::FRAC_1_SQRT_2;
@@ -814,9 +884,9 @@ impl Net {
             let a = &layer.attn;
             let h = normed(&x, &layer.self_norm, eps);
             let (mut q, mut k, mut v) = (Vec::new(), Vec::new(), Vec::new());
-            a.q.forward(&h, t, &mut q, &mut s);
-            a.k.forward(&h, t, &mut k, &mut s);
-            a.v.forward(&h, t, &mut v, &mut s);
+            a.q.forward_par(&h, t, &mut q, wk);
+            a.k.forward_par(&h, t, &mut k, wk);
+            a.v.forward_par(&h, t, &mut v, wk);
             rms_norm(&mut q, &a.q_norm, eps);
             rms_norm(&mut k, &a.k_norm, eps);
             if i == 0 {
@@ -836,14 +906,14 @@ impl Net {
                         .apply(&mut k[(r * a.kv + hh) * hd..(r * a.kv + hh + 1) * hd], r);
                 }
             }
-            let mut o = a.attend(&h, &q, &k, &v, t, t, &mut s);
+            let mut o = a.attend(&h, &q, &k, &v, t, t, wk);
             add_normed(&mut x, &mut o, &layer.self_post, eps);
             let h = normed(&x, &layer.ffn_norm, eps);
-            let mut f = layer.ffn.forward(&h, t, d, c.routed_scaling, &mut s);
+            let mut f = layer.ffn.forward(&h, t, d, c.routed_scaling, wk);
             add_normed(&mut x, &mut f, &layer.ffn_post, eps);
             let h = normed(&x, &layer.ple.pre_norm, eps);
             let mut g = Vec::new();
-            layer.ple.inp.forward(&h, t, &mut g, &mut s);
+            layer.ple.inp.forward_par(&h, t, &mut g, wk);
             for r in 0..t {
                 let pl = &ple[r * pw + i * pd..r * pw + (i + 1) * pd];
                 for (a, b) in g[r * pd..(r + 1) * pd].iter_mut().zip(pl) {
@@ -851,7 +921,7 @@ impl Net {
                 }
             }
             let mut y = Vec::new();
-            layer.ple.out.forward(&g, t, &mut y, &mut s);
+            layer.ple.out.forward_par(&g, t, &mut y, wk);
             for r in 0..t {
                 for ((a, b), sc) in x[r * d..(r + 1) * d]
                     .iter_mut()
@@ -881,8 +951,8 @@ impl Net {
             }
             let ca = &layer.cross;
             let (mut k, mut v) = (Vec::new(), Vec::new());
-            ca.k.forward(&mem, t, &mut k, &mut s);
-            ca.v.forward(&mem, t, &mut v, &mut s);
+            ca.k.forward_par(&mem, t, &mut k, wk);
+            ca.v.forward_par(&mem, t, &mut v, wk);
             rms_norm(&mut k, &ca.k_norm, eps);
             cross.push((k, v));
         }
@@ -899,9 +969,8 @@ impl Net {
         pos: usize,
         caches: &mut [Vec<(Vec<f32>, Vec<f32>)>],
         s: &mut GroupScratch,
-        ls: &mut LinScratch,
-        logits: &mut Vec<f32>,
-    ) {
+    ) -> Vec<f32> {
+        let wk = &self.workers;
         let (d, hd, eps) = (c.d_model, c.head_dim, c.norm_eps);
         let rows = toks.len();
         let emb_scale = (d as f32).sqrt();
@@ -948,7 +1017,7 @@ impl Net {
                 .iter()
                 .map(|c| (c[i].0.as_slice(), c[i].1.as_slice()))
                 .collect();
-            let mut o = a.attend_rows(&h, &q, &kvs, pos + 1, s);
+            let mut o = a.attend_rows(&h, &q, &kvs, pos + 1, wk);
             add_normed(&mut x, &mut o, &layer.self_post, eps);
             let ca = &layer.cross;
             let h = normed(&x, &layer.cross_norm, eps);
@@ -956,14 +1025,71 @@ impl Net {
             ca.q.forward(&h, rows, &mut q, s);
             rms_norm(&mut q, &ca.q_norm, eps);
             let (mk, mv) = &memory.cross[i];
-            let mut o = ca.attend(&h, &q, mk, mv, rows, memory.len, s);
+            let mut o = ca.attend(&h, &q, mk, mv, rows, memory.len, wk);
             add_normed(&mut x, &mut o, &layer.cross_post, eps);
             let h = normed(&x, &layer.ffn_norm, eps);
-            let mut f = layer.ffn.forward(&h, rows, d, c.routed_scaling, s);
+            let mut f = layer.ffn.forward(&h, rows, d, c.routed_scaling, wk);
             add_normed(&mut x, &mut f, &layer.ffn_post, eps);
         }
         rms_norm(&mut x, &self.dec_norm, eps);
-        self.head.forward(self.isa, &x, rows, logits, ls);
+        x
+    }
+
+    fn head_top(
+        &self,
+        x: &[f32],
+        rows: usize,
+        k: usize,
+        cap: f32,
+        lse: bool,
+    ) -> Vec<(Vec<(f32, u32)>, f32)> {
+        type Part = Vec<(Vec<(f32, u32)>, f32)>;
+        let parts: Vec<Mutex<Part>> = (0..self.heads.len())
+            .map(|_| Mutex::new(Vec::new()))
+            .collect();
+        self.workers.run(self.heads.len(), &|pi| {
+            let (lin, start, n) = &self.heads[pi];
+            let mut y = Vec::new();
+            let mut ls = LinScratch::default();
+            lin.forward(self.isa, x, rows, &mut y, &mut ls);
+            let mut got = Vec::with_capacity(rows);
+            for r in 0..rows {
+                let row = &y[r * n..(r + 1) * n];
+                let mut top = Vec::new();
+                top_of(row, k, &mut top);
+                for t in top.iter_mut() {
+                    t.1 += *start as u32;
+                }
+                got.push((top, if lse { capped_lse(row, cap) } else { 0.0 }));
+            }
+            *parts[pi].lock().unwrap_or_else(PoisonError::into_inner) = got;
+        });
+        let parts: Vec<Part> = parts
+            .into_iter()
+            .map(|m| m.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .collect();
+        (0..rows)
+            .map(|r| {
+                let mut top: Vec<(f32, u32)> =
+                    parts.iter().flat_map(|p| p[r].0.iter().copied()).collect();
+                top.sort_by(|a, b| {
+                    b.0.partial_cmp(&a.0)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .then(a.1.cmp(&b.1))
+                });
+                top.truncate(k);
+                let m = parts
+                    .iter()
+                    .map(|p| p[r].1)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let total = if lse && m.is_finite() {
+                    m + parts.iter().map(|p| (p[r].1 - m).exp()).sum::<f32>().ln()
+                } else {
+                    0.0
+                };
+                (top, total)
+            })
+            .collect()
     }
 
     fn limit(&self, max_new: usize) -> usize {
@@ -972,34 +1098,13 @@ impl Net {
 
     fn greedy(&self, c: &Config, data: &[u8], memory: &Memory, max_new: usize) -> Vec<u32> {
         let mut s = GroupScratch::default();
-        let mut ls = LinScratch::default();
         let mut caches = vec![vec![(Vec::new(), Vec::new()); self.dec.len()]];
         let mut tok = c.bos_id;
         let mut out = Vec::new();
-        let mut logits = Vec::new();
         for pos in 0..self.limit(max_new) {
-            self.step(
-                c,
-                data,
-                memory,
-                &[tok],
-                pos,
-                &mut caches,
-                &mut s,
-                &mut ls,
-                &mut logits,
-            );
-            let next = self.head_ids[logits
-                .iter()
-                .enumerate()
-                .fold((0usize, f32::NEG_INFINITY), |b, (i, &v)| {
-                    if v > b.1 {
-                        (i, v)
-                    } else {
-                        b
-                    }
-                })
-                .0];
+            let x = self.step(c, data, memory, &[tok], pos, &mut caches, &mut s);
+            let tops = self.head_top(&x, 1, 1, c.logit_softcap, false);
+            let next = self.head_ids[tops[0].0[0].1 as usize];
             if next == c.eos_id {
                 break;
             }
@@ -1022,9 +1127,7 @@ impl Net {
         if width <= 1 {
             return self.greedy(c, data, memory, max_new);
         }
-        let vocab = self.head_ids.len();
         let mut s = GroupScratch::default();
-        let mut ls = LinScratch::default();
         let mut caches = vec![vec![(Vec::new(), Vec::new()); self.dec.len()]; width];
         let mut toks = vec![c.bos_id; width];
         let mut scores = vec![-1e9f32; width];
@@ -1032,21 +1135,10 @@ impl Net {
         let mut finished = vec![false; width];
         let mut lengths = vec![0usize; width];
         let mut seqs: Vec<Vec<u32>> = vec![Vec::new(); width];
-        let mut logits = Vec::new();
         let mut cands: Vec<(f32, usize, u32)> = Vec::new();
-        let mut top: Vec<(f32, u32)> = Vec::new();
         for pos in 0..self.limit(max_new) {
-            self.step(
-                c,
-                data,
-                memory,
-                &toks,
-                pos,
-                &mut caches,
-                &mut s,
-                &mut ls,
-                &mut logits,
-            );
+            let x = self.step(c, data, memory, &toks, pos, &mut caches, &mut s);
+            let tops = self.head_top(&x, width, width, c.logit_softcap, true);
             cands.clear();
             for b in 0..width {
                 if pos == 0 && b > 0 {
@@ -1056,11 +1148,9 @@ impl Net {
                     cands.push((scores[b], b, c.pad_id));
                     continue;
                 }
-                let row = &mut logits[b * vocab..(b + 1) * vocab];
-                softcap(row, c.logit_softcap);
-                let lse = crate::pipeline::lse::row(row);
-                top_of(row, width, &mut top);
-                for &(v, t) in &top {
+                let (top, lse) = &tops[b];
+                for &(v, t) in top {
+                    let v = capped(v, c.logit_softcap);
                     cands.push((scores[b] + v - lse, b, self.head_ids[t as usize]));
                 }
             }
@@ -1118,15 +1208,59 @@ impl Net {
     }
 }
 
-fn softcap(row: &mut [f32], cap: f32) {
+fn capped(v: f32, cap: f32) -> f32 {
     if cap <= 0.0 {
-        return;
+        return v;
     }
+    let e = crate::pipeline::lse::exp(v * (2.0 / cap));
+    cap * (1.0 - 2.0 / (e + 1.0))
+}
+
+fn capped_lse(row: &[f32], cap: f32) -> f32 {
+    if cap <= 0.0 {
+        return crate::pipeline::lse::row(row);
+    }
+    let m = capped(crate::pipeline::lse::max(row), cap);
+    #[cfg(target_arch = "x86_64")]
+    {
+        if crate::cpu::avx512() {
+            return unsafe { capped_sum_avx512(row, cap, m) }.ln() + m;
+        }
+        if crate::cpu::avx2() {
+            return unsafe { capped_sum_avx2(row, cap, m) }.ln() + m;
+        }
+    }
+    capped_sum(row, cap, m).ln() + m
+}
+
+#[inline(always)]
+fn capped_sum(row: &[f32], cap: f32, m: f32) -> f32 {
     let inv = 2.0 / cap;
-    for v in row.iter_mut() {
-        let e = crate::pipeline::lse::exp(*v * inv);
-        *v = cap * (1.0 - 2.0 / (e + 1.0));
+    let term = |x: f32| {
+        let e = crate::pipeline::lse::exp(x * inv);
+        crate::pipeline::lse::exp(cap * (1.0 - 2.0 / (e + 1.0)) - m)
+    };
+    let mut acc = [0f32; 16];
+    let chunks = row.chunks_exact(16);
+    let tail = chunks.remainder();
+    for c in chunks {
+        for i in 0..16 {
+            acc[i] += term(c[i]);
+        }
     }
+    acc.iter().sum::<f32>() + tail.iter().map(|&x| term(x)).sum::<f32>()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn capped_sum_avx512(row: &[f32], cap: f32, m: f32) -> f32 {
+    capped_sum(row, cap, m)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn capped_sum_avx2(row: &[f32], cap: f32, m: f32) -> f32 {
+    capped_sum(row, cap, m)
 }
 
 fn top_of(row: &[f32], k: usize, out: &mut Vec<(f32, u32)>) {

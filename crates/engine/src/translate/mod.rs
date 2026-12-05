@@ -1,5 +1,6 @@
 pub mod model;
 pub mod spm;
+pub mod workers;
 
 use std::path::Path;
 
