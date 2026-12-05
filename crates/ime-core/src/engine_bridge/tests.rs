@@ -17,6 +17,8 @@ struct MockState {
     /// What `analyze` answers for a text (none: no analyzer).
     analyses: RefCell<HashMap<String, Vec<crate::engine_client::Word>>>,
     asked: RefCell<Vec<crate::engine_client::AnalyzeRequest>>,
+    translations: RefCell<HashMap<String, String>>,
+    translated: RefCell<Vec<String>>,
     /// Readings answered as soon as they are dispatched, within the
     /// wait of Enter (`wait_latest`).
     answers: RefCell<HashMap<String, Vec<String>>>,
@@ -129,6 +131,10 @@ impl EngineClient for MockClient {
         self.state.asked.borrow_mut().extend_from_slice(texts);
         let a = self.state.analyses.borrow();
         texts.iter().map(|t| a.get(&t.text).cloned()).collect()
+    }
+    fn translate(&self, text: &str, _timeout: std::time::Duration) -> Option<String> {
+        self.state.translated.borrow_mut().push(text.to_string());
+        self.state.translations.borrow().get(text).cloned()
     }
 }
 
@@ -3493,6 +3499,50 @@ fn function_keys_convert_the_composition_to_a_form() {
     assert!(!bridge.is_active());
     // nothing composed: left to the app
     assert!(!bridge.handle_convert_to(Form::Katakana).consumed);
+}
+
+#[test]
+fn the_translate_key_shows_the_conversion_in_english_for_enter_to_commit() {
+    let (mut bridge, mock) = bridge_with_mock();
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("傘の".into(), "of the umbrella".into());
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_translate();
+    assert!(out.consumed);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("of the umbrella"));
+    assert_eq!(mock.state.translated.borrow().as_slice(), ["傘の"]);
+    assert_eq!(bridge.shown_form(), Some(Form::English));
+    assert!(bridge.handle_translate().actions.is_empty());
+    assert_eq!(mock.state.translated.borrow().len(), 1);
+    let out = bridge.handle_escape();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("かさの"));
+    bridge.handle_space();
+    bridge.handle_down();
+    let out = bridge.handle_translate();
+    assert!(out.consumed);
+    assert_eq!(
+        mock.state.translated.borrow().last().map(String::as_str),
+        Some("笠の")
+    );
+    assert!(out
+        .actions
+        .iter()
+        .any(|a| matches!(a, Action::Status { text } if text == "英訳できませんでした")));
+    assert_eq!(bridge.shown_form(), None);
+    let out = bridge.handle_up();
+    assert!(out.consumed);
+    let out = bridge.handle_translate();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("of the umbrella"));
+    assert_eq!(
+        commits(&bridge.handle_enter().actions),
+        vec!["of the umbrella"]
+    );
+    assert!(!bridge.is_active());
+    assert!(!bridge.handle_translate().consumed);
 }
 
 #[test]

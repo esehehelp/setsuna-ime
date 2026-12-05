@@ -1153,6 +1153,68 @@ impl EngineBridge {
         consumed(actions)
     }
 
+    pub fn handle_translate(&mut self) -> KeyOutcome {
+        self.finish_list_now(true);
+        let live = self.comp.list_reading == self.composing.live_reading();
+        let source = match &self.phase {
+            Phase::Empty => return not_consumed(),
+            Phase::Alphabet { buffer } => buffer.clone(),
+            Phase::Converting { seg: Some(s), .. } => s.text(),
+            Phase::Converting { .. } if self.shown_form() == Some(Form::English) => {
+                return consumed(Vec::new());
+            }
+            Phase::Converting {
+                candidates,
+                selected,
+                ..
+            } => candidates.get(*selected).cloned().unwrap_or_default(),
+            Phase::Composing { candidates } => match candidates.first() {
+                Some(top) if live => top.clone(),
+                _ => self.composing.kana_reading(),
+            },
+        };
+        if source.trim().is_empty() {
+            return consumed(Vec::new());
+        }
+        let translation = self
+            .client
+            .as_ref()
+            .and_then(|c| c.translate(&source, super::state::TRANSLATE_WAIT));
+        let Some(text) = translation else {
+            return consumed(vec![Action::Status {
+                text: "英訳できませんでした".to_string(),
+            }]);
+        };
+        if let Phase::Alphabet { buffer } = &self.phase {
+            let buffer = buffer.clone();
+            self.composing.reset();
+            for c in buffer.chars() {
+                self.composing.input_char(c);
+            }
+        }
+        let list = if live {
+            self.current_list()
+        } else {
+            Vec::new()
+        };
+        if !live {
+            self.comp.list_reading.clear();
+        }
+        self.comp.seg_requests.clear();
+        self.comp.form = Some(FormShown {
+            form: Form::English,
+            case: 0,
+            text: text.clone(),
+            list,
+        });
+        self.phase = Phase::Converting {
+            candidates: vec![text.clone()],
+            selected: 0,
+            seg: None,
+        };
+        consumed(vec![Action::HideCandidates, Action::UpdatePreedit { text }])
+    }
+
     /// The candidates of the whole reading the screen holds: the typing
     /// phase's, or the open list's when it is not provisional.
     pub(super) fn current_list(&self) -> Vec<String> {
@@ -1659,7 +1721,7 @@ impl EngineBridge {
             self.composing.reset();
             String::new()
         };
-        if external {
+        if external || self.shown_form() == Some(Form::English) {
             self.ctx.last_commit.clear();
         } else {
             self.record_commit(&reading, &text);

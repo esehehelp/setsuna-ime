@@ -138,4 +138,9 @@ pub trait EngineClient {
         let _ = (texts, timeout);
         None
     }
+
+    fn translate(&self, text: &str, timeout: std::time::Duration) -> Option<String> {
+        let _ = (text, timeout);
+        None
+    }
 }

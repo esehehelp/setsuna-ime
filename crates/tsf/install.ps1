@@ -119,6 +119,7 @@ param(
     # engine reads each reading with it first, one with a slip converted as
     # it reads it.
     [string]$Corrector,
+    [string]$Translator,
     # Without -Manifest: do not download the lexicon and the analyzer.
     [Parameter(ParameterSetName = 'Download')]
     [switch]$NoDictionaries,
@@ -872,6 +873,25 @@ if ($Corrector) {
     }
     Write-Log INFO "using reading corrector: $Corrector"
 }
+$TranslatorFiles = @()
+if ($Translator) {
+    $Translator = Resolve-Path-Safe $Translator
+    if (-not (Test-Path -LiteralPath $Translator)) {
+        Write-Log ERROR "translator manifest not found: $Translator"; exit 30
+    }
+    $TranslatorJson = Get-Content -LiteralPath $Translator -Raw -Encoding UTF8 | ConvertFrom-Json
+    $TranslatorFiles = @(@($TranslatorJson.weights, $TranslatorJson.pieces) | Where-Object { $_ } | Select-Object -Unique)
+    if ($TranslatorFiles.Count -ne 2) {
+        Write-Log ERROR "translator manifest names no weights or pieces: $Translator"; exit 30
+    }
+    foreach ($f in $TranslatorFiles) {
+        Assert-InsideDir -Rel $f -Dir (Split-Path -Parent $Translator) -What 'translator manifest'
+        if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Translator) $f))) {
+            Write-Log ERROR "translator file not found: $f"; exit 30
+        }
+    }
+    Write-Log INFO "using translator: $Translator"
+}
 
 # One argument for Start-Process -ArgumentList, which joins them with spaces
 # as they are: quoted, and a trailing backslash doubled so that it does not
@@ -893,6 +913,7 @@ if (-not (Test-IsAdmin) -and -not $NoElevate) {
     if ($Lexicon) { $argv += @('-Lexicon', (Format-Argument $Lexicon)) }
     if ($Analyzer) { $argv += @('-Analyzer', (Format-Argument $Analyzer)) }
     if ($Corrector) { $argv += @('-Corrector', (Format-Argument $Corrector)) }
+    if ($Translator) { $argv += @('-Translator', (Format-Argument $Translator)) }
     if ($Force) { $argv += '-Force' }
     if ($PSBoundParameters.ContainsKey('InstallDir')) { $argv += @('-InstallDir', (Format-Argument $InstallDir)) }
     try {
@@ -1023,6 +1044,7 @@ $NamesInstalled = $null
 $LexiconInstalled = $null
 $AnalyzerInstalled = $null
 $CorrectorInstalled = $null
+$TranslatorInstalled = $null
 try {
     if ($MixedModel) {
         $MixedInstalled = Join-Path $InstallDir 'models\mixed'
@@ -1072,6 +1094,17 @@ try {
         }
         $CorrectorInstalled = Install-ArtifactFile -Source $Corrector -Destination (Join-Path $CorrectorDir (Split-Path -Leaf $Corrector))
     }
+    if ($Translator) {
+        $TranslatorSrcDir = Split-Path -Parent $Translator
+        $TranslatorName = (Split-Path -Leaf $Translator) -replace '\.manifest\.json$', ''
+        $TranslatorDir = Join-Path $InstallDir ('models\translator\' + $TranslatorName)
+        New-Item -ItemType Directory -Force -Path $TranslatorDir | Out-Null
+        foreach ($f in $TranslatorFiles) {
+            Assert-InsideDir -Rel $f -Dir $TranslatorDir -What 'translator manifest'
+            Install-ArtifactFile -Source (Join-Path $TranslatorSrcDir $f) -Destination (Join-Path $TranslatorDir $f) | Out-Null
+        }
+        $TranslatorInstalled = Install-ArtifactFile -Source $Translator -Destination (Join-Path $TranslatorDir (Split-Path -Leaf $Translator))
+    }
 } catch {
     Write-Log ERROR "copy failed (mixed input): $_"; exit 50
 }
@@ -1095,6 +1128,7 @@ $Installed = @(
 )
 if ($AnalyzerInstalled) { $Installed += "analyzer_manifest = $(ConvertTo-TomlPath $AnalyzerInstalled)" }
 if ($CorrectorInstalled) { $Installed += "corrector_manifest = $(ConvertTo-TomlPath $CorrectorInstalled)" }
+if ($TranslatorInstalled) { $Installed += "translator_manifest = $(ConvertTo-TomlPath $TranslatorInstalled)" }
 $Installed += '[frontend]'
 if ($MixedInstalled) { $Installed += "mixed_model = $(ConvertTo-TomlPath $MixedInstalled)" }
 if ($NamesInstalled) { $Installed += "name_dictionary_file = $(ConvertTo-TomlPath $NamesInstalled)" }
@@ -1214,7 +1248,7 @@ function Stop-ReplacedEngines {
 # (files-only installs, as the tests run them, leave the running ones be)
 if (-not $NoElevate) {
     try {
-        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled)
+        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled, $TranslatorInstalled)
     } catch {
         Write-Log WARN "could not stop the engines this install replaced: $_"
     }
@@ -1231,6 +1265,10 @@ $InstalledFiles += @($ArtifactFiles | ForEach-Object { Join-Path $ModelDstDir $_
 # the reading corrector's files, one by one (an earlier package's other file beside them goes)
 if ($CorrectorInstalled) {
     $InstalledFiles += @($CorrectorFiles | ForEach-Object { Join-Path (Split-Path -Parent $CorrectorInstalled) $_ })
+}
+if ($TranslatorInstalled) {
+    $InstalledFiles += @($TranslatorInstalled)
+    $InstalledFiles += @($TranslatorFiles | ForEach-Object { Join-Path (Split-Path -Parent $TranslatorInstalled) $_ })
 }
 try {
     Remove-StaleFiles -Keep $InstalledFiles -ConfigPath $ConfigPath

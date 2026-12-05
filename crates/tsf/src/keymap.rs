@@ -240,6 +240,31 @@ impl OnOffKeys {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct TranslateKeys {
+    keys: Vec<KeySpec>,
+}
+
+impl TranslateKeys {
+    pub fn from_config(f: &setsuna_core::config::FrontendCfg) -> (Self, Vec<String>) {
+        let mut keys = Vec::new();
+        let mut bad = Vec::new();
+        for spec in &f.translate_keys {
+            match parse_key(spec) {
+                Some(k) => keys.push(k),
+                None => bad.push(spec.clone()),
+            }
+        }
+        (Self { keys }, bad)
+    }
+
+    pub fn matches(&self, vk: u32, mods: Mods) -> bool {
+        self.keys
+            .iter()
+            .any(|k| k.mods == mods && k.vks.contains(&vk))
+    }
+}
+
 #[cfg(test)]
 fn default_symbols() -> BTreeMap<String, String> {
     setsuna_core::config::default_symbol_map()
@@ -428,6 +453,36 @@ mod tests {
         assert!(preserved.contains(&(OnOff::Toggle, 0x19, 0)));
         assert!(preserved.contains(&(OnOff::Toggle, 0xC0, 1)));
         assert!(preserved.contains(&(OnOff::On, 0x16, 0)));
+    }
+
+    #[test]
+    fn the_translate_key_is_f11_unless_configured() {
+        let f = setsuna_core::config::FrontendCfg::default();
+        let (keys, bad) = TranslateKeys::from_config(&f);
+        assert!(bad.is_empty());
+        assert!(keys.matches(0x7A, Mods::default()));
+        assert!(!keys.matches(
+            0x7A,
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            }
+        ));
+        assert!(!keys.matches(0x79, Mods::default()));
+        let f = setsuna_core::config::FrontendCfg {
+            translate_keys: vec!["Ctrl+E".into(), "nope+x".into()],
+            ..Default::default()
+        };
+        let (keys, bad) = TranslateKeys::from_config(&f);
+        assert_eq!(bad, ["nope+x"]);
+        assert!(keys.matches(
+            0x45,
+            Mods {
+                ctrl: true,
+                ..Mods::default()
+            }
+        ));
+        assert!(!keys.matches(0x7A, Mods::default()));
     }
 
     #[test]

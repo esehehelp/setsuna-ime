@@ -16,6 +16,7 @@ pub enum Form {
     HalfKatakana,
     FullAlnum,
     HalfAlnum,
+    English,
 }
 
 impl Form {
@@ -27,6 +28,7 @@ impl Form {
             Form::HalfKatakana => ("半角カタカナ", "F8"),
             Form::FullAlnum => ("全角英数", "F9"),
             Form::HalfAlnum => ("半角英数", "F10"),
+            Form::English => ("英訳", "F11"),
         }
     }
 
@@ -47,6 +49,7 @@ pub fn convert(form: Form, reading: &str, romaji: &str, case: usize) -> String {
         Form::HalfKatakana => to_half_katakana(&to_katakana(reading)),
         Form::FullAlnum => to_full_ascii(&with_case(romaji, case)),
         Form::HalfAlnum => with_case(romaji, case),
+        Form::English => reading.to_string(),
     }
 }
 

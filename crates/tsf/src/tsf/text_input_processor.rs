@@ -30,7 +30,7 @@ use crate::globals::{
     dll_dir, GUID_PRESERVED_KEY_OFF, GUID_PRESERVED_KEY_ON, GUID_PRESERVED_KEY_ONOFF,
     WM_APP_CANDIDATE_CLICK, WM_APP_CANDIDATE_PIN, WM_APP_CONVERT_DONE, WM_APP_FIELD, WM_APP_TOGGLE,
 };
-use crate::keymap::{OnOff, OnOffKeys};
+use crate::keymap::{OnOff, OnOffKeys, TranslateKeys};
 use crate::tsf::mode::{self, ModeItem, ModeState};
 use crate::tsf::mode_popup::ModePopup;
 use crate::ui::gdi_window::GdiCandidateUi;
@@ -109,6 +109,7 @@ pub(crate) struct Inner {
     /// `on_keys`, `off_keys`), and those preserved with TSF (unpreserved in
     /// Deactivate).
     pub(crate) on_off_keys: OnOffKeys,
+    pub(crate) translate_keys: TranslateKeys,
     pub(crate) preserved: Vec<(GUID, TF_PRESERVEDKEY)>,
     /// Msg-only HWND the engine daemon's reader thread `PostMessage`s to
     /// when a conversion result is ready. Destroyed FIRST in Deactivate so
@@ -208,6 +209,7 @@ impl SetsunaTextService {
                 candidate_window: None,
                 symbols: setsuna_core::config::default_symbol_map(),
                 on_off_keys: OnOffKeys::default(),
+                translate_keys: TranslateKeys::default(),
                 preserved: Vec::new(),
                 notify_hwnd: HWND::default(),
                 rewriter_started: None,
@@ -836,6 +838,10 @@ impl SetsunaTextService_Impl {
         if !bad_keys.is_empty() {
             setsuna_core::diagnostics::log(format!("on / off keys not understood: {bad_keys:?}"));
         }
+        let (translate_keys, bad_keys) = TranslateKeys::from_config(&cfg.frontend);
+        if !bad_keys.is_empty() {
+            setsuna_core::diagnostics::log(format!("translate keys not understood: {bad_keys:?}"));
+        }
         // What this replaces goes after the borrow: the old bridge's threads
         // are joined and the old windows destroyed, which may call back in.
         let mut gone = (None, None, None);
@@ -889,6 +895,7 @@ impl SetsunaTextService_Impl {
             }
             inner.symbols = cfg.frontend.symbols.clone();
             inner.on_off_keys = on_off_keys;
+            inner.translate_keys = translate_keys;
             gone.2 = inner
                 .mode_popup
                 .replace(ModePopup::new(&cfg.ui.candidate_window));

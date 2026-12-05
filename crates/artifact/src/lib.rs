@@ -583,6 +583,50 @@ impl AnalyzerManifest {
     }
 }
 
+pub const TRANSLATOR_SCHEMA: &str = "setsuna-ja2en-v1";
+pub const TRANSLATOR_FAMILY: &str = "encdec_ar";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TranslatorManifestFile {
+    #[allow(dead_code)]
+    schema: String,
+    #[allow(dead_code)]
+    model_family: String,
+    name: String,
+    weights: PathBuf,
+    pieces: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct TranslatorManifest {
+    pub manifest_path: PathBuf,
+    pub name: String,
+    pub weights_path: PathBuf,
+    pub pieces_path: PathBuf,
+}
+
+impl TranslatorManifest {
+    pub fn load(path: &Path) -> Result<Self> {
+        let (envelope, value) = read_manifest(path)?;
+        anyhow::ensure!(
+            envelope.schema == TRANSLATOR_SCHEMA && envelope.model_family == TRANSLATOR_FAMILY,
+            "manifest {} is {}/{}, expected {TRANSLATOR_SCHEMA}/{TRANSLATOR_FAMILY}",
+            path.display(),
+            envelope.schema,
+            envelope.model_family
+        );
+        let file: TranslatorManifestFile = serde_json::from_value(value)
+            .with_context(|| format!("parse translator manifest {}", path.display()))?;
+        Ok(Self {
+            manifest_path: path.to_path_buf(),
+            name: file.name,
+            weights_path: file_within(path, &file.weights, "weights")?,
+            pieces_path: file_within(path, &file.pieces, "pieces")?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

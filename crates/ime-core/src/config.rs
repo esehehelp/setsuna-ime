@@ -199,6 +199,7 @@ impl Config {
         e.engine_exe = i.engine_exe.clone();
         on(&mut e.analyzer_manifest, &i.analyzer_manifest, no_path);
         on(&mut e.corrector_manifest, &i.corrector_manifest, no_path);
+        on(&mut e.translator_manifest, &i.translator_manifest, no_path);
         let (f, i) = (&mut self.frontend, &installed.frontend);
         // a built-in romaji table by its name; a file is the installer's
         // (one the user names could be a share's path, a device, a file
@@ -231,6 +232,7 @@ impl Config {
         fill(&mut e.engine_exe, &i.engine_exe);
         fill(&mut e.analyzer_manifest, &i.analyzer_manifest);
         fill(&mut e.corrector_manifest, &i.corrector_manifest);
+        fill(&mut e.translator_manifest, &i.translator_manifest);
         let (f, i) = (&mut self.frontend, &installed.frontend);
         fill(&mut f.mixed_model, &i.mixed_model);
         fill(&mut f.name_dictionary_file, &i.name_dictionary_file);
@@ -318,6 +320,8 @@ pub struct EngineCfg {
     /// corrector reads it, the reading as typed offered too. Empty = none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corrector_manifest: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translator_manifest: Option<PathBuf>,
     /// How much surer of its reading than of the one typed the reading
     /// corrector must be for its reading to be converted first
     /// (`--corrector-threshold`: log P(corrected) - log P(as typed), in
@@ -536,6 +540,7 @@ pub struct FrontendCfg {
     pub on_keys: Vec<String>,
     /// Keys that only turn it off (`ImeOff`: VK_IME_OFF).
     pub off_keys: Vec<String>,
+    pub translate_keys: Vec<String>,
 }
 
 /// How far mixed input cases English typed in lowercase
@@ -690,6 +695,7 @@ impl Default for FrontendCfg {
             toggle_keys: default_toggle_keys(),
             on_keys: vec!["ImeOn".to_string()],
             off_keys: vec!["ImeOff".to_string()],
+            translate_keys: vec!["F11".to_string()],
         }
     }
 }

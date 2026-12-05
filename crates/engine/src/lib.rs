@@ -26,6 +26,7 @@ pub mod normalize;
 pub mod pipeline;
 pub mod session;
 pub mod tokenizer;
+pub mod translate;
 
 pub use candidate::{Candidate, CandidateSource};
 pub use normalize::normalize_candidate;

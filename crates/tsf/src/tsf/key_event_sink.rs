@@ -122,6 +122,14 @@ impl SetsunaTextService_Impl {
             return self.switch_by_key(role, pic);
         }
 
+        if self.translate_key(vk) {
+            let outcome = self.inner.borrow_mut().engine.handle_translate();
+            if let Some(context) = pic {
+                apply_actions(self, context, outcome.actions)?;
+            }
+            return Ok(BOOL::from(outcome.consumed));
+        }
+
         if let Some(form) = self.ctrl_conversion(vk) {
             let outcome = self.inner.borrow_mut().engine.handle_convert_to(form);
             if let Some(context) = pic {
@@ -230,7 +238,7 @@ impl SetsunaTextService_Impl {
     /// Whether the IME eats `vk` (the `OnTestKeyDown` answer): what
     /// `key_down` will do with it.
     fn test_key_down(&self, pic: Option<&ITfContext>, vk: u32) -> bool {
-        if self.on_off_role(vk).is_some() {
+        if self.on_off_role(vk).is_some() || self.translate_key(vk) {
             return true;
         }
         if self.ctrl_conversion(vk).is_some() || self.ctrl_forget(vk) {
@@ -274,6 +282,18 @@ impl SetsunaTextService_Impl {
             win: win_down(),
         };
         self.inner.try_borrow().ok()?.on_off_keys.role(vk, mods)
+    }
+
+    fn translate_key(&self, vk: u32) -> bool {
+        let mods = Mods {
+            ctrl: ctrl_down(),
+            shift: shift_down(),
+            alt: alt_down(),
+            win: win_down(),
+        };
+        self.inner.try_borrow().ok().is_some_and(|i| {
+            i.enabled && i.engine.is_active() && i.translate_keys.matches(vk, mods)
+        })
     }
 
     /// An on / off key was pressed: the user's choice, kept from then on

@@ -222,7 +222,7 @@ pub(crate) fn parse_safetensors<'a>(data: &'a [u8], format: &str) -> Result<(Str
 }
 
 /// An int8 Linear: y = x W^T + bias, x's rows quantized to u8 first.
-struct Linear8 {
+pub(crate) struct Linear8 {
     w: Packed,
     scale: Vec<f32>,
     bias: Vec<f32>,
@@ -231,7 +231,7 @@ struct Linear8 {
 }
 
 #[derive(Default)]
-struct LinScratch {
+pub(crate) struct LinScratch {
     q: Vec<u8>,
     qs: Vec<(f32, i32)>,
     acc: Vec<i32>,
@@ -239,7 +239,7 @@ struct LinScratch {
 
 impl Linear8 {
     /// `q` (out, inp) int8 rows with their `scale`s (times `scale_mul`), `bias` (out) or none.
-    fn new(
+    pub(crate) fn new(
         isa: Isa,
         q: &[i8],
         scale: &[f32],
@@ -263,7 +263,14 @@ impl Linear8 {
 
     /// y (n, out) of x (n, inp).
     #[inline(always)]
-    fn forward(&self, isa: Isa, x: &[f32], n: usize, y: &mut Vec<f32>, s: &mut LinScratch) {
+    pub(crate) fn forward(
+        &self,
+        isa: Isa,
+        x: &[f32],
+        n: usize,
+        y: &mut Vec<f32>,
+        s: &mut LinScratch,
+    ) {
         let (inp, out) = (self.inp, self.out);
         s.q.resize(n * inp, 0);
         s.qs.clear();

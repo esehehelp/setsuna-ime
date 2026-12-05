@@ -250,6 +250,8 @@ pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
 
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
+pub(super) const TRANSLATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Frontend and runtime knobs applied to conversions and key handling.
 pub(super) struct BridgeConfig {
     pub(super) symbol_width: crate::config::SymbolWidth,

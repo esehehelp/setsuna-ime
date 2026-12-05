@@ -235,6 +235,7 @@ impl EngineClient for PipeEngineClient {
             reading: reading.to_string(),
             continue_beam,
             analyze: Vec::new(),
+            translate: None,
             dispatched_at: Instant::now(),
         });
         drop(child);
@@ -262,6 +263,13 @@ impl EngineClient for PipeEngineClient {
             return child.analyze(texts, timeout);
         }
         self.shared.analyze(texts, timeout)
+    }
+
+    fn translate(&self, text: &str, timeout: Duration) -> Option<String> {
+        if let Some(child) = lock(&self.fallback.child).as_ref() {
+            return child.translate(text, timeout);
+        }
+        self.shared.translate(text, timeout)
     }
 
     fn is_ready(&self) -> bool {
@@ -330,13 +338,14 @@ fn io_loop(
                 match connect(shared, server, target) {
                     Ok(c) => conn = Some(c),
                     Err(e) => {
-                        if pending.analyze.is_empty() {
+                        if pending.analyze.is_empty() && pending.translate.is_none() {
                             // what was queued since goes to the child too
                             lock(&shared.state).pending.get_or_insert(pending);
                         } else {
                             // an analysis is waited for: it gets nothing,
                             // now rather than when its wait ends
-                            *lock(&shared.analyzed) = Some((pending.req_id, None));
+                            *lock(&shared.analyzed) =
+                                Some((pending.req_id, super::Answer::default()));
                             shared.analyzed_cv.notify_all();
                         }
                         return give_up(shared, fallback, target, &e);
