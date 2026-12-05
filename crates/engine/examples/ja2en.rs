@@ -34,10 +34,13 @@ fn main() -> Result<()> {
                 writeln!(out, "{}", t.decode(&ids))?;
             }
         }
-        ["translate", weights, pieces] => {
+        ["translate", weights, pieces, rest @ ..] => {
+            let width: usize = rest.first().and_then(|w| w.parse().ok()).unwrap_or(1);
             let t0 = std::time::Instant::now();
-            let model = Model::load(Path::new(weights))?;
             let t = Unigram::load(Path::new(pieces))?;
+            let outputs = t.output_ids();
+            let all = rest.get(1).is_some_and(|a| *a == "all");
+            let model = Model::load_for(Path::new(weights), (!all).then_some(&outputs[..]))?;
             eprintln!("loaded in {:.2} s", t0.elapsed().as_secs_f64());
             for line in stdin.lock().lines() {
                 let line = line?;
@@ -45,7 +48,7 @@ fn main() -> Result<()> {
                 let ids = model.source_ids(t.encode(&line));
                 let memory = model.encode(&ids)?;
                 let t2 = std::time::Instant::now();
-                let out_ids = model.greedy(&memory, 192);
+                let out_ids = model.beam(&memory, width, 192, 0.6);
                 let t3 = std::time::Instant::now();
                 writeln!(
                     out,

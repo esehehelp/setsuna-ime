@@ -112,6 +112,17 @@ impl Unigram {
             .and_then(|i| u32::try_from(i).ok())
     }
 
+    pub fn output_ids(&self) -> Vec<u32> {
+        (0..self.pieces.len() as u32)
+            .filter(|&i| {
+                self.pieces[i as usize]
+                    .text
+                    .chars()
+                    .all(|c| (c as u32) < 0x3000 || c == SPACE)
+            })
+            .collect()
+    }
+
     pub fn encode(&self, text: &str) -> Vec<u32> {
         let norm = normalize(text);
         if norm.is_empty() {
@@ -290,6 +301,18 @@ mod tests {
         assert_eq!(pieces, ["\u{2581}", "ab", "\u{2581}", "ab"]);
         assert_eq!(t.decode(&ids), "ab ab");
         assert!(t.encode("   ").is_empty());
+    }
+
+    #[test]
+    fn the_outputs_are_the_pieces_without_kana_or_kanji() {
+        let t = table();
+        let out = t.output_ids();
+        for p in ["\u{2581}", "\u{2581}a", "ab", "</s>", "<0xE7>"] {
+            assert!(out.contains(&t.id(p).unwrap()), "{p}");
+        }
+        for p in ["\u{2581}今日", "今日", "は"] {
+            assert!(!out.contains(&t.id(p).unwrap()), "{p}");
+        }
     }
 
     #[test]

@@ -7,6 +7,8 @@ use anyhow::{Context, Result};
 use setsuna_artifact::TranslatorManifest;
 
 pub const MAX_NEW_TOKENS: usize = 192;
+pub const BEAM: usize = 4;
+pub const LENGTH_PENALTY: f32 = 0.6;
 
 pub struct Translator {
     model: model::Model,
@@ -15,9 +17,9 @@ pub struct Translator {
 
 impl Translator {
     pub fn load(manifest: &TranslatorManifest) -> Result<Self> {
-        let model = model::Model::load(&manifest.weights_path)
-            .with_context(|| format!("translator weights {}", manifest.weights_path.display()))?;
         let pieces = spm::Unigram::load(&manifest.pieces_path)?;
+        let model = model::Model::load_for(&manifest.weights_path, Some(&pieces.output_ids()))
+            .with_context(|| format!("translator weights {}", manifest.weights_path.display()))?;
         anyhow::ensure!(
             pieces.len() == model.config.vocab,
             "{} pieces for a vocabulary of {}",
@@ -39,7 +41,9 @@ impl Translator {
         }
         let ids = self.model.source_ids(self.pieces.encode(text));
         let memory = self.model.encode(&ids)?;
-        let out = self.model.greedy(&memory, MAX_NEW_TOKENS);
+        let out = self
+            .model
+            .beam(&memory, BEAM, MAX_NEW_TOKENS, LENGTH_PENALTY);
         Ok(self.pieces.decode(&out))
     }
 }
