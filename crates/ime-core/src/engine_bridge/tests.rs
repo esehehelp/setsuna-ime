@@ -1754,6 +1754,30 @@ fn backspace_takes_a_kanji_s_whole_reading_where_the_engine_put_it_late() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_better() {
+    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\nカ\tか\t20.0\tnoun\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-broken-first-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let lex = crate::lexicon::Lexicon::open(&path).unwrap();
+    let ordered = |scores: [f32; 2]| {
+        let mut r = EngineResult {
+            reading: "かじ".into(),
+            candidates: vec!["カ事".into(), "家事".into()],
+            scores: scores.to_vec(),
+            ..Default::default()
+        };
+        super::ranking::order_candidates(Some(&lex), &mut r);
+        r.candidates
+    };
+    assert_eq!(ordered([-1.3, -2.3])[0], "家事");
+    assert_eq!(ordered([-0.1, -2.3])[0], "カ事");
+    let _ = std::fs::remove_file(&path);
+}
+
 /// A letter typed before a kana stays in the reading as it is (`kna` is
 /// kな) and goes back to romaji pending when the kana after it goes:
 /// what Backspace keeps shown leaves it to the pending romaji (含め and
@@ -3127,7 +3151,7 @@ fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list(
     answer_scored(
         &mock,
         &["続頭", "続当", "続投", "続騰"],
-        &[-0.5, -0.6, -1.0, -1.5],
+        &[-0.5, -0.6, -2.1, -2.5],
     );
     let actions = bridge.apply_async_result();
     // the preview: the engine's first, which the lexicon's order keeps first
@@ -3150,6 +3174,36 @@ fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list(
     };
     assert_eq!(candidates[..2], ["続頭", "続投"]);
     assert!(!candidates.contains(&"続当".to_string()), "{candidates:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_broken_preview_is_mended_once_the_idle_makes_the_list() {
+    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\nカ\tか\t20.0\tnoun\n\
+                 の\tの\t3.0\tparticle\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-broken-preview-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_live_conversion(true);
+    bridge.set_lexicon(&crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    });
+    type_str(&mut bridge, "kajino");
+    answer_scored(&mock, &["カ事の", "家事の"], &[-1.3, -2.3]);
+    let actions = bridge.apply_async_result();
+    assert!(
+        matches!(actions.last(), Some(Action::UpdatePreedit { text }) if text == "カ事の"),
+        "{actions:?}"
+    );
+    let actions = bridge.tick();
+    assert!(
+        matches!(actions.last(), Some(Action::UpdatePreedit { text }) if text == "家事の"),
+        "{actions:?}"
+    );
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["家事の"]);
     let _ = std::fs::remove_file(&path);
 }
 

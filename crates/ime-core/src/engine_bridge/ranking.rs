@@ -20,6 +20,20 @@ pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut 
     order_candidates_with(lexicon, result, Order::Whole);
 }
 
+const BROKEN_GAP: f32 = 8.0;
+const BROKEN_WITHIN: f32 = 1.5;
+
+fn repaired(top: usize, order: &[usize], costs: &[Option<f32>], model: &[f32]) -> Option<usize> {
+    let dear = costs.get(top).copied().flatten()?;
+    let at_top = *model.get(top)?;
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i != top && i < model.len() && at_top - model[i] <= BROKEN_WITHIN)
+        .filter(|&i| costs[i].is_some_and(|c| dear - c >= BROKEN_GAP))
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Order {
     Quick,
@@ -178,7 +192,8 @@ pub(super) fn order_candidates_with(
                 scores[i] -= crate::lexicon::WEIGHT * c.unwrap_or(worst);
             }
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-            if let Some(pos) = model_top.and_then(|t| order.iter().position(|&i| i == t)) {
+            let first = model_top.map(|t| repaired(t, &order, &costs, &result.scores).unwrap_or(t));
+            if let Some(pos) = first.and_then(|t| order.iter().position(|&i| i == t)) {
                 let t = order.remove(pos);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
                 order.insert(0, t);
