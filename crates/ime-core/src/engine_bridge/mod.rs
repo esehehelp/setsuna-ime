@@ -250,6 +250,7 @@ impl EngineBridge {
         if let Err(e) = crate::romaji_table::configure(&frontend.romaji_table) {
             crate::diagnostics::log(format!("romaji table: {e}"));
         }
+        crate::segments::set_symbol_segments(frontend.symbol_segments);
         // kana input: letters are kana keys, none of them English
         let kana_keys = crate::romaji_table::active().is_some_and(|t| t.kana_keys);
         let mixed = frontend
@@ -330,6 +331,10 @@ impl EngineBridge {
 
     /// The frontend's candidate window: `page_size` candidates per page,
     /// labelled with digits that pick them when `digit_select`.
+    pub fn page_size(&self) -> usize {
+        self.cfg.page_size
+    }
+
     pub fn set_candidate_paging(&mut self, page_size: usize, digit_select: bool) {
         self.cfg.page_size = page_size.max(1);
         self.cfg.digit_select = digit_select;

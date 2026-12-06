@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase, LIVE_MIN_DISPATCH_CHARS};
+use super::state::{consumed, Phase};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -46,7 +46,7 @@ impl EngineBridge {
         // Skip OOD partial-input conversions during live typing.
         // Clear the cache so `live_preedit` falls through to raw hira;
         // we'll resume dispatching once the reading grows past the gate.
-        if !force && hira.chars().count() < LIVE_MIN_DISPATCH_CHARS {
+        if !force && hira.chars().count() < self.cfg.live_min_chars {
             self.comp.last_applied_reading.clear();
             // a conversion of this very reading stays (what Backspace left
             // of one, 東 of 東京, again after its list)
@@ -441,6 +441,7 @@ impl EngineBridge {
             vec![raw.to_string()],
             self.cfg.symbol_width,
             &self.ctx.context,
+            self.cfg.symbol_digits,
         );
         let processed = if self.cfg.drop_untyped_symbols {
             crate::postprocess::drop_untyped_symbols(reading, processed)

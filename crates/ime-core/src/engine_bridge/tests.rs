@@ -1775,7 +1775,28 @@ fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_bette
     };
     assert_eq!(ordered([-1.3, -2.3])[0], "家事");
     assert_eq!(ordered([-0.1, -2.3])[0], "カ事");
+    let mut r = EngineResult {
+        reading: "かじ".into(),
+        candidates: vec!["カ事".into(), "家事".into()],
+        scores: vec![-1.3, -2.3],
+        ..Default::default()
+    };
+    super::ranking::order_candidates_with(Some(&lex), &mut r, super::ranking::Order::Whole, false);
+    assert_eq!(r.candidates[0], "カ事");
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn the_live_conversion_starts_at_the_length_set() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_live_conversion(true);
+    type_str(&mut bridge, "ka");
+    assert!(mock.dispatched_readings().is_empty());
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_live_conversion(true);
+    bridge.cfg.live_min_chars = 1;
+    type_str(&mut bridge, "ka");
+    assert_eq!(mock.dispatched_readings(), ["か"]);
 }
 
 /// A letter typed before a kana stays in the reading as it is (`kna` is

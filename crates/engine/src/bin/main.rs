@@ -93,6 +93,21 @@ struct EngineArgs {
     /// corrector's own (its manifest's).
     #[arg(long, allow_negative_numbers = true)]
     corrector_threshold: Option<f32>,
+
+    #[arg(long, default_value_t = 32)]
+    context_chars: usize,
+
+    #[arg(long, default_value_t = 24)]
+    context_reading_max: usize,
+
+    #[arg(long, default_value_t = 120)]
+    analyzer_idle_secs: u64,
+
+    #[arg(long, default_value_t = 300)]
+    translator_idle_secs: u64,
+
+    #[arg(long)]
+    translate_whole: bool,
 }
 
 fn build_session(args: &EngineArgs) -> Result<EngineSession> {
@@ -329,11 +344,7 @@ struct Ready {
     translator: bool,
 }
 
-/// How long the analyzer stays loaded with nothing asked of the engine
-/// (`AnalyzerSlot`), and how often that is looked at.
-const ANALYZER_IDLE: Duration = Duration::from_secs(120);
 const ANALYZER_CHECK: Duration = Duration::from_secs(15);
-const TRANSLATOR_IDLE: Duration = Duration::from_secs(300);
 const TRANSLATOR_WAIT: Duration = Duration::from_secs(10);
 const TRANSLATE_TIME: Duration = Duration::from_secs(5);
 const MAX_TRANSLATE_CHARS: usize = 1024;
@@ -378,24 +389,14 @@ enum SlotState<T> {
 }
 
 impl AnalyzerSlot {
-    fn new(manifest: PathBuf) -> Self {
-        LazySlot::with(
-            "analyzer",
-            manifest,
-            Analyzer::from_manifest_path,
-            ANALYZER_IDLE,
-        )
+    fn new(manifest: PathBuf, idle: Duration) -> Self {
+        LazySlot::with("analyzer", manifest, Analyzer::from_manifest_path, idle)
     }
 }
 
 impl TranslatorSlot {
-    fn translator(manifest: PathBuf) -> Self {
-        LazySlot::with(
-            "translator",
-            manifest,
-            Translator::from_manifest_path,
-            TRANSLATOR_IDLE,
-        )
+    fn translator(manifest: PathBuf, idle: Duration) -> Self {
+        LazySlot::with("translator", manifest, Translator::from_manifest_path, idle)
     }
 }
 
@@ -491,13 +492,17 @@ impl<T: Send + Sync + 'static> LazySlot<T> {
     }
 }
 
-fn translations_of(slot: TranslatorSlot) -> Background {
+fn translations_of(slot: TranslatorSlot, whole: bool) -> Background {
     Background::new(Box::new(move |text, stop| {
+        let translated = |t: &Translator| {
+            if whole {
+                t.translate_whole_until(text, stop)
+            } else {
+                t.translate_until(text, stop)
+            }
+        };
         match slot.wait(TRANSLATOR_WAIT) {
-            Ok(t) => t
-                .translate_until(text, stop)
-                .map_err(|e| format!("{e:#}"))
-                .transpose(),
+            Ok(t) => translated(&t).map_err(|e| format!("{e:#}")).transpose(),
             Err(e) => Some(Err(e)),
         }
     }))
@@ -544,11 +549,9 @@ fn tail(s: &str, max: usize) -> &str {
     }
 }
 
-const SAID_CHARS: usize = 32;
-
-fn said_text(context: &str) -> &str {
+fn said_text(context: &str, chars: usize) -> &str {
     let line = context.rsplit('\n').next().unwrap_or("");
-    let window = tail(line, SAID_CHARS);
+    let window = tail(line, chars);
     if window.len() == line.len() {
         return window;
     }
@@ -586,6 +589,8 @@ struct Daemon {
     translator: Option<TranslatorSlot>,
     translations: Option<Background>,
     said: Option<(String, String)>,
+    context_chars: usize,
+    context_reading_max: usize,
 }
 
 impl Daemon {
@@ -600,21 +605,32 @@ impl Daemon {
             analyzer: args.analyzer.is_some(),
             translator: args.translator.is_some(),
         })?;
-        let analyzer = args.analyzer.clone().map(AnalyzerSlot::new);
-        let translator = args.translator.clone().map(TranslatorSlot::translator);
-        let translations = translator.clone().map(translations_of);
+        let secs = Duration::from_secs;
+        let analyzer = args
+            .analyzer
+            .clone()
+            .map(|m| AnalyzerSlot::new(m, secs(args.analyzer_idle_secs)));
+        let translator = args
+            .translator
+            .clone()
+            .map(|m| TranslatorSlot::translator(m, secs(args.translator_idle_secs)));
+        let translations = translator
+            .clone()
+            .map(|s| translations_of(s, args.translate_whole));
         let daemon = Self {
             session,
             analyzer,
             translator,
             translations,
             said: None,
+            context_chars: args.context_chars,
+            context_reading_max: args.context_reading_max,
         };
         Ok((daemon, ready))
     }
 
     fn said_of(&mut self, context: &str) -> Option<(String, String)> {
-        let said = said_text(context);
+        let said = said_text(context, self.context_chars);
         if said.is_empty() {
             return None;
         }
@@ -676,7 +692,8 @@ impl Daemon {
             b.cancel();
         }
         let context = tail(&req.context, MAX_CONTEXT_CHARS);
-        let said = if reading.is_empty() {
+        let typed = reading.chars().count();
+        let said = if typed == 0 || typed > self.context_reading_max || self.context_chars == 0 {
             None
         } else {
             self.said_of(context)
@@ -881,17 +898,21 @@ mod tests {
     #[test]
     fn what_was_said_is_the_line_before_the_caret_cut_at_a_stop_when_long() {
         assert_eq!(
-            super::said_text("淹れたてのお茶を一口飲んでみた。"),
+            super::said_text("淹れたてのお茶を一口飲んでみた。", 32),
             "淹れたてのお茶を一口飲んでみた。"
         );
-        assert_eq!(super::said_text("前の行\n市民ホールの"), "市民ホールの");
-        assert_eq!(super::said_text("前の行\n"), "");
+        assert_eq!(super::said_text("前の行\n市民ホールの", 32), "市民ホールの");
+        assert_eq!(super::said_text("前の行\n", 32), "");
+        assert_eq!(
+            super::said_text("前の文。今日はとても暑い", 8),
+            "今日はとても暑い"
+        );
         let long = "あ".repeat(40) + "、" + &"い".repeat(10) + "。";
-        assert_eq!(super::said_text(&long), "い".repeat(10) + "。");
+        assert_eq!(super::said_text(&long, 32), "い".repeat(10) + "。");
         let one = "あ".repeat(40) + "。";
-        assert_eq!(super::said_text(&one), "あ".repeat(31) + "。");
+        assert_eq!(super::said_text(&one, 32), "あ".repeat(31) + "。");
         let none = "あ".repeat(40);
-        assert_eq!(super::said_text(&none), "あ".repeat(32));
+        assert_eq!(super::said_text(&none, 32), "あ".repeat(32));
     }
 
     #[test]
@@ -973,7 +994,10 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"id":2,"pretranslate":"今日は"}"#).unwrap();
         assert_eq!(r.pretranslate.as_deref(), Some("今日は"));
         assert_eq!((r.reading, r.translate), (None, None));
-        let b = translations_of(TranslatorSlot::translator(PathBuf::from("no such.json")));
+        let b = translations_of(
+            TranslatorSlot::translator(PathBuf::from("no such.json"), Duration::from_secs(300)),
+            false,
+        );
         b.ahead("今日は");
         assert!(b.now("今日は", Duration::from_secs(10)).is_err());
     }
@@ -1010,7 +1034,10 @@ mod tests {
         let r: Request = serde_json::from_str(r#"{"id":4,"reading":"きょう"}"#).unwrap();
         assert_eq!((r.reading.as_deref(), r.analyze), (Some("きょう"), None));
         // a manifest that is not there: loading, then its error
-        let slot = AnalyzerSlot::new(PathBuf::from("no such analyzer.json"));
+        let slot = AnalyzerSlot::new(
+            PathBuf::from("no such analyzer.json"),
+            Duration::from_secs(120),
+        );
         // loading, or failed already (the loader may be that quick)
         assert!(slot.get().is_err());
         let t0 = Instant::now();
@@ -1020,8 +1047,8 @@ mod tests {
         }
         assert!(slot.get().is_err());
         // what failed is not let go (nor loaded again at each ask)
-        slot.lock().last_asked = Instant::now() - ANALYZER_IDLE;
-        assert!(!release_if_idle(&slot.slot, ANALYZER_IDLE));
+        slot.lock().last_asked = Instant::now() - Duration::from_secs(120);
+        assert!(!release_if_idle(&slot.slot, Duration::from_secs(120)));
         let json = serde_json::to_value(AnalyzeResponse {
             id: 3,
             analyses: vec![vec![Token {

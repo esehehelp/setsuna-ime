@@ -258,14 +258,9 @@ pub(super) struct ContextState {
     pub(super) private_field: bool,
 }
 
-pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
-
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
-#[cfg(target_os = "android")]
-pub(super) const TRANSLATE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
-#[cfg(not(target_os = "android"))]
-pub(super) const TRANSLATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(super) const LIVE_SETTLE_MAX_MS: u64 = 50;
 
 /// Frontend and runtime knobs applied to conversions and key handling.
 pub(super) struct BridgeConfig {
@@ -303,6 +298,12 @@ pub(super) struct BridgeConfig {
     pub(super) mark_uncertain: bool,
     pub(super) translate_ahead: Option<Duration>,
     pub(super) end_hold: Duration,
+    pub(super) live_min_chars: usize,
+    pub(super) live_settle: Duration,
+    pub(super) uncertain_idle: Duration,
+    pub(super) translate_wait: Duration,
+    pub(super) replace_broken_top: bool,
+    pub(super) symbol_digits: bool,
     pub(super) external: Vec<crate::config::ExternalDictCfg>,
     /// Rewrite mode: the conversion key also asks for a rewrite.
     pub(super) rewrite_mode: bool,
@@ -330,6 +331,12 @@ impl BridgeConfig {
                 && !frontend.translate_keys.is_empty())
             .then(|| Duration::from_millis(frontend.translate_ahead_ms)),
             end_hold: Duration::from_millis(frontend.end_hold_ms.min(END_HOLD_MAX_MS)),
+            live_min_chars: frontend.live_min_dispatch_chars.max(1),
+            live_settle: Duration::from_millis(frontend.live_settle_ms.min(LIVE_SETTLE_MAX_MS)),
+            uncertain_idle: Duration::from_millis(frontend.uncertain_idle_ms),
+            translate_wait: Duration::from_millis(frontend.translate_wait_ms.max(100)),
+            replace_broken_top: frontend.replace_broken_top,
+            symbol_digits: frontend.symbol_digits,
             external: frontend.external_dictionaries.clone(),
             rewrite_mode: false,
         }

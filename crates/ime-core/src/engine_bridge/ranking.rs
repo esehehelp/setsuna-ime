@@ -17,7 +17,7 @@ use super::EngineBridge;
 /// does not has lost a char or put a kana out of place (ゼロプラモデル for
 /// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE.
 pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut EngineResult) {
-    order_candidates_with(lexicon, result, Order::Whole);
+    order_candidates_with(lexicon, result, Order::Whole, true);
 }
 
 const BROKEN_GAP: f32 = 8.0;
@@ -52,6 +52,7 @@ pub(super) fn order_candidates_with(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &mut EngineResult,
     mode: Order,
+    mend: bool,
 ) {
     use unicode_normalization::UnicodeNormalization;
     // the lexicon that judges the engine's candidates: not a partial one,
@@ -192,7 +193,11 @@ pub(super) fn order_candidates_with(
                 scores[i] -= crate::lexicon::WEIGHT * c.unwrap_or(worst);
             }
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-            let first = model_top.map(|t| repaired(t, &order, &costs, &result.scores).unwrap_or(t));
+            let first = model_top.map(|t| {
+                mend.then(|| repaired(t, &order, &costs, &result.scores))
+                    .flatten()
+                    .unwrap_or(t)
+            });
             if let Some(pos) = first.and_then(|t| order.iter().position(|&i| i == t)) {
                 let t = order.remove(pos);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
@@ -260,7 +265,12 @@ impl EngineBridge {
     }
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
-        order_candidates_with(self.lexicon.as_deref(), result, order);
+        order_candidates_with(
+            self.lexicon.as_deref(),
+            result,
+            order,
+            self.cfg.replace_broken_top,
+        );
     }
 
     /// Whether the lexicon's costs would change the order of a result: a
@@ -415,8 +425,13 @@ impl EngineBridge {
         raw: Vec<String>,
         rerank: bool,
     ) -> Vec<String> {
-        let processed =
-            crate::postprocess::apply(reading, raw, self.cfg.symbol_width, &self.ctx.context);
+        let processed = crate::postprocess::apply(
+            reading,
+            raw,
+            self.cfg.symbol_width,
+            &self.ctx.context,
+            self.cfg.symbol_digits,
+        );
         let processed = if self.cfg.drop_untyped_symbols {
             crate::postprocess::drop_untyped_symbols(reading, processed)
         } else {

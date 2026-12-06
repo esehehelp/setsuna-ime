@@ -45,8 +45,6 @@ const AR_MARGIN: f32 = 8.0;
 
 const TOP_K_PER_STEP: usize = 16;
 
-const JOINT_READING_CHARS: usize = 24;
-
 /// A reading corrector (`pipeline::correct`): a CTC model over the conversion model's vocabulary, read greedily
 /// over the reading and its context before the conversion, with the last reading's correction kept (a request for
 /// more candidates of it, or the same request again, does not run it again).
@@ -380,10 +378,8 @@ impl EngineSession {
         said_reading: &str,
     ) -> Result<CandidateSet> {
         let mut set = self.convert(request)?;
-        let typed = request.reading.chars().count();
-        let joined = said_reading.chars().count() + typed;
-        let fits = typed <= JOINT_READING_CHARS
-            && joined <= chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
+        let joined = said_reading.chars().count() + request.reading.chars().count();
+        let fits = joined <= chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
         let Some(before) = request.context.strip_suffix(said) else {
             return Ok(set);
         };

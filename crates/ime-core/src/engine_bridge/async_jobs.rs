@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::engine_client::EngineResult;
 
-use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT, LIVE_MIN_DISPATCH_CHARS};
+use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT};
 use super::{Action, EngineBridge};
 
 impl EngineBridge {
@@ -152,7 +152,7 @@ impl EngineBridge {
             let whole = result.reading == current_hira;
             self.comp.uncertain = None;
             self.comp.uncertain_due = (whole && !self.composing.n_pending())
-                .then(|| Instant::now() + super::uncertain::UNCERTAIN_IDLE);
+                .then(|| Instant::now() + self.cfg.uncertain_idle);
             self.comp.translate_due = self
                 .cfg
                 .translate_ahead
@@ -511,7 +511,7 @@ impl EngineBridge {
             return;
         }
         let reading = self.composing.live_reading();
-        if reading.chars().count() < LIVE_MIN_DISPATCH_CHARS {
+        if reading.chars().count() < self.cfg.live_min_chars {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;
@@ -530,6 +530,10 @@ impl EngineBridge {
             // what it shows is committed next: its actions go
             let _ = self.apply_engine_result();
         }
+    }
+
+    pub fn live_settle(&self) -> Duration {
+        self.cfg.live_settle
     }
 
     /// Typing: wait up to `budget` for the conversion of what is typed that

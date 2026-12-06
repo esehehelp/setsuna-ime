@@ -811,12 +811,19 @@ pub fn apply(
     candidates: Vec<String>,
     width: SymbolWidth,
     context: &str,
+    digits: bool,
 ) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     candidates
         .into_iter()
         .map(|c| keep_reading_in_parens(reading, &restore_width(reading, &c, width)))
-        .map(|c| digits_by_symbols(reading, &c))
+        .map(|c| {
+            if digits {
+                digits_by_symbols(reading, &c)
+            } else {
+                c
+            }
+        })
         .map(|c| match width {
             SymbolWidth::Auto => auto_width(&c, context),
             _ => c,
@@ -907,9 +914,20 @@ mod tests {
                 "ごじゅう%おふ",
                 vec!["五十%オフ".into()],
                 SymbolWidth::AsTyped,
-                ""
+                "",
+                true
             ),
             ["50%オフ"]
+        );
+        assert_eq!(
+            apply(
+                "ごじゅう%おふ",
+                vec!["五十%オフ".into()],
+                SymbolWidth::AsTyped,
+                "",
+                false
+            ),
+            ["五十%オフ"]
         );
     }
 
@@ -943,11 +961,18 @@ mod tests {
     }
 
     fn one(reading: &str, cand: &str, w: SymbolWidth) -> String {
-        apply(reading, vec![cand.to_string()], w, "").remove(0)
+        apply(reading, vec![cand.to_string()], w, "", true).remove(0)
     }
 
     fn auto(reading: &str, cand: &str, context: &str) -> String {
-        apply(reading, vec![cand.to_string()], SymbolWidth::Auto, context).remove(0)
+        apply(
+            reading,
+            vec![cand.to_string()],
+            SymbolWidth::Auto,
+            context,
+            true,
+        )
+        .remove(0)
     }
 
     #[test]
@@ -1418,6 +1443,7 @@ mod tests {
             vec!["士幌町(士幌町)".into(), "士幌町(志幌町)".into()],
             SymbolWidth::AsTyped,
             "",
+            true,
         );
         assert_eq!(got, vec!["士幌町（しほろちょう）".to_string()]);
     }

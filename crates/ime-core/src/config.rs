@@ -250,10 +250,28 @@ impl Config {
         Config::load_default().with_install(&installed)
     }
 
+    pub fn switch_off(&mut self) {
+        let (e, f) = (&mut self.engine, &mut self.frontend);
+        if !f.mixed_input {
+            f.mixed_model = Some(String::new());
+        }
+        if !e.translator {
+            e.translator_manifest = Some(PathBuf::new());
+            f.translate_keys.clear();
+        }
+        if !e.analyzer {
+            e.analyzer_manifest = Some(PathBuf::new());
+        }
+        if !e.corrector {
+            e.corrector_manifest = Some(PathBuf::new());
+        }
+    }
+
     /// This config as the application `process` uses it: its `[[apps]]`
     /// entry's settings over the rest, and the entry itself.
     pub fn for_app(&self, process: &str) -> (Config, Option<AppCfg>) {
         let mut cfg = self.clone();
+        cfg.switch_off();
         let settings = AppCfg {
             process: "setsuna-settings".to_string(),
             ..AppCfg::default()
@@ -284,7 +302,7 @@ impl Config {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct EngineCfg {
     pub model_manifest: Option<PathBuf>,
@@ -331,7 +349,54 @@ pub struct EngineCfg {
     /// `decode_defaults.corrector_threshold`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corrector_threshold: Option<f32>,
+    pub analyzer: bool,
+    pub corrector: bool,
+    pub translator: bool,
+    pub context_reading: bool,
+    pub context_chars: usize,
+    pub context_reading_max: usize,
+    pub translate_by_sentence: bool,
+    pub analyzer_idle_secs: u64,
+    pub translator_idle_secs: u64,
 }
+
+impl Default for EngineCfg {
+    fn default() -> Self {
+        Self {
+            model_manifest: None,
+            engine_exe: None,
+            model_dir: Default::default(),
+            ort_dylib: Default::default(),
+            beam_width: Default::default(),
+            top_k: Default::default(),
+            top_k_per_step: Default::default(),
+            max_context: Default::default(),
+            symbol_split: Default::default(),
+            symbol_token: Default::default(),
+            digit_split: Default::default(),
+            vocab_blacklist: Default::default(),
+            emit_frames: Default::default(),
+            analyzer_manifest: None,
+            corrector_manifest: None,
+            translator_manifest: None,
+            corrector_threshold: None,
+            analyzer: true,
+            corrector: true,
+            translator: true,
+            context_reading: true,
+            context_chars: DEFAULT_CONTEXT_CHARS,
+            context_reading_max: DEFAULT_CONTEXT_READING_MAX,
+            translate_by_sentence: true,
+            analyzer_idle_secs: DEFAULT_ANALYZER_IDLE_SECS,
+            translator_idle_secs: DEFAULT_TRANSLATOR_IDLE_SECS,
+        }
+    }
+}
+
+pub const DEFAULT_CONTEXT_CHARS: usize = 32;
+pub const DEFAULT_CONTEXT_READING_MAX: usize = 24;
+pub const DEFAULT_ANALYZER_IDLE_SECS: u64 = 120;
+pub const DEFAULT_TRANSLATOR_IDLE_SECS: u64 = 300;
 
 /// The reading corrector's threshold where config.toml sets none: 4 nats, by
 /// a sweep of Cymbidium-v1.2-class models with their corrector (top 1 of
@@ -386,8 +451,7 @@ pub struct CandidateWindowCfg {
     pub font_pt: u32,
     #[serde(default, skip_serializing)]
     pub font_face: serde::de::IgnoredAny,
-    #[serde(default, skip_serializing)]
-    pub page_size: serde::de::IgnoredAny,
+    pub page_size: usize,
     #[serde(default, skip_serializing)]
     pub highlight_color: serde::de::IgnoredAny,
     #[serde(default, skip_serializing)]
@@ -400,6 +464,12 @@ pub struct CandidateWindowCfg {
     pub footer_color: serde::de::IgnoredAny,
 }
 
+impl CandidateWindowCfg {
+    pub fn page(&self) -> usize {
+        self.page_size.clamp(1, PAGE_SIZE)
+    }
+}
+
 impl Default for CandidateWindowCfg {
     fn default() -> Self {
         Self {
@@ -410,7 +480,7 @@ impl Default for CandidateWindowCfg {
             font_weight: 400,
             font_pt: 16,
             font_face: Default::default(),
-            page_size: Default::default(),
+            page_size: PAGE_SIZE,
             highlight_color: Default::default(),
             highlight_text_color: Default::default(),
             bg_color: Default::default(),
@@ -423,8 +493,7 @@ impl Default for CandidateWindowCfg {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FrontendCfg {
-    #[serde(default, skip_serializing)]
-    pub live_min_dispatch_chars: serde::de::IgnoredAny,
+    pub live_min_dispatch_chars: usize,
     #[serde(default, skip_serializing)]
     pub force_convert_on_space: serde::de::IgnoredAny,
     /// Virtual-key symbol outputs keyed by stable names such as
@@ -542,6 +611,13 @@ pub struct FrontendCfg {
     pub off_keys: Vec<String>,
     pub translate_keys: Vec<String>,
     pub translate_ahead_ms: u64,
+    pub translate_wait_ms: u64,
+    pub mixed_input: bool,
+    pub replace_broken_top: bool,
+    pub symbol_segments: bool,
+    pub symbol_digits: bool,
+    pub live_settle_ms: u64,
+    pub uncertain_idle_ms: u64,
 }
 
 /// How far mixed input cases English typed in lowercase
@@ -673,7 +749,7 @@ pub fn default_translate_ahead_ms() -> u64 {
 impl Default for FrontendCfg {
     fn default() -> Self {
         Self {
-            live_min_dispatch_chars: Default::default(),
+            live_min_dispatch_chars: 3,
             force_convert_on_space: Default::default(),
             symbols: default_symbol_map(),
             symbol_width: SymbolWidth::AsTyped,
@@ -709,7 +785,22 @@ impl Default for FrontendCfg {
             off_keys: vec!["ImeOff".to_string()],
             translate_keys: vec!["F11".to_string()],
             translate_ahead_ms: default_translate_ahead_ms(),
+            translate_wait_ms: default_translate_wait_ms(),
+            mixed_input: true,
+            replace_broken_top: true,
+            symbol_segments: true,
+            symbol_digits: true,
+            live_settle_ms: 4,
+            uncertain_idle_ms: 600,
         }
+    }
+}
+
+pub fn default_translate_wait_ms() -> u64 {
+    if cfg!(target_os = "android") {
+        15_000
+    } else {
+        5_000
     }
 }
 
@@ -1413,6 +1504,46 @@ mixed_model = \"C:/p/mixed\"
     }
 
     #[test]
+    fn a_feature_switched_off_is_off_in_every_application() {
+        let cfg = Config::load_from_str(
+            "[engine]\nanalyzer = false\ncorrector = false\ntranslator = false\n\
+             analyzer_manifest = \"a.json\"\ntranslator_manifest = \"t.json\"\n\
+             [frontend]\nmixed_input = false\nmixed_model = \"m\"\n",
+        )
+        .unwrap();
+        let (c, _) = cfg.for_app("notepad.exe");
+        assert_eq!(c.frontend.mixed_model.as_deref(), Some(""));
+        assert!(c.frontend.translate_keys.is_empty());
+        for p in [
+            &c.engine.analyzer_manifest,
+            &c.engine.corrector_manifest,
+            &c.engine.translator_manifest,
+        ] {
+            assert_eq!(p.as_deref(), Some(Path::new("")));
+        }
+        let c = c.with_install(
+            &Config::load_from_str(
+                "[engine]\nanalyzer_manifest = \"i/a.json\"\ntranslator_manifest = \"i/t.json\"\n",
+            )
+            .unwrap(),
+        );
+        assert_eq!(c.engine.analyzer_manifest.as_deref(), Some(Path::new("")));
+        let (on, _) = Config::default().for_app("notepad.exe");
+        assert_eq!(on.frontend.translate_keys, ["F11"]);
+        assert_eq!(on.frontend.mixed_model, None);
+        let d = Config::default();
+        assert_eq!(
+            (
+                d.ui.candidate_window.page(),
+                d.frontend.live_min_dispatch_chars
+            ),
+            (10, 3)
+        );
+        let small = Config::load_from_str("[ui.candidate_window]\npage_size = 0\n").unwrap();
+        assert_eq!(small.ui.candidate_window.page(), 1);
+    }
+
+    #[test]
     fn an_application_takes_its_settings_over_the_rest() {
         let cfg = Config::load_from_str(
             "[frontend]\nprediction = true\n\n[[apps]]\nprocess = \"Code.exe\"\nstart = \"off\"\nprediction = false\nmixed_input = false\n",
@@ -1474,7 +1605,7 @@ mixed_model = \"C:/p/mixed\"
             "{text}"
         );
         assert!(text.contains("beam_width = 30"), "{text}");
-        assert!(!text.contains("live_min_dispatch_chars"), "{text}");
+        assert!(text.contains("live_min_dispatch_chars = 3"), "{text}");
         let back = Config::load_from_path(&path).unwrap();
         assert_eq!(back.engine.model_manifest, Some(PathBuf::from("m.json")));
         assert_eq!(back.frontend.punctuation, PunctuationStyle::CommaPeriod);
@@ -1672,9 +1803,7 @@ timeout_ms = 20000
             "symbol_token",
             "vocab_blacklist",
             "font_face",
-            "page_size",
             "color",
-            "live_min_dispatch_chars",
             "full_width_space",
             "escape_to_kana",
             "preedit_cursor_at_start",

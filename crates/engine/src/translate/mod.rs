@@ -57,6 +57,18 @@ impl Translator {
         Ok(Some(lines.join("\n")))
     }
 
+    pub fn translate_whole_until(
+        &self,
+        text: &str,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<String>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Ok(Some(String::new()));
+        }
+        self.translate_one(text, stop)
+    }
+
     fn translate_one(&self, text: &str, stop: &dyn Fn() -> bool) -> Result<Option<String>> {
         if stop() {
             return Ok(None);
@@ -71,8 +83,12 @@ impl Translator {
 }
 
 const ENDS: &[char] = &['。', '！', '？', '!', '?'];
-const OPENS: &[char] = &['「', '『', '（', '(', '【', '〔', '〈', '《', '［', '[', '｛', '{'];
-const CLOSES: &[char] = &['」', '』', '）', ')', '】', '〕', '〉', '》', '］', ']', '｝', '}'];
+const OPENS: &[char] = &[
+    '「', '『', '（', '(', '【', '〔', '〈', '《', '［', '[', '｛', '{',
+];
+const CLOSES: &[char] = &[
+    '」', '』', '）', ')', '】', '〕', '〉', '》', '］', ']', '｝', '}',
+];
 
 fn push_trimmed<'a>(out: &mut Vec<&'a str>, s: &'a str) {
     let s = s.trim();

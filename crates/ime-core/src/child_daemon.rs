@@ -949,6 +949,35 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
             .or_else(|| corrector_of(c).map(|_| crate::config::DEFAULT_CORRECTOR_THRESHOLD))
             .map(|t| t.to_string()),
     );
+    use crate::config as d;
+    let unless = |v: u64, default: u64| (v != default).then(|| v.to_string());
+    let chars = if c.context_reading {
+        c.context_chars
+    } else {
+        0
+    };
+    flag(
+        "context-chars",
+        unless(chars as u64, d::DEFAULT_CONTEXT_CHARS as u64),
+    );
+    flag(
+        "context-reading-max",
+        unless(
+            c.context_reading_max as u64,
+            d::DEFAULT_CONTEXT_READING_MAX as u64,
+        ),
+    );
+    flag(
+        "analyzer-idle-secs",
+        unless(c.analyzer_idle_secs, d::DEFAULT_ANALYZER_IDLE_SECS),
+    );
+    flag(
+        "translator-idle-secs",
+        unless(c.translator_idle_secs, d::DEFAULT_TRANSLATOR_IDLE_SECS),
+    );
+    if !c.translate_by_sentence {
+        args.push("--translate-whole".to_string());
+    }
     args
 }
 
@@ -963,6 +992,33 @@ mod tests {
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn engine_knobs_go_to_the_engine_only_when_changed() {
+        let changed = EngineCfg {
+            context_chars: 16,
+            context_reading_max: 40,
+            analyzer_idle_secs: 30,
+            translator_idle_secs: 600,
+            translate_by_sentence: false,
+            ..EngineCfg::default()
+        };
+        let args = args_of(&changed);
+        for want in [
+            "--context-chars=16",
+            "--context-reading-max=40",
+            "--analyzer-idle-secs=30",
+            "--translator-idle-secs=600",
+            "--translate-whole",
+        ] {
+            assert!(args.iter().any(|a| a == want), "{want}: {args:?}");
+        }
+        let off = EngineCfg {
+            context_reading: false,
+            ..EngineCfg::default()
+        };
+        assert!(args_of(&off).iter().any(|a| a == "--context-chars=0"));
     }
 
     #[test]

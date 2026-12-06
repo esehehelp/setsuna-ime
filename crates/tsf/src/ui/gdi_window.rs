@@ -12,7 +12,7 @@ pub struct GdiCandidateUi {
 impl GdiCandidateUi {
     pub fn new(cfg: &setsuna_core::config::Config) -> Self {
         Self {
-            inner: CandidateWindow::new(&cfg.ui.candidate_window, setsuna_core::config::PAGE_SIZE),
+            inner: CandidateWindow::new(&cfg.ui.candidate_window, cfg.ui.candidate_window.page()),
             visible: false,
             suggesting: false,
         }

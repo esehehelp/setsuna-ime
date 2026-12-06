@@ -4,9 +4,7 @@ use chrono::Local;
 
 use crate::char_forms::{self, Form};
 
-use super::state::{
-    consumed, not_consumed, translating, FormShown, Phase, TranslateJob, LIVE_MIN_DISPATCH_CHARS,
-};
+use super::state::{consumed, not_consumed, translating, FormShown, Phase, TranslateJob};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -791,7 +789,7 @@ impl EngineBridge {
                 // a reading too short to convert while typing shows its kana
                 // unless a conversion of it is shown: so it is committed (its
                 // list, back from the candidate window, committed the first)
-                let short = self.composing.live_reading().chars().count() < LIVE_MIN_DISPATCH_CHARS
+                let short = self.composing.live_reading().chars().count() < self.cfg.live_min_chars
                     && self.comp.cached_prefix_kanji.is_empty();
                 let cand_top = candidates
                     .first()
@@ -1282,7 +1280,7 @@ impl EngineBridge {
         let translation = self
             .client
             .as_ref()
-            .and_then(|c| c.translate(&source, super::state::TRANSLATE_WAIT));
+            .and_then(|c| c.translate(&source, self.cfg.translate_wait));
         let Some(text) = translation else {
             self.comp.translate_status = true;
             return consumed(vec![Action::Status {

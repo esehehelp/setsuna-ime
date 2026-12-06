@@ -12,7 +12,7 @@ use crate::keymap::{classify_vk, Mods, OnOff};
 use crate::placement::Rect;
 use crate::tsf::edit_session::ActionEditSession;
 use crate::tsf::text_input_processor::SetsunaTextService_Impl;
-use setsuna_core::engine_bridge::{Action, KeyKind, LIVE_SETTLE};
+use setsuna_core::engine_bridge::{Action, KeyKind};
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // OnPreservedKey takes *const GUID per the TSF interface
 impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
@@ -223,7 +223,11 @@ impl SetsunaTextService_Impl {
         }
 
         if let Some(context) = pic {
-            let settled = self.inner.borrow_mut().engine.settle_live(LIVE_SETTLE);
+            let settled = {
+                let mut inner = self.inner.borrow_mut();
+                let wait = inner.engine.live_settle();
+                inner.engine.settle_live(wait)
+            };
             if !settled.is_empty() {
                 setsuna_core::diagnostics::log("OnKeyDown: the conversion came in");
             }

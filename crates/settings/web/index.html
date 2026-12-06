@@ -275,6 +275,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <button type="button" data-page="learning">学習・予測</button>
   <button type="button" data-page="apps">アプリ別設定</button>
   <button type="button" data-page="rewrite" data-desktop>書き直し</button>
+  <button type="button" data-page="advanced">詳細設定</button>
 </div>
 <div class="meta">
   <div class="path" data-version></div>
@@ -794,6 +795,166 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     <textarea id="instructions"></textarea>
   </div>
   <div class="note">書き直しモードでの変換時は、読み・変換結果（および有効時はカーソル前の文章）が選択した接続先へ送信されます。</div>
+</div>
+</section>
+
+<section class="page" data-page="advanced">
+<div class="group">
+<h2>機能のオン／オフ</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">英日混在入力</div>
+      <div class="desc">ローマ字の入力中に英単語をそのまま入力できるようにします。オフにすると、英字はすべてローマ字として扱います。</div>
+    </div>
+    <div class="control" data-switch="frontend.mixed_input"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">英訳</div>
+      <div class="desc">変換中の文を英訳キーで英語にします。オフにすると英訳モデルを読み込まず（エンジンのメモリが約 150MB 減ります）、英訳キーも効かなくなります。</div>
+    </div>
+    <div class="control" data-switch="engine.translator"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">形態素解析器</div>
+      <div class="desc">変換結果を単語に分けます。文節の区切り、紛らわしい箇所の下線、前の文ごとの変換に使います。オフにするとメモリが約 27MB 減りますが、これらも精度が下がるか止まります。</div>
+    </div>
+    <div class="control" data-switch="engine.analyzer"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">読み補正モデル</div>
+      <div class="desc">打ち間違えた読みを補正して変換し、補正前の読みの候補も出します。</div>
+    </div>
+    <div class="control" data-switch="engine.corrector"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">前の文ごとの変換</div>
+      <div class="desc">カーソルの前にある文の読みを今の読みにつなげて一緒に変換し、文脈に合う候補を先頭にします（例: 淹れたてのお茶を一口飲んでみた。→ 熱いね。）。形態素解析器が必要です。</div>
+    </div>
+    <div class="control" data-switch="engine.context_reading"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">崩れた候補の差し替え</div>
+      <div class="desc">変換の先頭が崩れた表記（例: カ事）で、すぐ下に読み辞書がずっと自然とみなす候補があるとき、先頭を入れ替えます。</div>
+    </div>
+    <div class="control" data-switch="frontend.replace_broken_top"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">記号で文節を分ける</div>
+      <div class="desc">かっこや / % &amp; などの記号の位置で文節を区切ります（例: 東京｜/｜大阪）。</div>
+    </div>
+    <div class="control" data-switch="frontend.symbol_segments"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">記号の前後の数字を算用数字にする</div>
+      <div class="desc">/ % 〜 : などの記号に隣り合う漢数字を算用数字にします（例: 五十%オフ → 50%オフ、三〜五人 → 3〜5人）。</div>
+    </div>
+    <div class="control" data-switch="frontend.symbol_digits"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">英訳を文ごとに分ける</div>
+      <div class="desc">複数の文を 1 文ずつ英訳してつなぎます。まとめて英訳すると途中の文が抜けることがあります。</div>
+    </div>
+    <div class="control" data-switch="engine.translate_by_sentence"></div>
+  </div>
+</div>
+</div>
+<div class="group">
+<h2>英訳</h2>
+<div class="card">
+  <div class="row" data-desktop>
+    <div class="text">
+      <div class="title">英訳キー</div>
+      <div class="desc">変換中の文を英訳するキーをカンマ区切りで指定します（例: F11、Ctrl+E）。</div>
+    </div>
+    <div class="control"><input type="text" class="wide" data-keys="translate_keys" placeholder="F11"></div>
+  </div>
+  <div class="row" data-range="frontend.translate_ahead_ms" data-min="0" data-max="2000" data-step="100" data-unit="ms">
+    <div class="text">
+      <div class="title">先に英訳しておくまでの待ち時間</div>
+      <div class="desc">入力の手が止まってからこの時間がたつと、英訳キーを押す前に裏で英訳しておきます。0 にすると先に英訳しません。既定は 300ms です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="frontend.translate_wait_ms" data-min="1000" data-max="30000" data-step="1000" data-unit="ms">
+    <div class="text">
+      <div class="title">英訳を待つ時間</div>
+      <div class="desc">英訳キーを押してから英訳を待つ上限です。これを過ぎると「英訳できませんでした」と表示します。既定は 5000ms です。</div>
+    </div>
+  </div>
+</div>
+</div>
+<div class="group">
+<h2>数値とタイミング</h2>
+<div class="card">
+  <div class="row" data-range="ui.candidate_window.page_size" data-min="1" data-max="10" data-step="1" data-unit="件">
+    <div class="text">
+      <div class="title">候補 1 ページの件数</div>
+      <div class="desc">候補ウィンドウの 1 ページに並べる候補の数です。既定は 10 件です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="frontend.live_min_dispatch_chars" data-min="1" data-max="10" data-step="1" data-unit="文字">
+    <div class="text">
+      <div class="title">ライブ変換を始める文字数</div>
+      <div class="desc">読みがこの文字数に達してからライブ変換を始めます。短い読みはかなのまま表示します。既定は 3 文字です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="frontend.live_settle_ms" data-min="0" data-max="50" data-step="1" data-unit="ms">
+    <div class="text">
+      <div class="title">キー入力のたびに変換を待つ時間</div>
+      <div class="desc">キーを押すたびに、変換結果をこの時間まで待ってから表示します。間に合えばかなと変換結果を二度描かずに済みます。既定は 4ms です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="frontend.uncertain_idle_ms" data-min="100" data-max="3000" data-step="100" data-unit="ms">
+    <div class="text">
+      <div class="title">紛らわしい箇所に下線を引くまでの待ち時間</div>
+      <div class="desc">入力の手が止まってからこの時間がたつと、紛らわしい箇所を調べて下線を引きます。既定は 600ms です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="engine.context_chars" data-min="0" data-max="64" data-step="4" data-unit="文字">
+    <div class="text">
+      <div class="title">前の文として読む長さ</div>
+      <div class="desc">前の文ごとの変換で、カーソルの前から読む文字数の上限です。0 にすると前の文ごとの変換をしません。既定は 32 文字です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="engine.context_reading_max" data-min="4" data-max="80" data-step="4" data-unit="文字">
+    <div class="text">
+      <div class="title">前の文ごとの変換を使う読みの長さの上限</div>
+      <div class="desc">今の読みがこれより長いときは、前の文ごとの変換をしません。長い読みはそれ自体が文脈を持ち、効き目が小さいわりに時間がかかるためです。既定は 24 文字です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="engine.analyzer_idle_secs" data-min="10" data-max="1800" data-step="10" data-unit="秒">
+    <div class="text">
+      <div class="title">形態素解析器を手放すまでの時間</div>
+      <div class="desc">入力がないままこの時間がたつと、形態素解析器をメモリから外します。既定は 120 秒です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="engine.translator_idle_secs" data-min="10" data-max="3600" data-step="10" data-unit="秒">
+    <div class="text">
+      <div class="title">英訳モデルを手放すまでの時間</div>
+      <div class="desc">入力がないままこの時間がたつと、英訳モデルをメモリから外します。既定は 300 秒です。</div>
+    </div>
+  </div>
+</div>
+</div>
+<div class="group">
+<h2>診断</h2>
+<div class="card">
+  <div class="row">
+    <div class="text">
+      <div class="title">入力した文字をログに残す</div>
+      <div class="desc">不具合の調査用に、入力した読みや変換結果を IME のログに書きます。ログは端末内にだけ残ります。管理者権限のアプリでは常に残しません。</div>
+    </div>
+    <div class="control" data-switch="diagnostics.log_typed_text"></div>
+  </div>
+</div>
 </div>
 </section>
 
@@ -1691,6 +1852,7 @@ window.setsuna = {
     // Keep unsaved edits unless the file is (re)loaded or they were saved.
     if (msg.action === "init" || (msg.action === "save" && msg.ok)) {
       cfg = msg.config;
+      cfg.diagnostics ??= { log_typed_text: false };
       saved = JSON.stringify(cfg);
       canSave = !msg.load_error && msg.path !== null;
       for (const e of document.querySelectorAll("[data-config-path]")) {

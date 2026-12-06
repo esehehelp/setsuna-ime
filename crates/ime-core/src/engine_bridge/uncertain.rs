@@ -8,8 +8,6 @@ use crate::segmented::Segmented;
 use super::state::Phase;
 use super::{Action, EngineBridge};
 
-pub(super) const UNCERTAIN_IDLE: Duration = Duration::from_millis(600);
-
 pub(super) const UNCERTAIN_MARGIN: f32 = 3.0;
 
 #[derive(Debug, Clone, Default, PartialEq)]

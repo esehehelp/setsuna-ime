@@ -895,7 +895,7 @@ impl SetsunaTextService_Impl {
             // the GDI window shows 10 per page, labelled 1–9, 0
             inner
                 .engine
-                .set_candidate_paging(setsuna_core::config::PAGE_SIZE, true);
+                .set_candidate_paging(cfg.ui.candidate_window.page(), true);
             if let Some(w) = window {
                 gone.1 = inner.candidate_window.replace(w);
                 inner.window_made = Some(window_key);

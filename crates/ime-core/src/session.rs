@@ -179,7 +179,7 @@ impl Session {
         bridge.set_saves_settings(true);
         bridge.use_user_dictionary_file();
         bridge.open_predictor(&cfg.frontend);
-        bridge.set_candidate_paging(crate::config::PAGE_SIZE, true);
+        bridge.set_candidate_paging(cfg.ui.candidate_window.page(), true);
         bridge.set_live_conversion(live_conversion(cfg));
         Self {
             bridge,
@@ -214,7 +214,7 @@ impl Session {
         self.bridge.use_user_dictionary_file();
         self.bridge.open_predictor(&cfg.frontend);
         self.bridge
-            .set_candidate_paging(crate::config::PAGE_SIZE, true);
+            .set_candidate_paging(cfg.ui.candidate_window.page(), true);
         self.bridge.set_live_conversion(live_conversion(cfg));
         self.symbols = cfg.frontend.symbols.clone();
         self.on_off = on_off_keys(cfg);
@@ -306,7 +306,7 @@ impl Session {
     }
 
     pub fn page_size(&self) -> usize {
-        crate::config::PAGE_SIZE
+        self.bridge.page_size()
     }
 
     /// Handle a key press in a normal field whose text cannot be read;
@@ -385,7 +385,8 @@ impl Session {
         }
         self.apply(outcome.actions);
         // the conversion the key asked for, drawn with it when in at once
-        let settled = self.bridge.settle_live(crate::engine_bridge::LIVE_SETTLE);
+        let wait = self.bridge.live_settle();
+        let settled = self.bridge.settle_live(wait);
         self.apply(settled);
         true
     }
@@ -525,7 +526,7 @@ impl Session {
         // at most a page of the conversion, so the panel never grows past it
         self.view.suggestions = suggestions
             .iter()
-            .take(crate::config::PAGE_SIZE)
+            .take(self.bridge.page_size())
             .cloned()
             .collect();
         self.view.suggestion_comments = self
