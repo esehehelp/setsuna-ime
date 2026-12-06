@@ -406,25 +406,34 @@ enum Codes {
     Unpacked(Vec<i8>),
 }
 
-fn paired(path: Path, g: usize) -> bool {
-    path == Path::Vnni512 && g % 8 == 0
+fn paired(path: Path, g: usize, bits: u8) -> bool {
+    path == Path::Vnni512 && g % if bits == 2 { 16 } else { 8 } == 0
 }
 
 impl Codes {
-    fn for_path(w: &[u8], path: Path, paired: bool) -> Self {
+    fn for_path(w: &[u8], path: Path, paired: bool, bits: u8) -> Self {
         match path {
-            Path::Dot => Codes::Unpacked(Codes::unpack(w)),
-            _ => Codes::Packed(Codes::pack(w, paired)),
+            Path::Dot => Codes::Unpacked(Codes::unpack(w, bits)),
+            _ => Codes::Packed(Codes::pack(w, paired, bits)),
         }
     }
 
-    fn pack(w: &[u8], paired: bool) -> Vec<u8> {
+    fn pack(w: &[u8], paired: bool, bits: u8) -> Vec<u8> {
         if !paired {
             return w.to_vec();
         }
         // Each pair is read by one ZMM load; don't split it across cache lines.
         let mut packed = Vec::<u8>::with_capacity(w.len() + 63);
         packed.resize(packed.as_ptr().align_offset(64), 0);
+        if bits == 2 {
+            for p in w.chunks_exact(64) {
+                for i in 0..64 {
+                    let crumb = |c: usize| ((p[c * 16 + i % 16] >> (2 * (i / 16))) & 3) << (2 * c);
+                    packed.push(crumb(0) | crumb(1) | crumb(2) | crumb(3));
+                }
+            }
+            return packed;
+        }
         for p in w.chunks_exact(64) {
             for i in 0..64 {
                 let shift = (i / 32) * 4;
@@ -436,7 +445,13 @@ impl Codes {
         packed
     }
 
-    fn unpack(w: &[u8]) -> Vec<i8> {
+    fn unpack(w: &[u8], bits: u8) -> Vec<i8> {
+        if bits == 2 {
+            return w
+                .chunks(16)
+                .flat_map(|b| (0..64).map(move |v| ((b[v % 16] >> (2 * (v / 16))) & 3) as i8))
+                .collect();
+        }
         // each 32-byte block: the low nibbles are values 0-31, the high ones 32-63
         w.chunks(32)
             .flat_map(|b| {
@@ -470,6 +485,7 @@ pub(crate) struct GroupWeights {
     n: usize,
     k: usize,
     g: usize,
+    bits: u8,
     codes: Codes,
     /// Packed nibbles hold two consecutive steps at each lane, not two halves of one step.
     paired: bool,
@@ -520,9 +536,21 @@ impl GroupWeights {
         k: usize,
         g: usize,
     ) -> Result<Self, String> {
-        Self::in_place_for(w, scales, zeros, n, k, g, detect())
+        Self::in_place_for(w, scales, zeros, n, k, g, 4, detect())
     }
 
+    pub(crate) fn in_place_q2(
+        w: &[u8],
+        scales: &[f32],
+        zeros: &[f32],
+        n: usize,
+        k: usize,
+        g: usize,
+    ) -> Result<Self, String> {
+        Self::in_place_for(w, scales, zeros, n, k, g, 2, detect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn in_place_for(
         w: &[u8],
         scales: &[f32],
@@ -530,6 +558,7 @@ impl GroupWeights {
         n: usize,
         k: usize,
         g: usize,
+        bits: u8,
         path: Path,
     ) -> Result<Self, String> {
         if n == 0 || k == 0 || n % 16 != 0 || g % 4 != 0 || g == 0 || k % g != 0 {
@@ -537,9 +566,12 @@ impl GroupWeights {
                 "N {n} must be in 16s, the group {g} in 4s and divide K {k}, neither N nor K 0"
             ));
         }
+        if bits != 2 && bits != 4 {
+            return Err(format!("{bits}-bit codes"));
+        }
         let groups = k / g;
-        if w.len() != groups * n * g / 2 || scales.len() != n * groups || zeros.len() != n * groups
-        {
+        let bytes = groups * n * g * bits as usize / 8;
+        if w.len() != bytes || scales.len() != n * groups || zeros.len() != n * groups {
             return Err(format!(
                 "{} code bytes, {} scales, {} zeros for N {n}, K {k}, group {g}",
                 w.len(),
@@ -547,12 +579,13 @@ impl GroupWeights {
                 zeros.len()
             ));
         }
-        let paired = paired(path, g);
-        let codes = Codes::for_path(w, path, paired);
+        let paired = paired(path, g, bits);
+        let codes = Codes::for_path(w, path, paired, bits);
         let mut weights = GroupWeights {
             n,
             k,
             g,
+            bits,
             codes,
             paired,
             scale: vec![0f32; groups * n],
@@ -564,7 +597,7 @@ impl GroupWeights {
             for o in 0..n {
                 let (s, z) = (scales[o * groups + gi], zeros[o * groups + gi]);
                 let c: u32 = (0..g)
-                    .map(|i| Self::packed_code(w, n, g, o, gi * g + i) as u32)
+                    .map(|i| Self::code_in(w, bits, n, g, o, gi * g + i) as u32)
                     .sum();
                 weights.scale[gi * n + o] = s;
                 weights.scale_zero[gi * n + o] = -(s * z);
@@ -589,14 +622,19 @@ impl GroupWeights {
         match &self.codes {
             Codes::Packed(_) => {
                 let p = self.packed();
-                if self.paired {
-                    let (g, n) = (self.g, self.n);
-                    let (gi, ii) = (i / g, i % g);
-                    let pair = (o / 16) * (g / 8) + ii / 8;
-                    let v = (o % 16) * 4 + ii % 4;
-                    (p[gi * (n * g / 2) + pair * 64 + v] >> ((ii % 8) / 4 * 4)) & 0xf
-                } else {
-                    Self::packed_code(p, self.n, self.g, o, i)
+                let (g, n) = (self.g, self.n);
+                let (gi, ii) = (i / g, i % g);
+                let v = (o % 16) * 4 + ii % 4;
+                match (self.paired, self.bits) {
+                    (true, 2) => {
+                        let quad = (o / 16) * (g / 16) + ii / 16;
+                        (p[gi * (n * g / 4) + quad * 64 + v] >> ((ii % 16) / 4 * 2)) & 3
+                    }
+                    (true, _) => {
+                        let pair = (o / 16) * (g / 8) + ii / 8;
+                        (p[gi * (n * g / 2) + pair * 64 + v] >> ((ii % 8) / 4 * 4)) & 0xf
+                    }
+                    (false, bits) => Self::code_in(p, bits, n, g, o, i),
                 }
             }
             Codes::Unpacked(u) => {
@@ -607,6 +645,21 @@ impl GroupWeights {
                 u[(gi * (n * g / 2) + block * 32) * 2 + v] as u8
             }
         }
+    }
+
+    fn code_in(w: &[u8], bits: u8, n: usize, g: usize, o: usize, i: usize) -> u8 {
+        if bits == 2 {
+            Self::packed_code2(w, n, g, o, i)
+        } else {
+            Self::packed_code(w, n, g, o, i)
+        }
+    }
+
+    fn packed_code2(w: &[u8], n: usize, g: usize, o: usize, i: usize) -> u8 {
+        let (gi, ii) = (i / g, i % g);
+        let block = (o / 16) * (g / 4) + ii / 4;
+        let v = (o % 16) * 4 + ii % 4;
+        (w[gi * (n * g / 4) + block * 16 + v % 16] >> (2 * (v / 16))) & 3
     }
 
     /// The code as the packed bytes hold it (32-byte blocks: low nibbles 0-31, high nibbles 32-63).
@@ -889,8 +942,8 @@ impl GroupWeights {
     #[cfg(test)]
     fn set_layout(&mut self, w: &[u8], path: Path) {
         self.path = path;
-        self.paired = paired(path, self.g);
-        self.codes = Codes::for_path(w, path, self.paired);
+        self.paired = paired(path, self.g, self.bits);
+        self.codes = Codes::for_path(w, path, self.paired, self.bits);
     }
 }
 
@@ -1117,16 +1170,34 @@ mod x86 {
                 let (sc, sz, tt) = (w.scale.as_ptr(), w.scale_zero.as_ptr(), w.t.as_ptr());
                 let ones = _mm256_set1_epi16(1);
                 let low = _mm256_set1_epi8(0x0f);
+                let low2 = _mm256_set1_epi8(0x03);
+                let sh01 = _mm256_setr_epi32(0, 0, 0, 0, 2, 2, 2, 2);
+                let sh23 = _mm256_setr_epi32(4, 4, 4, 4, 6, 6, 6, 6);
+                let q2 = w.bits == 2;
                 for gi in 0..groups {
                     let mut acc = [[_mm256_setzero_si256(); 2]; RT];
                     let off = gi * gstride + ob * steps * 64;
-                    let pg = w.codes.packed().as_ptr().add(off / 2);
+                    let pg = w
+                        .codes
+                        .packed()
+                        .as_ptr()
+                        .add(if q2 { off / 4 } else { off / 2 });
                     for s in 0..steps {
-                        let v = _mm256_loadu_si256(pg.add(s * 32) as *const __m256i);
-                        let (w0, w1) = (
-                            _mm256_and_si256(v, low),
-                            _mm256_and_si256(_mm256_srli_epi16::<4>(v), low),
-                        );
+                        let (w0, w1) = if q2 {
+                            let v = _mm256_broadcastsi128_si256(_mm_loadu_si128(
+                                pg.add(s * 16) as *const __m128i
+                            ));
+                            (
+                                _mm256_and_si256(_mm256_srlv_epi32(v, sh01), low2),
+                                _mm256_and_si256(_mm256_srlv_epi32(v, sh23), low2),
+                            )
+                        } else {
+                            let v = _mm256_loadu_si256(pg.add(s * 32) as *const __m256i);
+                            (
+                                _mm256_and_si256(v, low),
+                                _mm256_and_si256(_mm256_srli_epi16::<4>(v), low),
+                            )
+                        };
                         for (r, ar) in acc.iter_mut().enumerate() {
                             let x = _mm256_set1_epi32(bcast4(q.add(r * k + gi * g + s * 4)));
                             ar[0] = $dot!(ar[0], x, w0, ones);
@@ -1256,19 +1327,35 @@ mod x86 {
         let (sc, sz, tt) = (w.scale.as_ptr(), w.scale_zero.as_ptr(), w.t.as_ptr());
         let ones = _mm_set1_epi16(1);
         let low = _mm_set1_epi8(0x0f);
+        let low2 = _mm_set1_epi8(0x03);
+        let q2 = w.bits == 2;
         for gi in 0..groups {
             let mut acc = [[_mm_setzero_si128(); 4]; RT];
             let off = gi * gstride + ob * steps * 64;
-            let pg = w.codes.packed().as_ptr().add(off / 2);
+            let pg = w
+                .codes
+                .packed()
+                .as_ptr()
+                .add(if q2 { off / 4 } else { off / 2 });
             for s in 0..steps {
-                let p0 = _mm_loadu_si128(pg.add(s * 32) as *const __m128i);
-                let p1 = _mm_loadu_si128(pg.add(s * 32 + 16) as *const __m128i);
-                let wv = [
-                    _mm_and_si128(p0, low),
-                    _mm_and_si128(p1, low),
-                    _mm_and_si128(_mm_srli_epi16::<4>(p0), low),
-                    _mm_and_si128(_mm_srli_epi16::<4>(p1), low),
-                ];
+                let wv = if q2 {
+                    let p = _mm_loadu_si128(pg.add(s * 16) as *const __m128i);
+                    [
+                        _mm_and_si128(p, low2),
+                        _mm_and_si128(_mm_srli_epi16::<2>(p), low2),
+                        _mm_and_si128(_mm_srli_epi16::<4>(p), low2),
+                        _mm_and_si128(_mm_srli_epi16::<6>(p), low2),
+                    ]
+                } else {
+                    let p0 = _mm_loadu_si128(pg.add(s * 32) as *const __m128i);
+                    let p1 = _mm_loadu_si128(pg.add(s * 32 + 16) as *const __m128i);
+                    [
+                        _mm_and_si128(p0, low),
+                        _mm_and_si128(p1, low),
+                        _mm_and_si128(_mm_srli_epi16::<4>(p0), low),
+                        _mm_and_si128(_mm_srli_epi16::<4>(p1), low),
+                    ]
+                };
                 for (r, ar) in acc.iter_mut().enumerate() {
                     let x = _mm_set1_epi32(bcast4(q.add(r * k + gi * g + s * 4)));
                     for (ac, wc) in ar.iter_mut().zip(&wv) {
@@ -1386,12 +1473,61 @@ mod x86 {
         let (sc, sz, tt) = (w.scale.as_ptr(), w.scale_zero.as_ptr(), w.t.as_ptr());
         let low = _mm256_set1_epi8(0x0f);
         let low512 = _mm512_set1_epi8(0x0f);
+        let low2 = _mm512_set1_epi8(0x03);
+        let shifts = _mm512_setr_epi32(0, 0, 0, 0, 2, 2, 2, 2, 4, 4, 4, 4, 6, 6, 6, 6);
+        let q2 = w.bits == 2;
         let codes = w.packed().as_ptr();
         let mut fs = [[_mm512_setzero_ps(); C]; RT];
         for gi in 0..groups {
             let mut acc = [[_mm512_setzero_si512(); C]; RT];
-            let pg = codes.add(gi * gstride / 2);
-            if PAIRED {
+            let pg = codes.add(if q2 {
+                gi * gstride / 4
+            } else {
+                gi * gstride / 2
+            });
+            if PAIRED && q2 {
+                for s in (0..steps).step_by(4) {
+                    let mut packed = [_mm512_setzero_si512(); C];
+                    for (c, p) in packed.iter_mut().enumerate() {
+                        *p = _mm512_load_si512(pg.add(((ob + c) * steps + s) * 16).cast());
+                    }
+                    for t in 0..4 {
+                        let wt = packed.map(|p| {
+                            let v = match t {
+                                0 => p,
+                                1 => _mm512_srli_epi16::<2>(p),
+                                2 => _mm512_srli_epi16::<4>(p),
+                                _ => _mm512_srli_epi16::<6>(p),
+                            };
+                            _mm512_and_si512(v, low2)
+                        });
+                        for (r, ar) in acc.iter_mut().enumerate() {
+                            let x = _mm512_set1_epi32(bcast4(q.add(r * k + gi * g + (s + t) * 4)));
+                            for (ac, &wc) in ar.iter_mut().zip(&wt) {
+                                *ac = _mm512_dpbusd_epi32(*ac, x, wc);
+                            }
+                        }
+                    }
+                }
+            } else if !PAIRED && q2 {
+                for s in 0..steps {
+                    let mut wv = [_mm512_setzero_si512(); C];
+                    for (c, wc) in wv.iter_mut().enumerate() {
+                        let v =
+                            _mm_loadu_si128(pg.add(((ob + c) * steps + s) * 16) as *const __m128i);
+                        *wc = _mm512_and_si512(
+                            _mm512_srlv_epi32(_mm512_broadcast_i32x4(v), shifts),
+                            low2,
+                        );
+                    }
+                    for (r, ar) in acc.iter_mut().enumerate() {
+                        let x = _mm512_set1_epi32(bcast4(q.add(r * k + gi * g + s * 4)));
+                        for (ac, wc) in ar.iter_mut().zip(&wv) {
+                            *ac = _mm512_dpbusd_epi32(*ac, x, *wc);
+                        }
+                    }
+                }
+            } else if PAIRED {
                 for s in (0..steps).step_by(2) {
                     let mut packed = [_mm512_setzero_si512(); C];
                     for (c, p) in packed.iter_mut().enumerate() {
@@ -1765,7 +1901,7 @@ mod tests {
                         continue;
                     }
                     let other =
-                        GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, path).unwrap();
+                        GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, 4, path).unwrap();
                     let (mut yo, mut yob) = (vec![f32::NAN; rows * n], vec![7.5f32; rows * n]);
                     other.forward(&x, &mut yo, &mut GroupScratch::default());
                     other.forward_bias(&x, &mut yob, Some(&bias), &mut GroupScratch::default());
@@ -1802,6 +1938,82 @@ mod tests {
         #[cfg(not(target_arch = "x86_64"))]
         {
             path == Path::Plain || (path == Path::Dot && crate::cpu::dotprod())
+        }
+    }
+
+    fn pack2(codes: &[u8], n: usize, k: usize, g: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(n * k / 4);
+        for gi in 0..k / g {
+            for ob in 0..n / 16 {
+                for ig in 0..g / 4 {
+                    let mut block = [0u8; 64];
+                    for j in 0..16 {
+                        for t in 0..4 {
+                            block[j * 4 + t] = codes[(ob * 16 + j) * k + gi * g + ig * 4 + t];
+                        }
+                    }
+                    for j in 0..16 {
+                        out.push((0..4).fold(0u8, |b, c| b | ((block[c * 16 + j] & 3) << (2 * c))));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn two_bit_codes_give_the_bits_of_the_same_codes_in_four_bits_on_every_path() {
+        let mut seed = 31u64;
+        for &(n, k, g) in &[
+            (48usize, 192usize, 64usize),
+            (32, 256, 32),
+            (16, 64, 16),
+            (32, 96, 8),
+            (128, 64, 64),
+        ] {
+            let codes: Vec<u8> = (0..n * k)
+                .map(|_| (rnd(&mut seed) * 4.0) as u8 % 4)
+                .collect();
+            let groups = k / g;
+            let scales: Vec<f32> = (0..n * groups)
+                .map(|_| 0.01 + rnd(&mut seed) * 0.05)
+                .collect();
+            let zeros: Vec<f32> = (0..n * groups)
+                .map(|_| (rnd(&mut seed) * 4.0).floor() - 0.5)
+                .collect();
+            let (w2, w4) = (pack2(&codes, n, k, g), pack(&codes, n, k, g));
+            assert_eq!(w2.len(), n * k / 4);
+            let paths = [
+                Path::Vnni512,
+                Path::Vnni256,
+                Path::Avx2,
+                Path::Avx,
+                Path::Dot,
+                Path::Plain,
+            ];
+            for path in paths.into_iter().filter(|&p| has_path(p)) {
+                let two =
+                    GroupWeights::in_place_for(&w2, &scales, &zeros, n, k, g, 2, path).unwrap();
+                let four =
+                    GroupWeights::in_place_for(&w4, &scales, &zeros, n, k, g, 4, path).unwrap();
+                for o in 0..n {
+                    for i in 0..k {
+                        assert_eq!(two.code(o, i), codes[o * k + i], "{path:?} out {o} in {i}");
+                    }
+                }
+                for rows in [1usize, 3, 6, 13] {
+                    let x: Vec<f32> = (0..rows * k).map(|_| rnd(&mut seed) * 4.0 - 2.0).collect();
+                    let bias: Vec<f32> = (0..n).map(|_| rnd(&mut seed) - 0.5).collect();
+                    let (mut y2, mut y4) = (vec![7.5f32; rows * n], vec![0f32; rows * n]);
+                    two.forward_bias(&x, &mut y2, Some(&bias), &mut GroupScratch::default());
+                    four.forward_bias(&x, &mut y4, Some(&bias), &mut GroupScratch::default());
+                    assert_eq!(
+                        y2.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        y4.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                        "{path:?}, n {n} k {k} g {g} rows {rows}"
+                    );
+                }
+            }
         }
     }
 
@@ -1921,10 +2133,10 @@ mod tests {
             Path::Avx,
             Path::Plain,
         ] {
-            let gw = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, path).unwrap();
+            let gw = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, 4, path).unwrap();
             assert!(matches!(gw.codes, Codes::Packed(_)), "{path:?}");
         }
-        let dot = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, Path::Dot).unwrap();
+        let dot = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, 4, Path::Dot).unwrap();
         assert!(matches!(dot.codes, Codes::Unpacked(_)));
     }
 
@@ -1939,7 +2151,7 @@ mod tests {
             let zeros = vec![7.25; 2 * n];
             let bias: Vec<_> = (0..n).map(|_| rnd(&mut seed) - 0.5).collect();
             let plain =
-                GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, Path::Plain).unwrap();
+                GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, 4, Path::Plain).unwrap();
             let mut x: Vec<_> = (0..rows * k).map(|_| rnd(&mut seed) * 4.0 - 2.0).collect();
             x[..k].fill(-0.0);
             x[k] = f32::NAN;
@@ -1973,7 +2185,7 @@ mod tests {
                 if !has_path(path) {
                     continue;
                 }
-                let w = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, path).unwrap();
+                let w = GroupWeights::in_place_for(&w, &scales, &zeros, n, k, g, 4, path).unwrap();
                 assert_eq!((w.n(), w.k(), w.g()), (n, k, g));
                 let mut s = GroupScratch::default();
                 w.quantize_rows(&x, &mut s.q, &mut s.xs, &mut s.a);

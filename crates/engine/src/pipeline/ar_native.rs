@@ -125,6 +125,24 @@ pub(crate) fn map(path: &Path) -> Result<memmap2::Mmap> {
     unsafe { memmap2::Mmap::map(&file) }.with_context(|| format!("map {}", path.display()))
 }
 
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = u32::from(h & 0x8000) << 16;
+    let (exp, man) = (u32::from((h >> 10) & 0x1f), u32::from(h & 0x3ff));
+    match (exp, man) {
+        (0, 0) => f32::from_bits(sign),
+        (0, m) => {
+            let v = m as f32 * f32::from_bits(0x3380_0000);
+            if sign != 0 {
+                -v
+            } else {
+                v
+            }
+        }
+        (31, m) => f32::from_bits(sign | 0x7f80_0000 | (m << 13)),
+        (e, m) => f32::from_bits(sign | ((e + 112) << 23) | (m << 13)),
+    }
+}
+
 fn as_i8(b: &[u8]) -> &[i8] {
     unsafe { std::slice::from_raw_parts(b.as_ptr().cast::<i8>(), b.len()) }
 }
@@ -214,7 +232,19 @@ pub(crate) fn parse_safetensors<'a>(data: &'a [u8], format: &str) -> Result<(Str
                     .collect();
                 Weight::F32(v, shape)
             }
-            other => anyhow::bail!("{name}: dtype {other}, expected I8, U8 or F32"),
+            "F16" => {
+                anyhow::ensure!(
+                    bytes.len() == 2 * count,
+                    "{name}: {} bytes for {shape:?}",
+                    bytes.len()
+                );
+                let v = bytes
+                    .chunks_exact(2)
+                    .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+                    .collect();
+                Weight::F32(v, shape)
+            }
+            other => anyhow::bail!("{name}: dtype {other}, expected I8, U8, F16 or F32"),
         };
         weights.0.insert(name, w);
     }
@@ -2701,5 +2731,35 @@ mod tests {
         assert_eq!(w.f32("a.scale", &[2]).unwrap(), &[0.25, -2.0]);
         assert!(w.f32("a.q", &[2, 2]).is_err() && w.i8("a.q", &[4]).is_err());
         assert!(parse(&file("other")).is_err());
+    }
+
+    #[test]
+    fn half_floats_read_as_the_floats_they_are() {
+        let cases: [(u16, f32); 8] = [
+            (0x0000, 0.0),
+            (0x3c00, 1.0),
+            (0xc000, -2.0),
+            (0x3555, 0.333_251_95),
+            (0x7bff, 65504.0),
+            (0x0001, 5.960_464_5e-8),
+            (0x8400, -6.103_515_6e-5),
+            (0x7c00, f32::INFINITY),
+        ];
+        for (h, want) in cases {
+            assert_eq!(f16_to_f32(h), want, "{h:#06x}");
+        }
+        assert_eq!(f16_to_f32(0x8000).to_bits(), (-0.0f32).to_bits());
+        assert!(f16_to_f32(0x7e00).is_nan());
+        let header = serde_json::json!({
+            "__metadata__": {"format": NATIVE_FORMAT, "config": "{}"},
+            "s": {"dtype": "F16", "shape": [2], "data_offsets": [0, 4]},
+        });
+        let mut head = serde_json::to_vec(&header).unwrap();
+        head.resize(head.len().div_ceil(8) * 8, b' ');
+        let mut data = (head.len() as u64).to_le_bytes().to_vec();
+        data.extend(head);
+        data.extend([0x00, 0x3c, 0x00, 0xc0]);
+        let (_, w) = parse_safetensors(&data, NATIVE_FORMAT).unwrap();
+        assert_eq!(w.f32("s", &[2]).unwrap(), &[1.0, -2.0]);
     }
 }

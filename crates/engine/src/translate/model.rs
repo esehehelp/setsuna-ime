@@ -38,6 +38,8 @@ pub struct Config {
     pub routed_scaling: f32,
     pub ple_dim: usize,
     pub group: usize,
+    #[serde(default)]
+    pub expert_group: Option<usize>,
     pub pad_id: u32,
     pub bos_id: u32,
     pub eos_id: u32,
@@ -117,6 +119,74 @@ fn blocked(packed: &[u8], n: usize, k: usize, g: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+fn blocked2(packed: &[u8], n: usize, k: usize, g: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * k / 4];
+    let mut at = 0;
+    let mut block = [0u8; 64];
+    let code = |row: usize, col: usize| {
+        let i = row * k + col;
+        (packed[i / 4] >> (2 * (i % 4))) & 3
+    };
+    for gi in 0..k / g {
+        for ob in 0..n / 16 {
+            for ig in 0..g / 4 {
+                let col = gi * g + ig * 4;
+                for j in 0..16 {
+                    for t in 0..4 {
+                        block[j * 4 + t] = code(ob * 16 + j, col + t);
+                    }
+                }
+                for j in 0..16 {
+                    out[at + j] =
+                        block[j] | block[j + 16] << 2 | block[j + 32] << 4 | block[j + 48] << 6;
+                }
+                at += 16;
+            }
+        }
+    }
+    out
+}
+
+fn experts_of(
+    w: &Weights,
+    name: &str,
+    e: usize,
+    n: usize,
+    k: usize,
+    g: usize,
+) -> Result<Vec<GroupWeights>> {
+    let two = w.u8_any(&format!("{name}.q2")).ok();
+    let (codes, shape, bits) = match two {
+        Some((c, s)) => (c, s, 2),
+        None => {
+            let (c, s) = w.u8_any(&format!("{name}.q4"))?;
+            (c, s, 4)
+        }
+    };
+    let per = n * k * bits / 8;
+    ensure!(
+        shape == [e, n, k * bits / 8],
+        "{name}.q{bits} is {shape:?}, expected [{e}, {n}, {}]",
+        k * bits / 8
+    );
+    let scale = w.f32(&format!("{name}.scale"), &[e, n, k / g])?;
+    let zero = w.f32(&format!("{name}.zero"), &[e, n, k / g])?;
+    let s = n * k / g;
+    (0..e)
+        .map(|x| {
+            let c = &codes[x * per..(x + 1) * per];
+            let (sc, z) = (&scale[x * s..(x + 1) * s], &zero[x * s..(x + 1) * s]);
+            let made = if bits == 2 {
+                GroupWeights::in_place_q2(&blocked2(c, n, k, g), sc, z, n, k, g)
+            } else {
+                GroupWeights::in_place(&blocked(c, n, k, g), sc, z, n, k, g)
+            };
+            made.map_err(anyhow::Error::msg)
+                .with_context(|| format!("{name} expert {x}"))
+        })
+        .collect()
 }
 
 enum Lin {
@@ -458,38 +528,14 @@ impl Ffn {
             });
         }
         let (e, f) = (c.experts, c.expert_d_ff);
-        let (gu, gus) = w.u8_any(&format!("{p}.routed_gate_up.q4"))?;
-        ensure!(gus == [e, 2 * f, d / 2], "{p}.routed_gate_up.q4 is {gus:?}");
-        let gu_s = w.f32(&format!("{p}.routed_gate_up.scale"), &[e, 2 * f, d / g])?;
-        let gu_z = w.f32(&format!("{p}.routed_gate_up.zero"), &[e, 2 * f, d / g])?;
-        let (dn, dns) = w.u8_any(&format!("{p}.routed_down.q4"))?;
-        ensure!(dns == [e, d, f / 2], "{p}.routed_down.q4 is {dns:?}");
-        let dn_s = w.f32(&format!("{p}.routed_down.scale"), &[e, d, f / g])?;
-        let dn_z = w.f32(&format!("{p}.routed_down.zero"), &[e, d, f / g])?;
-        let mut experts = Vec::with_capacity(e);
-        for x in 0..e {
-            let (a, sa) = (2 * f * d / 2, 2 * f * d / g);
-            let (b, sb) = (d * f / 2, d * f / g);
-            let gate_up = GroupWeights::in_place(
-                &blocked(&gu[x * a..(x + 1) * a], 2 * f, d, g),
-                &gu_s[x * sa..(x + 1) * sa],
-                &gu_z[x * sa..(x + 1) * sa],
-                2 * f,
-                d,
-                g,
-            )
-            .map_err(anyhow::Error::msg)?;
-            let down = GroupWeights::in_place(
-                &blocked(&dn[x * b..(x + 1) * b], d, f, g),
-                &dn_s[x * sb..(x + 1) * sb],
-                &dn_z[x * sb..(x + 1) * sb],
-                d,
-                f,
-                g,
-            )
-            .map_err(anyhow::Error::msg)?;
-            experts.push(Expert { gate_up, down });
-        }
+        let eg = c.expert_group.unwrap_or(g);
+        let gate_ups = experts_of(w, &format!("{p}.routed_gate_up"), e, 2 * f, d, eg)?;
+        let downs = experts_of(w, &format!("{p}.routed_down"), e, d, f, eg)?;
+        let experts = gate_ups
+            .into_iter()
+            .zip(downs)
+            .map(|(gate_up, down)| Expert { gate_up, down })
+            .collect();
         let sf = c.shared_d_ff;
         Ok(Ffn::Moe {
             router: w.f32(&format!("{p}.router.weight"), &[e, d])?.to_vec(),
