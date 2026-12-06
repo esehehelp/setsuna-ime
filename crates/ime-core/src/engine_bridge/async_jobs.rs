@@ -20,7 +20,31 @@ impl EngineBridge {
     pub fn apply_async_result(&mut self) -> Vec<Action> {
         let mut actions = self.apply_engine_result();
         actions.extend(self.apply_rewrite_result());
+        actions.extend(self.apply_translate_result());
         actions
+    }
+
+    fn apply_translate_result(&mut self) -> Vec<Action> {
+        let Some((req_id, result)) = self.client.as_ref().and_then(|c| c.take_translation()) else {
+            return Vec::new();
+        };
+        let Some(job) = self.comp.translate.as_ref().filter(|j| j.req_id == req_id) else {
+            return Vec::new();
+        };
+        let (source, live) = (job.source.clone(), job.live);
+        self.comp.translate = None;
+        if self.translate_source().as_deref() != Some(source.as_str()) {
+            return Vec::new();
+        }
+        match result {
+            Some(text) => self.apply_translation(text, live),
+            None => {
+                self.comp.translate_status = true;
+                vec![Action::Status {
+                    text: "英訳できませんでした".to_string(),
+                }]
+            }
+        }
     }
 
     /// The engine's latest result. The live conversion asked for is on its

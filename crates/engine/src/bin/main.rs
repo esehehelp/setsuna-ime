@@ -649,6 +649,10 @@ impl Daemon {
         if let Some(slot) = &self.analyzer {
             slot.warm();
         }
+        // On Android, keep the translator unloaded until a translation is
+        // requested so everyday typing neither allocates its ~174 MB nor runs
+        // its loader threads.
+        #[cfg(not(target_os = "android"))]
         if let Some(slot) = &self.translator {
             slot.warm();
         }

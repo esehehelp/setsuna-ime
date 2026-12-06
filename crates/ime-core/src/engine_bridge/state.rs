@@ -120,6 +120,14 @@ pub(super) struct RewriteJob {
     pub(super) text: Option<String>,
 }
 
+/// An async translation in flight: its request id, the text it translates, and
+/// whether the live conversion covered the whole reading when it was asked.
+pub(super) struct TranslateJob {
+    pub(super) req_id: u64,
+    pub(super) source: String,
+    pub(super) live: bool,
+}
+
 /// An F6–F10 conversion on screen: the form, the press count (F9 / F10
 /// cycle the case), the text and the candidates it stands in for, which
 /// Space / Escape return to.
@@ -211,6 +219,8 @@ pub(super) struct CompositionState {
     pub(super) uncertain: Option<super::uncertain::Checked>,
     pub(super) conversion_ahead: Option<(String, Option<Instant>)>,
     pub(super) translate_due: Option<Instant>,
+    pub(super) translate: Option<TranslateJob>,
+    pub(super) translate_status: bool,
     pub(super) external_shown: std::collections::HashSet<(String, String)>,
 }
 
@@ -252,6 +262,9 @@ pub(super) const LIVE_MIN_DISPATCH_CHARS: usize = 3;
 
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
+#[cfg(target_os = "android")]
+pub(super) const TRANSLATE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
+#[cfg(not(target_os = "android"))]
 pub(super) const TRANSLATE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Frontend and runtime knobs applied to conversions and key handling.
@@ -327,6 +340,13 @@ impl BridgeConfig {
 pub(super) fn rewriting() -> Action {
     Action::Status {
         text: "書き直し中…".to_string(),
+    }
+}
+
+/// The status while a translation is on its way.
+pub(super) fn translating() -> Action {
+    Action::Status {
+        text: "英訳中…".to_string(),
     }
 }
 

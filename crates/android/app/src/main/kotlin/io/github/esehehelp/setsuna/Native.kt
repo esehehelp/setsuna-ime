@@ -54,6 +54,9 @@ object Native {
     external fun select(h: Long, index: Int): Boolean
 
     @JvmStatic
+    external fun translate(h: Long): Boolean
+
+    @JvmStatic
     external fun flush(h: Long)
 
     @JvmStatic

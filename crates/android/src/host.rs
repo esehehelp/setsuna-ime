@@ -24,7 +24,8 @@ pub struct Dirs {
     pub native_lib: PathBuf,
     /// Where the models are: `models/converter/<manifest>` and its files, the one
     /// `models/lexicon/*.lexicon`, the one
-    /// `models/analyzer/<name>/analyzer.manifest.json`, and
+    /// `models/analyzer/<name>/analyzer.manifest.json`, the one
+    /// `models/translator/<name>/<name>.manifest.json`, and
     /// `models/names/latin-names.tsv`.
     pub data: PathBuf,
 }
@@ -76,6 +77,11 @@ pub fn with_app_defaults(cfg: Config, dirs: &Dirs) -> Config {
         m.is_file().then_some(m)
     });
     e.corrector_manifest = the_one(&models.join("corrector"), |p| {
+        let name = p.file_name()?.to_str()?;
+        let m = p.join(format!("{name}.manifest.json"));
+        m.is_file().then_some(m)
+    });
+    e.translator_manifest = the_one(&models.join("translator"), |p| {
         let name = p.file_name()?.to_str()?;
         let m = p.join(format!("{name}.manifest.json"));
         m.is_file().then_some(m)
@@ -179,7 +185,7 @@ fn engine_key(cfg: &Config, data: &Path) -> String {
         }
     }
     let mut files = Vec::new();
-    for kind in ["converter", "corrector", "analyzer"] {
+    for kind in ["converter", "corrector", "analyzer", "translator"] {
         walk(&data.join("models").join(kind), 3, &mut files);
     }
     files.sort();
@@ -324,6 +330,7 @@ pub fn view_json(s: &Session) -> String {
         "status": v.status,
         "enabled": s.enabled(),
         "engine": s.has_client(),
+        "translator": s.has_translator(),
         "pageSize": s.page_size(),
     })
     .to_string()
@@ -354,6 +361,12 @@ mod tests {
         std::fs::write(models.join("analyzer/v1/analyzer.manifest.json"), "{}").unwrap();
         std::fs::create_dir_all(models.join("corrector/N-tiny")).unwrap();
         std::fs::write(models.join("corrector/N-tiny/N-tiny.manifest.json"), "{}").unwrap();
+        std::fs::create_dir_all(models.join("translator/T-ja2en")).unwrap();
+        std::fs::write(
+            models.join("translator/T-ja2en/T-ja2en.manifest.json"),
+            "{}",
+        )
+        .unwrap();
         std::fs::create_dir_all(models.join("lexicon")).unwrap();
         std::fs::write(models.join("lexicon/words.lexicon"), "LEXICON1").unwrap();
         std::fs::create_dir_all(dirs.files.join("mixed")).unwrap();
@@ -383,6 +396,10 @@ mod tests {
         assert_eq!(
             cfg.engine.corrector_manifest,
             Some(models.join("corrector/N-tiny/N-tiny.manifest.json"))
+        );
+        assert_eq!(
+            cfg.engine.translator_manifest,
+            Some(models.join("translator/T-ja2en/T-ja2en.manifest.json"))
         );
         assert_eq!(
             cfg.lexicon.file.map(PathBuf::from),
@@ -426,8 +443,13 @@ mod tests {
         assert_ne!(replaced, engine_key(&cfg, &root));
         // what is no manifest (a weight file, a .part) changes nothing
         let with_corrector = engine_key(&cfg, &root);
+        let translator = root.join("models/translator/T-ja2en");
+        std::fs::create_dir_all(&translator).unwrap();
+        std::fs::write(translator.join("T-ja2en.manifest.json"), "{}").unwrap();
+        let with_translator = engine_key(&cfg, &root);
+        assert_ne!(with_corrector, with_translator);
         std::fs::write(converter.join("M.encoder.safetensors.part"), "x").unwrap();
-        assert_eq!(with_corrector, engine_key(&cfg, &root));
+        assert_eq!(with_translator, engine_key(&cfg, &root));
         let _ = std::fs::remove_dir_all(&root);
     }
 

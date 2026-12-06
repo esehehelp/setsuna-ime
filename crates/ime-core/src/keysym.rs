@@ -81,6 +81,7 @@ const F7: u32 = 0xffc4;
 const F8: u32 = 0xffc5;
 const F9: u32 = 0xffc6;
 const F10: u32 = 0xffc7;
+pub const F11: u32 = 0xffc8;
 const CAPS_LOCK: u32 = 0xffe5;
 const DELETE: u32 = 0xffff;
 const SPACE: u32 = 0x20;
@@ -213,6 +214,34 @@ impl OnOffKeys {
             .iter()
             .find(|(k, _)| k.mods == key.mods && k.syms.contains(&key.sym))
             .map(|(_, role)| *role)
+    }
+}
+
+/// The keys that translate the current composition to English
+/// (`[frontend] translate_keys`, F11 by default).
+#[derive(Debug, Clone, Default)]
+pub struct TranslateKeys {
+    keys: Vec<KeySpec>,
+}
+
+impl TranslateKeys {
+    pub fn from_config(f: &crate::config::FrontendCfg) -> (Self, Vec<String>) {
+        let mut keys = Vec::new();
+        let mut bad = Vec::new();
+        for spec in &f.translate_keys {
+            match parse_key(spec) {
+                Some(k) if !k.syms.is_empty() => keys.push(k),
+                Some(_) => {}
+                None => bad.push(spec.clone()),
+            }
+        }
+        (Self { keys }, bad)
+    }
+
+    pub fn matches(&self, key: &Key) -> bool {
+        self.keys
+            .iter()
+            .any(|k| k.mods == key.mods && k.syms.contains(&key.sym))
     }
 }
 

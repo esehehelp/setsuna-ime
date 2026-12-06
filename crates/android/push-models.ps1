@@ -3,12 +3,14 @@
 #   converter/<manifest> and the files it lists
 #   lexicon/<lexicon>
 #   analyzer/<its directory's name>/analyzer.manifest.json and its files
+#   translator/<name>/<name>.manifest.json and its files
 #   names/latin-names.tsv (mixed input's names: HTCondor, GitHub kept as
 #     typed, not read as romaji)
 #
 # Usage:
 #   pwsh -File crates\android\push-models.ps1                  # those this PC's Windows install uses
-#   pwsh -File crates\android\push-models.ps1 -Manifest <m> [-Lexicon <f>] [-Analyzer <a>] [-NameDictionary <tsv>]
+#   pwsh -File crates\android\push-models.ps1 -Manifest <m> [-Lexicon <f>] [-Analyzer <a>] [-Translator <t>] [-NameDictionary <tsv>]
+#   pwsh -File crates\android\push-models.ps1 -Translator <t>  # push only the translator model
 #   pwsh -File crates\android\push-models.ps1 -NoDictionaries  # the model only
 #
 # Without -Manifest, the model, the lexicon, the analyzer and the names are those
@@ -26,6 +28,7 @@ param(
     [string]$Manifest,
     [string]$Lexicon,
     [string]$Analyzer,
+    [string]$Translator,
     # not $Names: PowerShell's names are case-blind, and $names below lists the model's files
     [string]$NameDictionary,
     [switch]$NoDictionaries
@@ -37,28 +40,39 @@ $Stage = '/data/local/tmp/setsuna-models'
 if (-not $env:ANDROID_HOME) { $env:ANDROID_HOME = Join-Path $env:LOCALAPPDATA 'Android\Sdk' }
 $Adb = Join-Path $env:ANDROID_HOME 'platform-tools\adb.exe'
 
-# config.toml's value of `key` in `[section]`, or ''
+# config.toml's (else installed.toml's) value of `key` in `[section]`, or ''
 function Get-ConfigValue {
     param([string]$Section, [string]$Key)
-    $path = Join-Path $env:APPDATA 'setsuna-ime\config.toml'
-    if (-not (Test-Path -LiteralPath $path)) { return '' }
-    $in = $false
-    foreach ($line in Get-Content -LiteralPath $path -Encoding UTF8) {
-        if ($line -match '^\s*\[([^\]]+)\]') { $in = $Matches[1].Trim() -eq $Section; continue }
-        if ($in -and $line -match "^\s*$Key\s*=\s*""([^""]*)""") { return $Matches[1] }
+    $paths = @(
+        (Join-Path $env:APPDATA 'setsuna-ime\config.toml'),
+        (Join-Path $env:ProgramFiles 'setsuna-ime\installed.toml')
+    )
+    foreach ($path in $paths) {
+        if (-not $path -or -not (Test-Path -LiteralPath $path)) { continue }
+        $in = $false
+        foreach ($line in Get-Content -LiteralPath $path -Encoding UTF8) {
+            if ($line -match '^\s*\[([^\]]+)\]') { $in = $Matches[1].Trim() -eq $Section; continue }
+            if ($in -and $line -match "^\s*$Key\s*=\s*""([^""]*)""") { return $Matches[1] }
+        }
     }
     return ''
 }
 
-if (-not $Manifest) {
+$explicit = $Manifest -or $Lexicon -or $Analyzer -or $Translator -or $NameDictionary
+if (-not $explicit) {
     $Manifest = Get-ConfigValue 'engine' 'model_manifest'
+    if (-not $Translator) { $Translator = Get-ConfigValue 'engine' 'translator_manifest' }
     if (-not $NoDictionaries) {
         if (-not $Lexicon) { $Lexicon = Get-ConfigValue 'lexicon' 'file' }
         if (-not $Analyzer) { $Analyzer = Get-ConfigValue 'engine' 'analyzer_manifest' }
         if (-not $NameDictionary) { $NameDictionary = Get-ConfigValue 'frontend' 'name_dictionary_file' }
     }
 }
-if (-not $Manifest -or -not (Test-Path -LiteralPath $Manifest)) { throw "model manifest not found: '$Manifest' (pass -Manifest)" }
+if ($Manifest -and -not (Test-Path -LiteralPath $Manifest)) { throw "model manifest not found: '$Manifest'" }
+if ($Translator -and -not (Test-Path -LiteralPath $Translator)) { throw "translator manifest not found: '$Translator'" }
+if (-not $Manifest -and -not $Translator -and -not $Lexicon -and -not $Analyzer -and -not $NameDictionary) {
+    throw "no model manifest found (pass -Manifest or -Translator)"
+}
 
 # [local path, path under files/models]
 $Files = New-Object System.Collections.Generic.List[object]
@@ -74,11 +88,13 @@ function Add-Relative {
     }
 }
 
-$m = Get-Item -LiteralPath $Manifest
-$j = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-$names = @($m.Name, $j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
-           $j.corrector.proposal.native.path)
-Add-Relative $m.Directory.FullName $names 'converter'
+if ($Manifest) {
+    $m = Get-Item -LiteralPath $Manifest
+    $j = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $names = @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
+               $j.corrector.proposal.native.path, $m.Name)
+    Add-Relative $m.Directory.FullName $names 'converter'
+}
 
 if ($Lexicon) {
     $l = Get-Item -LiteralPath $Lexicon
@@ -87,8 +103,16 @@ if ($Lexicon) {
 if ($Analyzer) {
     $a = Get-Item -LiteralPath $Analyzer
     $aj = Get-Content -LiteralPath $a.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-    $names = @($a.Name, $aj.dictionary.path)
+    $names = @($aj.dictionary.path, $a.Name)
     Add-Relative $a.Directory.FullName $names "analyzer/$($a.Directory.Name)"
+}
+if ($Translator) {
+    $t = Get-Item -LiteralPath $Translator
+    $tj = Get-Content -LiteralPath $t.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+    $tname = $t.Name -replace '\.manifest\.json$', ''
+    if ($tname -match "['\s/\\]" -or -not $tname) { throw "bad translator manifest name: $($t.Name)" }
+    $names = @($tj.weights, $tj.pieces, $t.Name)
+    Add-Relative $t.Directory.FullName $names "translator/$tname"
 }
 
 if ($NameDictionary) {
@@ -97,7 +121,8 @@ if ($NameDictionary) {
     $Files.Add(@((Get-Item -LiteralPath $NameDictionary).FullName, 'names/latin-names.tsv'))
 }
 
-$state = (& $Adb get-state 2>&1) -join ''
+& $Adb start-server 2>&1 | Out-Null
+$state = ((& $Adb get-state 2>$null) -join '').Trim()
 if ($state -ne 'device') { throw "no phone: adb get-state said '$state'" }
 $probe = (& $Adb shell "run-as $Package id 2>&1") -join ''
 if ($probe -notmatch '^uid=') { throw "run-as $Package failed: $probe (install a debug build: build.ps1 -Install)" }
@@ -129,8 +154,8 @@ $pushed = @{}
 foreach ($f in $Files) { $pushed[$f[1]] = $true }
 foreach ($top in @($Files | ForEach-Object { $_[1].Split('/')[0] } | Sort-Object -Unique)) {
     if ($top -eq 'names') { continue }
-    # analyzer/<name>/...: the other analyzers' directories; elsewhere the files
-    $depth = if ($top -eq 'analyzer') { 2 } else { 1 }
+    # analyzer/<name>/... and translator/<name>/...: other directories; elsewhere the files
+    $depth = if ($top -in @('analyzer', 'translator')) { 2 } else { 1 }
     $kept = @($pushed.Keys | Where-Object { $_.StartsWith("$top/") } | ForEach-Object {
         ($_.Split('/')[0..($depth - 1)]) -join '/'
     } | Sort-Object -Unique)

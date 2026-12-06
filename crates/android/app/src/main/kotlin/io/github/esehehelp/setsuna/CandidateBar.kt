@@ -31,14 +31,24 @@ class CandidateBar(
     private val onTool: (Tool) -> Unit,
 ) : FrameLayout(context) {
 
-    enum class Tool { EDIT, CLIPBOARD, PASTE_RECENT, SETTINGS }
+    enum class Tool { EDIT, CLIPBOARD, TRANSLATE, PASTE_RECENT, SETTINGS }
 
     private val palette = Palette(context)
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
+    private val candRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private val scroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
     private val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    private val candTranslate = ImageView(context).apply {
+        setImageResource(R.drawable.ic_translate)
+        setColorFilter(palette.text)
+        contentDescription = "英訳"
+        val pad = dp(10f)
+        setPadding(pad, pad, pad, pad)
+        setOnClickListener { onTool(Tool.TRANSLATE) }
+        visibility = View.GONE
+    }
     private val tools = FrameLayout(context)
     private val recentChip = TextView(context).apply {
         setTextColor(palette.text)
@@ -62,9 +72,12 @@ class CandidateBar(
     init {
         setBackgroundColor(palette.background)
         scroll.addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        candRow.addView(scroll, LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        candRow.addView(candTranslate, LinearLayout.LayoutParams(dp(44f), LayoutParams.MATCH_PARENT))
+        addView(candRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         tools.addView(icon(Tool.EDIT, R.drawable.ic_edit_text, "テキスト編集"), at(0))
         tools.addView(icon(Tool.CLIPBOARD, R.drawable.ic_clipboard, "クリップボード"), at(1))
+        tools.addView(icon(Tool.TRANSLATE, R.drawable.ic_translate, "英訳"), at(2))
         tools.addView(
             recentChip,
             LayoutParams(dp(pitch * 2 - 44f - 8f), dp(32f), Gravity.CENTER_VERTICAL).apply {
@@ -73,7 +86,8 @@ class CandidateBar(
         )
         tools.addView(icon(Tool.SETTINGS, R.drawable.ic_settings, "設定"), at(3))
         addView(tools, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
-        scroll.visibility = View.GONE
+        candRow.visibility = View.GONE
+        updateTranslate()
     }
 
     private fun at(slot: Int) =
@@ -89,19 +103,55 @@ class CandidateBar(
         toolViews[tool] = this
     }
 
+    private var translatorAvailable = false
+    private var translateActive = false
+    private var translated = false
+    private var recentText: String? = null
+
     /** The tool whose panel is open, drawn lit; null for none. */
     fun setOpen(tool: Tool?) {
-        for ((t, v) in toolViews) v.setColorFilter(if (t == tool) palette.accent else palette.text)
+        for ((t, v) in toolViews) {
+            if (t == Tool.TRANSLATE) continue
+            v.setColorFilter(if (t == tool) palette.accent else palette.text)
+        }
+        updateTranslate()
+    }
+
+    /** Translator icon state: whether a translator model is loaded, a composition is active, and English is shown. */
+    fun setTranslateState(available: Boolean, active: Boolean, shownEnglish: Boolean) {
+        translatorAvailable = available
+        translateActive = active
+        translated = shownEnglish
+        updateTranslate()
     }
 
     /** What was just copied, on the chip that pastes it; null for none. */
     fun setRecent(text: String?) {
-        if (text == null) {
-            recentChip.visibility = View.GONE
-        } else {
-            recentChip.text = text.replace('\n', ' ')
+        recentText = text
+        updateTranslate()
+    }
+
+    private fun updateTranslate() {
+        val showRecent = recentText != null && !(translatorAvailable && translateActive)
+        if (showRecent) {
+            recentChip.text = recentText!!.replace('\n', ' ')
             recentChip.visibility = View.VISIBLE
+        } else {
+            recentChip.visibility = View.GONE
         }
+        val icon = toolViews[Tool.TRANSLATE]
+        if (icon != null) {
+            icon.visibility = if (translatorAvailable && !showRecent) View.VISIBLE else View.GONE
+            icon.setColorFilter(
+                when {
+                    translated -> palette.accent
+                    translateActive -> palette.text
+                    else -> palette.dim
+                },
+            )
+        }
+        candTranslate.visibility = if (translatorAvailable && shown.isNotEmpty()) View.VISIBLE else View.GONE
+        candTranslate.setColorFilter(if (translated) palette.accent else palette.text)
     }
 
     private var shown: List<String> = emptyList()
@@ -115,11 +165,15 @@ class CandidateBar(
     fun show(items: List<String>, selected: Int, note: String) {
         val toolbar = items.isEmpty() && note.isEmpty()
         tools.visibility = if (toolbar) View.VISIBLE else View.GONE
-        scroll.visibility = if (toolbar) View.GONE else View.VISIBLE
-        if (items == shown && selected == shownSelected && note == shownNote) return
+        candRow.visibility = if (toolbar) View.GONE else View.VISIBLE
+        if (items == shown && selected == shownSelected && note == shownNote) {
+            updateTranslate()
+            return
+        }
         shown = items
         shownSelected = selected
         shownNote = note
+        updateTranslate()
         row.removeAllViews()
         if (items.isEmpty()) {
             if (note.isNotEmpty()) row.addView(cell(note, false, palette.dim), cellParams())
@@ -134,8 +188,9 @@ class CandidateBar(
         if (selected >= 0) {
             post {
                 val child = row.getChildAt(selected) ?: return@post
-                if (child.right > scroll.scrollX + width || child.left < scroll.scrollX) {
-                    scroll.smoothScrollTo((child.left - width / 3).coerceAtLeast(0), 0)
+                val viewWidth = scroll.width.takeIf { it > 0 } ?: width
+                if (child.right > scroll.scrollX + viewWidth || child.left < scroll.scrollX) {
+                    scroll.smoothScrollTo((child.left - viewWidth / 3).coerceAtLeast(0), 0)
                 }
             }
         } else {

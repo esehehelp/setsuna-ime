@@ -96,6 +96,8 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
 
     /** The IME is on (the session's view says). */
     private var enabled = true
+    private var hasTranslator = false
+    private var translated = false
 
     /** The IME was turned off by the field focused ([startField]), not by the user. */
     private var autoOff = false
@@ -263,6 +265,15 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
             // no clipboard history in a password or a private field
             CandidateBar.Tool.CLIPBOARD -> if (!secret) showPanel(if (open == tool) null else tool)
             CandidateBar.Tool.EDIT -> showPanel(if (open == tool) null else tool)
+            CandidateBar.Tool.TRANSLATE -> {
+                if (!hasTranslator || !composing) return
+                if (open != null) showPanel(null)
+                if (translated) {
+                    take(Keysym.BACKSPACE, 0)
+                } else if (h != 0L && Native.translate(h)) {
+                    render()
+                }
+            }
             CandidateBar.Tool.PASTE_RECENT -> if (!secret) clips.recent(recentMs)?.let { paste(it.text) }
             CandidateBar.Tool.SETTINGS -> {
                 showPanel(null)
@@ -607,6 +618,9 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
         } else {
             bar?.show(strings(v.optJSONArray("suggestions")), -1, note)
         }
+        hasTranslator = v.optBoolean("translator", false)
+        translated = v.optString("form") == "英訳"
+        bar?.setTranslateState(hasTranslator, composing, translated)
         enabled = v.optBoolean("enabled", true)
         keyboard?.syncEnabled(enabled)
         keyboard?.composing = composing

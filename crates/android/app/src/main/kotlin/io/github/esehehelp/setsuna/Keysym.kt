@@ -24,6 +24,7 @@ object Keysym {
     const val F8 = 0xffc5
     const val F9 = 0xffc6
     const val F10 = 0xffc7
+    const val F11 = 0xffc8
     const val DELETE = 0xffff
     const val SPACE = 0x20
     const val YEN = 0xa5
@@ -50,6 +51,7 @@ object Keysym {
             KeyEvent.KEYCODE_F8 -> return F8
             KeyEvent.KEYCODE_F9 -> return F9
             KeyEvent.KEYCODE_F10 -> return F10
+            KeyEvent.KEYCODE_F11 -> return F11
             KeyEvent.KEYCODE_SPACE -> return SPACE
             KeyEvent.KEYCODE_ZENKAKU_HANKAKU -> return ZENKAKU_HANKAKU
         }

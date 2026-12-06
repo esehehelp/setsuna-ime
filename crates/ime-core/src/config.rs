@@ -659,6 +659,17 @@ pub fn default_toggle_keys() -> Vec<String> {
     keys.iter().map(|k| k.to_string()).collect()
 }
 
+/// `[frontend] translate_ahead_ms` where config.toml names none. Off on
+/// Android so background translation does not spend battery while typing; on
+/// desktop, pretranslate after a 300 ms pause.
+pub fn default_translate_ahead_ms() -> u64 {
+    if cfg!(target_os = "android") {
+        0
+    } else {
+        300
+    }
+}
+
 impl Default for FrontendCfg {
     fn default() -> Self {
         Self {
@@ -697,7 +708,7 @@ impl Default for FrontendCfg {
             on_keys: vec!["ImeOn".to_string()],
             off_keys: vec!["ImeOff".to_string()],
             translate_keys: vec!["F11".to_string()],
-            translate_ahead_ms: 300,
+            translate_ahead_ms: default_translate_ahead_ms(),
         }
     }
 }

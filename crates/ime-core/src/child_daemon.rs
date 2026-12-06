@@ -60,7 +60,7 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct DaemonResponse {
     #[serde(default)]
     id: u64,
@@ -93,6 +93,7 @@ struct Pending {
     analyze: Vec<AnalyzeRequest>,
     translate: Option<String>,
     ahead: bool,
+    async_translate: bool,
     dispatched_at: Instant,
 }
 
@@ -110,6 +111,7 @@ struct InFlight {
     context: String,
     dispatched_at: Instant,
     analyze: bool,
+    async_translate: bool,
 }
 
 #[derive(Default)]
@@ -134,6 +136,8 @@ struct Shared {
     /// The last analysis answered: its id and words (none on an error).
     analyzed: Mutex<Option<(u64, Answer)>>,
     analyzed_cv: Condvar,
+    /// The last async translation answered: its id and text (none on error).
+    translation: Mutex<Option<(u64, Option<String>)>>,
     next_analysis: AtomicU64,
     /// Requests answered with no result (an error, a line that did not
     /// parse): a wait for a result ends at a change of it.
@@ -153,6 +157,7 @@ impl Shared {
             has_translator: translator_of(cfg).is_some(),
             analyzed: Mutex::new(None),
             analyzed_cv: Condvar::new(),
+            translation: Mutex::new(None),
             next_analysis: AtomicU64::new(ANALYZE_IDS),
             unanswered: AtomicU64::new(0),
         }
@@ -242,10 +247,38 @@ impl Shared {
             analyze: Vec::new(),
             translate: Some(text.to_string()),
             ahead: true,
+            async_translate: false,
             dispatched_at: Instant::now(),
         });
         drop(st);
         self.cv.notify_all();
+    }
+
+    fn start_translate(&self, req_id: u64, text: &str) -> bool {
+        if !self.has_translator
+            || text.trim().is_empty()
+            || !self.ready.load(Ordering::SeqCst)
+            || !self.alive.load(Ordering::SeqCst)
+        {
+            return false;
+        }
+        lock(&self.state).analysis = Some(Pending {
+            req_id,
+            context: String::new(),
+            reading: String::new(),
+            continue_beam: 0,
+            analyze: Vec::new(),
+            translate: Some(text.to_string()),
+            ahead: false,
+            async_translate: true,
+            dispatched_at: Instant::now(),
+        });
+        self.cv.notify_all();
+        true
+    }
+
+    fn take_translation(&self) -> Option<(u64, Option<String>)> {
+        lock(&self.translation).take()
     }
 
     fn side_request(
@@ -268,6 +301,7 @@ impl Shared {
             analyze,
             translate,
             ahead: false,
+            async_translate: false,
             dispatched_at: Instant::now(),
         });
         self.cv.notify_all();
@@ -423,6 +457,7 @@ impl EngineClient for ChildDaemonClient {
                 analyze: Vec::new(),
                 translate: None,
                 ahead: false,
+                async_translate: false,
                 dispatched_at: Instant::now(),
             });
         }
@@ -447,6 +482,18 @@ impl EngineClient for ChildDaemonClient {
 
     fn pretranslate(&self, text: &str) {
         self.shared.pretranslate(text);
+    }
+
+    fn has_translator(&self) -> bool {
+        self.shared.has_translator
+    }
+
+    fn start_translate(&self, req_id: u64, text: &str) -> bool {
+        self.shared.start_translate(req_id, text)
+    }
+
+    fn take_translation(&self) -> Option<(u64, Option<String>)> {
+        self.shared.take_translation()
     }
 
     fn is_ready(&self) -> bool {
@@ -495,7 +542,8 @@ fn next_request(shared: &Shared) -> Option<Pending> {
         reading: p.reading.clone(),
         context: p.context.nfkc().collect(),
         dispatched_at: p.dispatched_at,
-        analyze: !p.analyze.is_empty() || p.translate.is_some(),
+        analyze: (!p.analyze.is_empty() || p.translate.is_some()) && !p.async_translate,
+        async_translate: p.async_translate,
     });
     Some(p)
 }
@@ -566,7 +614,11 @@ fn reader_pump(shared: &Shared, stdout: ChildStdout, notify: &Notify) {
         &mut reader,
         "reader",
         |_| shared.ready.store(true, Ordering::SeqCst),
-        || unanswered(shared),
+        || {
+            if let Some((resp, inflight)) = unanswered(shared) {
+                deliver(shared, resp, inflight, notify);
+            }
+        },
         |trimmed| {
             if let Some((resp, inflight)) = take_response(shared, trimmed) {
                 deliver(shared, resp, inflight, notify);
@@ -578,15 +630,27 @@ fn reader_pump(shared: &Shared, stdout: ChildStdout, notify: &Notify) {
 /// The request in flight is answered with nothing (a line that does not
 /// parse, or is too long, in its place): it is out of flight, so that the
 /// next one goes, and whoever waits for it stops waiting.
-fn unanswered(shared: &Shared) {
+fn unanswered(shared: &Shared) -> Option<(DaemonResponse, Option<InFlight>)> {
     let inflight = lock(&shared.state).in_flight.take();
     shared.cv.notify_all();
     match inflight {
+        Some(f) if f.async_translate => Some((
+            DaemonResponse {
+                id: f.req_id,
+                error: Some("unanswered".to_string()),
+                ..DaemonResponse::default()
+            },
+            Some(f),
+        )),
         Some(f) if f.analyze => {
             *lock(&shared.analyzed) = Some((f.req_id, Answer::default()));
             shared.analyzed_cv.notify_all();
+            None
         }
-        _ => shared.answered_none(),
+        _ => {
+            shared.answered_none();
+            None
+        }
     }
 }
 
@@ -605,8 +669,7 @@ fn take_response(shared: &Shared, line: &str) -> Option<(DaemonResponse, Option<
                 "reader parse failed: {e}; {}",
                 crate::diagnostics::text_field("line", trimmed)
             ));
-            unanswered(shared);
-            return None;
+            return unanswered(shared);
         }
     };
     crate::diagnostics::log(format!(
@@ -644,6 +707,9 @@ fn take_response(shared: &Shared, line: &str) -> Option<(DaemonResponse, Option<
         return None;
     }
     if resp.error.is_some() {
+        if inflight.as_ref().is_some_and(|f| f.async_translate) {
+            return Some((resp, inflight));
+        }
         shared.answered_none();
         return None;
     }
@@ -652,6 +718,26 @@ fn take_response(shared: &Shared, line: &str) -> Option<(DaemonResponse, Option<
 
 /// Make a result the latest and tell the frontend, as soon as it arrives.
 fn deliver(shared: &Shared, resp: DaemonResponse, inflight: Option<InFlight>, notify: &Notify) {
+    if inflight.as_ref().is_some_and(|f| f.async_translate) {
+        let text = resp
+            .translation
+            .filter(|t| resp.error.is_none() && !t.is_empty());
+        let elapsed_ms = inflight
+            .as_ref()
+            .map_or(0.0, |f| f.dispatched_at.elapsed().as_secs_f64() * 1000.0);
+        *lock(&shared.translation) = Some((resp.id, text.clone()));
+        if shared.alive.load(Ordering::SeqCst) {
+            crate::diagnostics::log(format!(
+                "notify translate req_id={} translated={} engine_ms={} round_trip_ms={elapsed_ms:.1}",
+                resp.id,
+                text.is_some(),
+                resp.engine_ms
+                    .map_or("-".to_string(), |ms| format!("{ms:.1}"))
+            ));
+            notify(resp.id);
+        }
+        return;
+    }
     let (reading, context, dispatched_at) = match inflight {
         Some(f) => (f.reading, f.context, f.dispatched_at),
         None => (String::new(), String::new(), Instant::now()),
@@ -968,6 +1054,7 @@ mod tests {
             analyze: Vec::new(),
             translate: None,
             ahead: false,
+            async_translate: false,
             dispatched_at: Instant::now(),
         });
         // the engine's side: the analysis is sent first, then the conversion
@@ -1013,6 +1100,7 @@ mod tests {
             context: String::new(),
             dispatched_at: Instant::now(),
             analyze: false,
+            async_translate: false,
         });
         assert!(shared
             .analyze(&[AnalyzeRequest::of("今日")], Duration::from_millis(20))
@@ -1036,6 +1124,7 @@ mod tests {
                     context: String::new(),
                     dispatched_at: Instant::now(),
                     analyze: false,
+                    async_translate: false,
                 });
                 let line = r#"{"id":3,"candidates":["今日"],"engine_ms":0.1}"#;
                 let (resp, inflight) = take_response(&shared, line).unwrap();
@@ -1071,6 +1160,7 @@ mod tests {
             analyze: Vec::new(),
             translate: None,
             ahead: false,
+            async_translate: false,
             dispatched_at: Instant::now(),
         });
         let engine = {
@@ -1132,6 +1222,7 @@ mod tests {
             analyze: vec![AnalyzeRequest::of("今日")],
             translate: None,
             ahead: false,
+            async_translate: false,
             dispatched_at: Instant::now(),
         });
         shared.pretranslate("明日");
@@ -1143,6 +1234,45 @@ mod tests {
         none.ready.store(true, Ordering::SeqCst);
         none.pretranslate("今日");
         assert!(lock(&none.state).analysis.is_none());
+    }
+
+    #[test]
+    fn an_async_translation_notifies_and_returns_through_take_translation() {
+        let cfg = EngineCfg {
+            translator_manifest: Some(PathBuf::from("t.json")),
+            ..EngineCfg::default()
+        };
+        let shared = Shared::new(&cfg);
+        shared.ready.store(true, Ordering::SeqCst);
+        assert!(shared.start_translate(42, "今日は晴れ"));
+        let req = next_request(&shared).unwrap();
+        assert_eq!(req.req_id, 42);
+        let line = request_line(&shared, &req).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["translate"], "今日は晴れ");
+        let answer = r#"{"id":42,"translation":"It is sunny today.","engine_ms":12.5}"#;
+        let (resp, inflight) = take_response(&shared, answer).unwrap();
+        let woken = Arc::new(AtomicU64::new(0));
+        let woken_cb = woken.clone();
+        let notify: Notify = Box::new(move |id| {
+            woken_cb.store(id, Ordering::SeqCst);
+        });
+        deliver(&shared, resp, inflight, &notify);
+        assert_eq!(woken.load(Ordering::SeqCst), 42);
+        assert_eq!(
+            shared.take_translation(),
+            Some((42, Some("It is sunny today.".to_string())))
+        );
+        assert!(lock(&shared.latest).is_none());
+
+        // error answer still wakes the caller with None
+        assert!(shared.start_translate(43, "だめ"));
+        let _ = next_request(&shared).unwrap();
+        let (resp, inflight) =
+            take_response(&shared, r#"{"id":43,"translation":"","error":"failed"}"#).unwrap();
+        deliver(&shared, resp, inflight, &notify);
+        assert_eq!(woken.load(Ordering::SeqCst), 43);
+        assert_eq!(shared.take_translation(), Some((43, None)));
     }
 
     /// A request answered with an error, or with a line that does not
@@ -1157,6 +1287,7 @@ mod tests {
                 context: String::new(),
                 dispatched_at: Instant::now(),
                 analyze: false,
+                async_translate: false,
             });
         };
         for line in [r#"{"id":4,"error":"bad"}"#, "not json"] {

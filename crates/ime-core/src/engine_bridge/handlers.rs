@@ -4,7 +4,9 @@ use chrono::Local;
 
 use crate::char_forms::{self, Form};
 
-use super::state::{consumed, not_consumed, FormShown, Phase, LIVE_MIN_DISPATCH_CHARS};
+use super::state::{
+    consumed, not_consumed, translating, FormShown, Phase, TranslateJob, LIVE_MIN_DISPATCH_CHARS,
+};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -1153,7 +1155,7 @@ impl EngineBridge {
         consumed(actions)
     }
 
-    fn translate_source(&self) -> Option<String> {
+    pub(super) fn translate_source(&self) -> Option<String> {
         let live = self.comp.list_reading == self.composing.live_reading();
         let source = match &self.phase {
             Phase::Empty => return None,
@@ -1235,24 +1237,7 @@ impl EngineBridge {
         }
     }
 
-    pub fn handle_translate(&mut self) -> KeyOutcome {
-        self.finish_list_now(true);
-        if matches!(self.phase, Phase::Empty) {
-            return not_consumed();
-        }
-        let live = self.comp.list_reading == self.composing.live_reading();
-        let Some(source) = self.translate_source() else {
-            return consumed(Vec::new());
-        };
-        let translation = self
-            .client
-            .as_ref()
-            .and_then(|c| c.translate(&source, super::state::TRANSLATE_WAIT));
-        let Some(text) = translation else {
-            return consumed(vec![Action::Status {
-                text: "英訳できませんでした".to_string(),
-            }]);
-        };
+    pub(super) fn apply_translation(&mut self, text: String, live: bool) -> Vec<Action> {
         if let Phase::Alphabet { buffer } = &self.phase {
             let buffer = buffer.clone();
             self.composing.reset();
@@ -1269,6 +1254,8 @@ impl EngineBridge {
             self.comp.list_reading.clear();
         }
         self.comp.seg_requests.clear();
+        self.comp.translate = None;
+        self.comp.translate_status = false;
         self.comp.form = Some(FormShown {
             form: Form::English,
             case: 0,
@@ -1280,7 +1267,77 @@ impl EngineBridge {
             selected: 0,
             seg: None,
         };
-        consumed(vec![Action::HideCandidates, Action::UpdatePreedit { text }])
+        vec![Action::HideCandidates, Action::UpdatePreedit { text }]
+    }
+
+    pub fn handle_translate(&mut self) -> KeyOutcome {
+        self.finish_list_now(true);
+        if matches!(self.phase, Phase::Empty) {
+            return not_consumed();
+        }
+        let live = self.comp.list_reading == self.composing.live_reading();
+        let Some(source) = self.translate_source() else {
+            return consumed(Vec::new());
+        };
+        let translation = self
+            .client
+            .as_ref()
+            .and_then(|c| c.translate(&source, super::state::TRANSLATE_WAIT));
+        let Some(text) = translation else {
+            self.comp.translate_status = true;
+            return consumed(vec![Action::Status {
+                text: "英訳できませんでした".to_string(),
+            }]);
+        };
+        consumed(self.apply_translation(text, live))
+    }
+
+    /// Start a translation without blocking the UI thread when the client
+    /// supports async translation (`start_translate`), showing `英訳中…` until
+    /// [`Self::apply_async_result`] takes the answer; falls back to
+    /// [`Self::handle_translate`] otherwise.
+    pub fn handle_translate_async(&mut self) -> KeyOutcome {
+        self.finish_list_now(true);
+        if matches!(self.phase, Phase::Empty) {
+            return not_consumed();
+        }
+        let live = self.comp.list_reading == self.composing.live_reading();
+        let Some(source) = self.translate_source() else {
+            return consumed(Vec::new());
+        };
+        if self
+            .comp
+            .translate
+            .as_ref()
+            .is_some_and(|j| j.source == source)
+        {
+            return consumed(vec![translating()]);
+        }
+        let req_id = self.next_req_id();
+        if self
+            .client
+            .as_ref()
+            .is_some_and(|c| c.start_translate(req_id, &source))
+        {
+            self.comp.translate = Some(TranslateJob {
+                req_id,
+                source,
+                live,
+            });
+            self.comp.translate_status = true;
+            return consumed(vec![translating()]);
+        }
+        self.handle_translate()
+    }
+
+    /// Drop any in-flight async translation and clear its status line when the
+    /// user moves on with another key.
+    pub fn cancel_translate(&mut self) -> Option<Action> {
+        let had =
+            self.comp.translate.take().is_some() | std::mem::take(&mut self.comp.translate_status);
+        had.then(|| Action::Status {
+            text: String::new(),
+        })
     }
 
     /// The candidates of the whole reading the screen holds: the typing

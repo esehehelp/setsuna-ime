@@ -508,6 +508,12 @@ impl EngineBridge {
         self.client.as_ref().is_some_and(|c| c.is_alive())
     }
 
+    pub fn has_translator(&self) -> bool {
+        self.client
+            .as_ref()
+            .is_some_and(|c| c.is_alive() && c.has_translator())
+    }
+
     pub fn reset_preserving_client(&mut self, frontend: &crate::config::FrontendCfg) {
         let counter = self.req_counter.load(Ordering::Relaxed);
         let client = self.client.take();

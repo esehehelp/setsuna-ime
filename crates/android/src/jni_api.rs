@@ -193,6 +193,20 @@ pub unsafe extern "system" fn Java_io_github_esehehelp_setsuna_Native_select(
     }))
 }
 
+/// Translate the current composition to English (asynchronously when the
+/// daemon client supports it, showing a status line until `applyAsync`).
+///
+/// # Safety
+/// `h` is a live session.
+#[no_mangle]
+pub unsafe extern "system" fn Java_io_github_esehehelp_setsuna_Native_translate(
+    _env: JNIEnv,
+    _class: JClass,
+    h: jlong,
+) -> jboolean {
+    bool(with(h, false, |host| host.session.translate_async()))
+}
+
 /// Commit the composition as it stands (the field lost focus).
 ///
 /// # Safety

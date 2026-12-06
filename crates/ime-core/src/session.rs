@@ -139,6 +139,7 @@ pub struct Session {
     bridge: EngineBridge,
     symbols: BTreeMap<String, String>,
     on_off: keys::OnOffKeys,
+    translate_keys: keys::TranslateKeys,
     /// Off: every key but the on / off keys goes to the app.
     enabled: bool,
     view: View,
@@ -148,6 +149,14 @@ fn on_off_keys(cfg: &Config) -> keys::OnOffKeys {
     let (keys, bad) = keys::OnOffKeys::from_config(&cfg.frontend);
     if !bad.is_empty() {
         crate::diagnostics::log(format!("unknown on/off keys ignored: {bad:?}"));
+    }
+    keys
+}
+
+fn translate_keys(cfg: &Config) -> keys::TranslateKeys {
+    let (keys, bad) = keys::TranslateKeys::from_config(&cfg.frontend);
+    if !bad.is_empty() {
+        crate::diagnostics::log(format!("unknown translate keys ignored: {bad:?}"));
     }
     keys
 }
@@ -176,6 +185,7 @@ impl Session {
             bridge,
             symbols: cfg.frontend.symbols.clone(),
             on_off: on_off_keys(cfg),
+            translate_keys: translate_keys(cfg),
             enabled: true,
             view: View::default(),
         }
@@ -208,6 +218,7 @@ impl Session {
         self.bridge.set_live_conversion(live_conversion(cfg));
         self.symbols = cfg.frontend.symbols.clone();
         self.on_off = on_off_keys(cfg);
+        self.translate_keys = translate_keys(cfg);
         self.view = View::default();
     }
 
@@ -238,6 +249,10 @@ impl Session {
 
     pub fn has_client(&self) -> bool {
         self.bridge.has_client()
+    }
+
+    pub fn has_translator(&self) -> bool {
+        self.bridge.has_translator()
     }
 
     pub fn has_rewriter(&self) -> bool {
@@ -332,6 +347,9 @@ impl Session {
         if !self.enabled {
             return false;
         }
+        if self.bridge.is_active() && self.translate_keys.matches(key) {
+            return self.translate_async();
+        }
         let kind = keys::classify(key, &self.symbols);
         if let Some(kind) = &kind {
             if !self.bridge.is_active() && self.bridge.would_consume(kind) {
@@ -345,6 +363,7 @@ impl Session {
                 self.bridge.set_app_context(before_caret);
             }
         }
+        let clear_translate = self.bridge.cancel_translate();
         let outcome = match kind {
             Some(kind) => self.dispatch(kind),
             None => KeyOutcome {
@@ -353,10 +372,16 @@ impl Session {
             },
         };
         if !outcome.consumed {
+            if let Some(a) = clear_translate {
+                self.apply(vec![a]);
+            }
             if !self.bridge.is_active() && keys::breaks_context(key) {
                 self.bridge.forget_context();
             }
             return false;
+        }
+        if let Some(a) = clear_translate {
+            self.apply(vec![a]);
         }
         self.apply(outcome.actions);
         // the conversion the key asked for, drawn with it when in at once
@@ -410,9 +435,31 @@ impl Session {
         changed
     }
 
+    /// Translate the current composition to English, starting asynchronously
+    /// when the engine client supports it (showing `英訳中…` until
+    /// [`Self::apply_async_result`]) and falling back to synchronous
+    /// translation otherwise.
+    pub fn translate_async(&mut self) -> bool {
+        self.view.commits.clear();
+        let outcome = self.bridge.handle_translate_async();
+        self.apply(outcome.actions);
+        outcome.consumed
+    }
+
+    /// Translate the current composition to English synchronously.
+    pub fn translate(&mut self) -> bool {
+        self.view.commits.clear();
+        let outcome = self.bridge.handle_translate();
+        self.apply(outcome.actions);
+        outcome.consumed
+    }
+
     /// Pick candidate `index` of the open list (a click in the panel).
     pub fn select(&mut self, index: usize) -> bool {
         self.view.commits.clear();
+        if let Some(a) = self.bridge.cancel_translate() {
+            self.apply(vec![a]);
+        }
         let outcome = self.bridge.handle_select(index);
         self.apply(outcome.actions);
         outcome.consumed
@@ -423,6 +470,9 @@ impl Session {
     /// moves to the next (committing after the last), matching digit keys.
     pub fn pick(&mut self, index: usize) -> bool {
         self.view.commits.clear();
+        if let Some(a) = self.bridge.cancel_translate() {
+            self.apply(vec![a]);
+        }
         let outcome = self.bridge.handle_pick(index);
         self.apply(outcome.actions);
         outcome.consumed
@@ -510,6 +560,9 @@ mod tests {
         last: Rc<RefCell<Option<(u64, String, String)>>>,
         /// `wait_latest` sees an answer in (else it cannot wait).
         waits: Rc<std::cell::Cell<bool>>,
+        translations: Rc<RefCell<BTreeMap<String, String>>>,
+        pending_translation: Rc<RefCell<Option<(u64, String)>>>,
+        ready_translation: Rc<RefCell<Option<(u64, Option<String>)>>>,
     }
 
     impl Echo {
@@ -521,6 +574,12 @@ mod tests {
         }
         fn context(&self) -> String {
             self.last.borrow().as_ref().map(|l| l.1.clone()).unwrap()
+        }
+        fn deliver_translation(&self) {
+            if let Some((id, text)) = self.pending_translation.borrow_mut().take() {
+                let out = self.translations.borrow().get(&text).cloned();
+                *self.ready_translation.borrow_mut() = Some((id, out));
+            }
         }
     }
 
@@ -548,6 +607,19 @@ mod tests {
         }
         fn is_ready(&self) -> bool {
             true
+        }
+        fn has_translator(&self) -> bool {
+            !self.translations.borrow().is_empty()
+        }
+        fn start_translate(&self, req_id: u64, text: &str) -> bool {
+            if self.translations.borrow().is_empty() {
+                return false;
+            }
+            *self.pending_translation.borrow_mut() = Some((req_id, text.to_string()));
+            true
+        }
+        fn take_translation(&self) -> Option<(u64, Option<String>)> {
+            self.ready_translation.borrow_mut().take()
         }
     }
 
@@ -992,5 +1064,46 @@ mod tests {
         assert!(!type_in(&mut s, " ", Field::Direct, None));
         type_str(&mut s, "desuyo");
         assert_eq!(echo.context(), "");
+    }
+
+    #[test]
+    fn f11_and_async_translate_update_the_view_and_typing_cancels_in_flight() {
+        let (mut s, echo) = session();
+        echo.translations
+            .borrow_mut()
+            .insert("今日は".into(), "Today".into());
+        assert!(s.has_translator());
+        // nothing composed: F11 is not consumed
+        assert!(!press(&mut s, keys::F11, 0));
+
+        type_str(&mut s, "kyouha");
+        echo.answer("きょうは", &["今日は"]);
+        assert!(s.apply_async_result());
+
+        // F11 starts async translation and shows status
+        assert!(press(&mut s, keys::F11, 0));
+        assert_eq!(s.view().status, "英訳中…");
+        assert_eq!(s.view().preedit, vec!["今日は"]);
+
+        // delivery swaps preedit to English and clears status
+        echo.deliver_translation();
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().preedit, vec!["Today"]);
+        assert_eq!(s.view().form, Some(("英訳", "F11")));
+        assert!(s.view().status.is_empty());
+
+        // Backspace returns to the converted Japanese preedit without deleting
+        assert!(press(&mut s, 0xff08, 0));
+        assert_eq!(s.view().preedit, vec!["今日は"]);
+        assert!(s.view().form.is_none());
+
+        // Typing while a translation is in flight cancels it and clears status
+        assert!(s.translate_async());
+        assert_eq!(s.view().status, "英訳中…");
+        type_str(&mut s, "a");
+        assert!(s.view().status.is_empty());
+        echo.deliver_translation();
+        assert!(!s.apply_async_result());
+        assert_ne!(s.view().preedit, vec!["Today"]);
     }
 }

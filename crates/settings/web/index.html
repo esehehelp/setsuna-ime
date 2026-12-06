@@ -1609,9 +1609,10 @@ function renderApp(a) {
       ? "有効です（現在のキーボードとして使用中）。"
       : "有効ですが、現在は別のキーボードが選択されています。「切り替え」から Setsuna を選べます。";
   const get = (g) => g ? `\nダウンロード対象: ${g.label}（約 ${g.mb} MB）` : "";
+  const tr = a.translator ? `\n翻訳モデル: ${a.translator}` : "";
   $("app_model").textContent = (a.model
-    ? `${a.model}\n読み補正モデル: ${a.corrector ?? "なし"}`
-    : "未ダウンロードです。「ダウンロード」を押して取得してください。") + get(a.get_model);
+    ? `${a.model}\n読み補正モデル: ${a.corrector ?? "なし"}${tr}`
+    : "未ダウンロードです。「ダウンロード」を押して取得してください。" + tr) + get(a.get_model);
   $("app_dicts").textContent = `読み辞書: ${a.lexicon ?? "なし"}\n形態素解析器: ${a.analyzer ?? "なし"}` + get(a.get_dicts);
   // one download at a time; nothing to get when all of it is in place
   for (const [id, g] of [["app_get_model", a.get_model], ["app_get_dicts", a.get_dicts]]) {

@@ -4787,6 +4787,12 @@ fn composition_state_clear_resets_all_transient_fields() {
         uncertain: Some(super::uncertain::Checked::default()),
         conversion_ahead: Some(("今日".into(), Some(Instant::now()))),
         translate_due: Some(Instant::now()),
+        translate: Some(TranslateJob {
+            req_id: 1,
+            source: "今日".into(),
+            live: true,
+        }),
+        translate_status: true,
         external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),
     };
     comp.clear();
@@ -4816,5 +4822,7 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.uncertain.is_none());
     assert!(comp.conversion_ahead.is_none());
     assert!(comp.translate_due.is_none());
+    assert!(comp.translate.is_none());
+    assert!(!comp.translate_status);
     assert!(comp.external_shown.is_empty());
 }

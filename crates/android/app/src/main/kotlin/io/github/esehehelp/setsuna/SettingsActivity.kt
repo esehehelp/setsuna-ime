@@ -185,6 +185,9 @@ class SettingsActivity : Activity() {
         val corrector = File(models, "corrector").listFiles()?.firstOrNull {
             File(it, "${it.name}.manifest.json").isFile
         }
+        val translator = File(models, "translator").listFiles()?.firstOrNull {
+            File(it, "${it.name}.manifest.json").isFile
+        }
         val j = JSONObject()
             .put("type", "app")
             .put("enabled", enabled)
@@ -193,6 +196,7 @@ class SettingsActivity : Activity() {
             .put("lexicon", lexicon?.name ?: JSONObject.NULL)
             .put("analyzer", analyzer?.name ?: JSONObject.NULL)
             .put("corrector", corrector?.name ?: JSONObject.NULL)
+            .put("translator", translator?.name ?: JSONObject.NULL)
             .put("download", Downloads.state)
             .put("running", Downloads.running)
         // what each download would get; none when all of it is in place
