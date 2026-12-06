@@ -11,7 +11,7 @@ use setsuna_artifact::{CtcNatManifest, DecodeDefaults};
 use crate::candidate::{Candidate, CandidateSource};
 use crate::pipeline::artifact_load::Model;
 use crate::pipeline::{
-    ar, artifact_load, chunk, correct, ctc_score, decode, pool, proposal, symtoken,
+    ar, artifact_load, chunk, correct, ctc_score, decode, joint, pool, proposal, symtoken,
 };
 use crate::tokenizer::SharedCharTokenizer;
 
@@ -44,6 +44,8 @@ pub struct CandidateSet {
 const AR_MARGIN: f32 = 8.0;
 
 const TOP_K_PER_STEP: usize = 16;
+
+const JOINT_READING_CHARS: usize = 24;
 
 /// A reading corrector (`pipeline::correct`): a CTC model over the conversion model's vocabulary, read greedily
 /// over the reading and its context before the conversion, with the last reading's correction kept (a request for
@@ -368,6 +370,40 @@ impl EngineSession {
             self.convert_reading(request)?
         };
         set.correction = Some(correction);
+        Ok(set)
+    }
+
+    pub fn convert_after(
+        &mut self,
+        request: ConversionRequest<'_>,
+        said: &str,
+        said_reading: &str,
+    ) -> Result<CandidateSet> {
+        let mut set = self.convert(request)?;
+        let typed = request.reading.chars().count();
+        let joined = said_reading.chars().count() + typed;
+        let fits = typed <= JOINT_READING_CHARS
+            && joined <= chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
+        let Some(before) = request.context.strip_suffix(said) else {
+            return Ok(set);
+        };
+        if said.is_empty() || said_reading.is_empty() || !fits || self.config.beam_width <= 1 {
+            return Ok(set);
+        }
+        let reading = format!("{said_reading}{}", request.reading);
+        let theirs = self.convert_reading(ConversionRequest {
+            context: before,
+            reading: &reading,
+            continue_beam: request.continue_beam,
+        })?;
+        let shift = said_reading.chars().count() as u32;
+        let rest = theirs
+            .candidates
+            .into_iter()
+            .filter_map(|c| joint::rest_of(c, said, shift))
+            .collect();
+        let limit = self.config.max_candidates + CONTINUE_STEP * request.continue_beam;
+        set.candidates = joint::combine(set.candidates, rest, limit);
         Ok(set)
     }
 

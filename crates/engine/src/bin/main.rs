@@ -136,6 +136,7 @@ fn decode_one(
     context: &str,
     reading: &str,
     continue_beam: usize,
+    said: Option<(&str, &str)>,
 ) -> Result<Decoded> {
     if reading.is_empty() {
         let empty = Candidate {
@@ -149,11 +150,15 @@ fn decode_one(
             corrected_reading: None,
         });
     }
-    let set = session.convert(ConversionRequest {
+    let request = ConversionRequest {
         context,
         reading,
         continue_beam,
-    })?;
+    };
+    let set = match said {
+        Some((text, read)) => session.convert_after(request, text, read)?,
+        None => session.convert(request)?,
+    };
     let mut cands = set.candidates;
     if cands.is_empty() {
         cands.push(Candidate {
@@ -539,12 +544,48 @@ fn tail(s: &str, max: usize) -> &str {
     }
 }
 
+const SAID_CHARS: usize = 32;
+
+fn said_text(context: &str) -> &str {
+    let line = context.rsplit('\n').next().unwrap_or("");
+    let window = tail(line, SAID_CHARS);
+    if window.len() == line.len() {
+        return window;
+    }
+    let stop = |c: char| matches!(c, '。' | '、' | '！' | '？' | '!' | '?' | '.' | ',');
+    let inside = |i: usize, c: char| i + c.len_utf8() < window.len();
+    match window
+        .char_indices()
+        .find(|&(i, c)| stop(c) && inside(i, c))
+    {
+        Some((i, c)) => &window[i + c.len_utf8()..],
+        None => window,
+    }
+}
+
+fn hiragana(c: char) -> char {
+    if ('ァ'..='ヶ').contains(&c) {
+        char::from_u32(c as u32 - 0x60).unwrap_or(c)
+    } else {
+        c
+    }
+}
+
+fn reading_of(tokens: &[Token]) -> String {
+    tokens
+        .iter()
+        .flat_map(|t| t.reading.as_deref().unwrap_or(&t.surface).chars())
+        .map(hiragana)
+        .collect()
+}
+
 /// A loaded session answering request lines, the daemon's and the server's.
 struct Daemon {
     session: EngineSession,
     analyzer: Option<AnalyzerSlot>,
     translator: Option<TranslatorSlot>,
     translations: Option<Background>,
+    said: Option<(String, String)>,
 }
 
 impl Daemon {
@@ -567,8 +608,25 @@ impl Daemon {
             analyzer,
             translator,
             translations,
+            said: None,
         };
         Ok((daemon, ready))
+    }
+
+    fn said_of(&mut self, context: &str) -> Option<(String, String)> {
+        let said = said_text(context);
+        if said.is_empty() {
+            return None;
+        }
+        if let Some((text, reading)) = &self.said {
+            if text == said {
+                return Some((text.clone(), reading.clone()));
+            }
+        }
+        let analyzer = self.analyzer.as_ref()?.get().ok()?;
+        let reading = reading_of(&analyzer.worker().analyze(said));
+        self.said = Some((said.to_string(), reading.clone()));
+        Some((said.to_string(), reading))
     }
 
     /// The response line to one request line.
@@ -614,7 +672,18 @@ impl Daemon {
             b.cancel();
         }
         let context = tail(&req.context, MAX_CONTEXT_CHARS);
-        let result = decode_one(&mut self.session, context, reading, req.continue_beam);
+        let said = if reading.is_empty() {
+            None
+        } else {
+            self.said_of(context)
+        };
+        let result = decode_one(
+            &mut self.session,
+            context,
+            reading,
+            req.continue_beam,
+            said.as_ref().map(|(t, r)| (t.as_str(), r.as_str())),
+        );
         let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
         match result {
             Ok(d) => to_line(&Response::ok(
@@ -803,6 +872,42 @@ mod tests {
         assert_eq!(super::tail("あいうえお", 3), "うえお");
         assert_eq!(super::tail("あい", 3), "あい");
         assert_eq!(super::tail("あい", 0), "");
+    }
+
+    #[test]
+    fn what_was_said_is_the_line_before_the_caret_cut_at_a_stop_when_long() {
+        assert_eq!(
+            super::said_text("淹れたてのお茶を一口飲んでみた。"),
+            "淹れたてのお茶を一口飲んでみた。"
+        );
+        assert_eq!(super::said_text("前の行\n市民ホールの"), "市民ホールの");
+        assert_eq!(super::said_text("前の行\n"), "");
+        let long = "あ".repeat(40) + "、" + &"い".repeat(10) + "。";
+        assert_eq!(super::said_text(&long), "い".repeat(10) + "。");
+        let one = "あ".repeat(40) + "。";
+        assert_eq!(super::said_text(&one), "あ".repeat(31) + "。");
+        let none = "あ".repeat(40);
+        assert_eq!(super::said_text(&none), "あ".repeat(32));
+    }
+
+    #[test]
+    fn what_was_said_reads_as_its_words_in_hiragana() {
+        let word = |surface: &str, reading: Option<&str>| Token {
+            surface: surface.to_string(),
+            start: 0,
+            end: 0,
+            reading: reading.map(str::to_string),
+            pos: String::new(),
+            pos2: String::new(),
+            cost: 0,
+        };
+        let tokens = [
+            word("お茶", Some("おちゃ")),
+            word("を", Some("を")),
+            word("セブン", None),
+            word("。", None),
+        ];
+        assert_eq!(super::reading_of(&tokens), "おちゃをせぶん。");
     }
 
     use super::*;

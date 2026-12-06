@@ -19,6 +19,7 @@ pub mod chunk;
 pub mod correct;
 pub mod ctc_score;
 pub mod decode;
+pub mod joint;
 pub mod lse;
 pub mod native_encoder;
 pub mod pool;
