@@ -1197,7 +1197,8 @@ impl EngineBridge {
 
     fn translate_conversion_ahead(&mut self) {
         self.comp.translate_due = None;
-        let (Some(delay), Some(source)) = (self.cfg.translate_ahead, self.translate_source()) else {
+        let (Some(delay), Some(source)) = (self.cfg.translate_ahead, self.translate_source())
+        else {
             return;
         };
         let now = std::time::Instant::now();
