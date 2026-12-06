@@ -262,6 +262,7 @@ pub struct MixedModel {
     /// word too: OK, Word).
     names: FastMap<String, (String, f64, bool)>,
     romaji_names: FastMap<String, (String, f64, bool)>,
+    cased_names: Vec<String>,
     pub params: MixedParams,
     /// The reading lexicon's cost of kana `kana_words` asked for, by the
     /// lexicon's monotonic id and the kana: typing asks again for the same
@@ -405,6 +406,7 @@ impl MixedModel {
             tables,
             names: FastMap::default(),
             romaji_names: FastMap::default(),
+            cased_names: Vec::new(),
             params,
             lexicon_costs: Mutex::default(),
         })
@@ -459,6 +461,28 @@ impl MixedModel {
                 *entry = (name.to_string(), weight, common);
             }
         }
+        let mut cased: Vec<String> = self
+            .names
+            .values()
+            .chain(self.romaji_names.values())
+            .map(|(name, _, _)| name)
+            .filter(|n| {
+                n.as_bytes()
+                    .windows(2)
+                    .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase())
+            })
+            .cloned()
+            .collect();
+        cased.sort_unstable();
+        cased.dedup();
+        self.cased_names = cased;
+    }
+
+    fn starts_a_cased_name(&self, typed: &str) -> bool {
+        let at = self.cased_names.partition_point(|n| n.as_str() < typed);
+        self.cased_names
+            .get(at)
+            .is_some_and(|n| n.starts_with(typed))
     }
 
     /// The spans of `typed` (a space separates spans and belongs to none).
@@ -1451,20 +1475,20 @@ impl MixedModel {
         // known word typed so, `toSS` for toss, is romaji and an acronym), or
         // camel-cased (`PayPay`, `iPhone`).
         let typed = piece.typed.as_bytes();
-        let ie =
-            typed.len() >= 3 && matches!(typed[0], b'i' | b'e') && typed[1].is_ascii_uppercase();
+        let ie = typed.len() >= if prefix { 2 } else { 3 }
+            && matches!(typed[0], b'i' | b'e')
+            && typed[1].is_ascii_uppercase();
+        let written = written || prefix && self.starts_a_cased_name(&piece.typed);
         let breaks = if written || known > 0.0 && ie {
             0.0
         } else {
             p.case_break * piece.breaks as f64
         };
-        let camel = if written || known > 0.0 {
+        let camel = if written || known > 0.0 && ie {
             0.0
         } else {
-            // a capital ending the word after lowercase (`kunoT` + さま)
-            let end =
-                !prefix && piece.last[0].is_ascii_lowercase() && piece.last[1].is_ascii_uppercase();
-            p.camel * (piece.camel + usize::from(end)) as f64
+            let end = piece.last[0].is_ascii_lowercase() && piece.last[1].is_ascii_uppercase();
+            p.camel * piece.camel as f64 + if end { p.upper.max(p.camel) } else { 0.0 }
         };
         breaks + camel + oov - prob.max(f64::MIN_POSITIVE).ln()
     }
@@ -3038,6 +3062,34 @@ pub(crate) mod tests {
             Some((Lang::En, 6, 9)),
             "{spans:?}"
         );
+    }
+
+    #[test]
+    fn a_capital_typed_after_romaji_is_a_letter_of_its_own() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let mut m = MixedModel::load(&dir).unwrap();
+        m.add_bundled_names();
+        for (typed, want) in [
+            ("annA", "あんA"),
+            ("kannA", "かんA"),
+            ("sennA", "せんA"),
+            ("annB", "あんB"),
+            ("annAdeikou.", "あんAでいこう。"),
+            ("iPhonewokatta", "iPhoneをかった"),
+            ("macOSnoupdate", "macOSのupdate"),
+            ("appude-tohaiOSbann", "あっぷでーとはiOSばん"),
+        ] {
+            assert_eq!(cased(&m, typed, None), want, "{typed}");
+        }
+        for (typed, want) in [
+            ("annA", "あんA"),
+            ("kannA", "かんA"),
+            ("iPh", "iPh"),
+            ("macO", "macO"),
+        ] {
+            let spans = m.segment(typed, None, false);
+            assert_eq!(render(typed, &spans, false), want, "{typed} {spans:?}");
+        }
     }
 
     /// A word romaji reads wholly as kana is English where the lexicon
