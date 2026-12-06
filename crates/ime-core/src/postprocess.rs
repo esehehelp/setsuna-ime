@@ -744,6 +744,68 @@ pub fn auto_width(cand: &str, context: &str) -> String {
 
 /// Apply both rules to every candidate (dropping duplicates they create).
 /// `context` is the text before the caret, for `SymbolWidth::Auto`.
+const BY_DIGITS: &str = "%％°&＆#＃@＠~～〜*＊=＝+＋/／¥￥$＄:：";
+const COUNTERS: &str =
+    "人個本枚回円日月年時分秒度歳件台匹冊階番位倍杯点社名部歩割週号軒頭羽隻着足問章話巻席曲票";
+
+fn kanji_numeral(c: char) -> bool {
+    "〇一二三四五六七八九十百千万億兆".contains(c)
+}
+
+pub fn digits_by_symbols(reading: &str, text: &str) -> String {
+    let t: Vec<char> = text.chars().collect();
+    let touches = |i: usize, j: usize| {
+        (i > 0 && BY_DIGITS.contains(t[i - 1])) || (j < t.len() && BY_DIGITS.contains(t[j]))
+    };
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < t.len() {
+        if !kanji_numeral(t[i]) {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < t.len() && kanji_numeral(t[j]) {
+            j += 1;
+        }
+        let inside_word = i > 0 && crate::reading_align::is_kanji(t[i - 1]);
+        if touches(i, j) && !inside_word {
+            runs.push((i, j));
+        }
+        i = j;
+    }
+    if runs.is_empty() {
+        return text.to_string();
+    }
+    let Some(starts) = crate::segments::char_starts(reading, text, None) else {
+        return text.to_string();
+    };
+    let r: Vec<char> = reading.chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, j) in runs {
+        let k = (j..t.len())
+            .find(|&k| !crate::reading_align::is_kanji(t[k]))
+            .unwrap_or(t.len());
+        if k > j && !COUNTERS.contains(t[j]) {
+            continue;
+        }
+        let (a, e) = (starts[i], starts.get(k).copied().unwrap_or(r.len()));
+        let value = (a + 1..=e).rev().find_map(|b| {
+            let read: String = r[a..b].iter().collect();
+            crate::numbers::kana_value(&read)
+        });
+        out.extend(&t[at..i]);
+        match value {
+            Some(v) => out.push_str(&v.to_string()),
+            None => out.extend(&t[i..j]),
+        }
+        at = j;
+    }
+    out.extend(&t[at..]);
+    out
+}
+
 pub fn apply(
     reading: &str,
     candidates: Vec<String>,
@@ -754,6 +816,7 @@ pub fn apply(
     candidates
         .into_iter()
         .map(|c| keep_reading_in_parens(reading, &restore_width(reading, &c, width)))
+        .map(|c| digits_by_symbols(reading, &c))
         .map(|c| match width {
             SymbolWidth::Auto => auto_width(&c, context),
             _ => c,
@@ -824,6 +887,31 @@ impl CharRules {
 mod tests {
     use super::*;
     use crate::config::{PunctuationStyle, Replacement};
+
+    #[test]
+    fn numbers_beside_a_symbol_are_written_in_digits() {
+        assert_eq!(digits_by_symbols("ごじゅう%おふ", "五十%オフ"), "50%オフ");
+        assert_eq!(digits_by_symbols("いち/に", "一/二"), "1/2");
+        assert_eq!(digits_by_symbols("さん〜ごにん", "三〜五人"), "3〜5人");
+        assert_eq!(digits_by_symbols("じゅう%", "十%"), "10%");
+        assert_eq!(
+            digits_by_symbols("じゅうじ：さんじゅう", "十時：三十"),
+            "十時：30"
+        );
+        assert_eq!(digits_by_symbols("ゆいいつ/", "唯一/"), "唯一/");
+        assert_eq!(digits_by_symbols("/いっしょ", "/一緒"), "/一緒");
+        assert_eq!(digits_by_symbols("/いっこ", "/一個"), "/1個");
+        assert_eq!(digits_by_symbols("さんにん", "三人"), "三人");
+        assert_eq!(
+            apply(
+                "ごじゅう%おふ",
+                vec!["五十%オフ".into()],
+                SymbolWidth::AsTyped,
+                ""
+            ),
+            ["50%オフ"]
+        );
+    }
 
     #[test]
     fn a_kana_in_the_wrong_script_between_two_drops_the_candidate() {

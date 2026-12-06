@@ -333,11 +333,16 @@ fn dates(d: &str) -> Vec<String> {
 /// A number read in kana, up to the 兆s: じゅうに, にせんにじゅうご,
 /// さんおくごせんまん.
 pub fn kana_number(s: &str) -> Option<u64> {
-    if s.is_empty() || s.chars().any(|c| !('ぁ'..='ゖ').contains(&c)) {
-        return None;
-    }
     // a unit alone is a word far more often (線, 満, 奥, 町, 銃)
     if ["じゅう", "ひゃく", "せん", "まん", "おく", "ちょう"].contains(&s) {
+        return None;
+    }
+    let v = kana_value(s)?;
+    (v >= 10 || s.chars().count() >= 3).then_some(v)
+}
+
+pub fn kana_value(s: &str) -> Option<u64> {
+    if s.is_empty() || s.chars().any(|c| !('ぁ'..='ゖ').contains(&c)) {
         return None;
     }
     let mut total = 0u64;
@@ -362,12 +367,7 @@ pub fn kana_number(s: &str) -> Option<u64> {
     if rest.is_empty() {
         return any.then_some(total);
     }
-    let k = below_10000(&rest)?;
-    // a bare digit word (に, ご, し) is too often something else
-    if !any && k < 10 && s.chars().count() < 3 {
-        return None;
-    }
-    Some(total + k)
+    Some(total + below_10000(&rest)?)
 }
 
 fn below_10000(s: &str) -> Option<u64> {
