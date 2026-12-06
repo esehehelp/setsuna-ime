@@ -596,6 +596,8 @@ struct TranslatorManifestFile {
     name: String,
     weights: PathBuf,
     pieces: PathBuf,
+    #[serde(default)]
+    source: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -604,6 +606,7 @@ pub struct TranslatorManifest {
     pub name: String,
     pub weights_path: PathBuf,
     pub pieces_path: PathBuf,
+    pub source: Option<serde_json::Value>,
 }
 
 impl TranslatorManifest {
@@ -623,6 +626,7 @@ impl TranslatorManifest {
             name: file.name,
             weights_path: file_within(path, &file.weights, "weights")?,
             pieces_path: file_within(path, &file.pieces, "pieces")?,
+            source: file.source,
         })
     }
 }
@@ -1037,5 +1041,29 @@ mod tests {
             let m = write(&dir, name, &text);
             assert!(AnalyzerManifest::load(&m).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn a_translator_manifest_may_say_where_its_weights_came_from() {
+        let dir = temp_dir("translator");
+        std::fs::write(dir.join("t.safetensors"), b"").unwrap();
+        std::fs::write(dir.join("t.pieces.tsv"), b"").unwrap();
+        let body = |extra: &str| {
+            format!(
+                r#"{{"schema":"{TRANSLATOR_SCHEMA}","model_family":"{TRANSLATOR_FAMILY}","name":"t","weights":"t.safetensors","pieces":"t.pieces.tsv"{extra}}}"#
+            )
+        };
+        let plain = TranslatorManifest::load(&write(&dir, "plain.json", &body(""))).unwrap();
+        assert_eq!(plain.source, None);
+        let m = write(
+            &dir,
+            "source.json",
+            &body(r#","source":{"dev_name":"d","step":6000}"#),
+        );
+        let t = TranslatorManifest::load(&m).unwrap();
+        assert_eq!(t.weights_path, dir.join("t.safetensors"));
+        assert_eq!(t.source.unwrap()["step"], 6000);
+        let unknown = write(&dir, "unknown.json", &body(r#","extra":1"#));
+        assert!(TranslatorManifest::load(&unknown).is_err());
     }
 }

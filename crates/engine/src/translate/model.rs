@@ -94,6 +94,89 @@ impl Table {
     }
 }
 
+struct ProductTable {
+    offset: usize,
+    books: Vec<f32>,
+    rows: usize,
+    subs: usize,
+    sub: usize,
+    pad: usize,
+}
+
+impl ProductTable {
+    fn load(
+        w: &Weights,
+        base: &[u8],
+        name: &str,
+        rows: usize,
+        dim: usize,
+        pad: usize,
+    ) -> Result<Self> {
+        let (codes, shape) = w.u8_any(&format!("{name}.pq_codes"))?;
+        ensure!(
+            shape.len() == 2 && shape[0] == rows && shape[1] > 0 && dim.is_multiple_of(shape[1]),
+            "{name}.pq_codes is {shape:?}"
+        );
+        let (subs, sub) = (shape[1], dim / shape[1]);
+        let offset = codes.as_ptr() as usize - base.as_ptr() as usize;
+        Ok(Self {
+            offset,
+            books: w
+                .f32(&format!("{name}.pq_codebooks"), &[subs, 256, sub])?
+                .to_vec(),
+            rows,
+            subs,
+            sub,
+            pad,
+        })
+    }
+
+    fn row(&self, base: &[u8], r: usize, out: &mut [f32]) {
+        let r = r.min(self.rows - 1);
+        let out = &mut out[..self.subs * self.sub];
+        if r == self.pad {
+            out.fill(0.0);
+            return;
+        }
+        let codes = &base[self.offset + r * self.subs..self.offset + (r + 1) * self.subs];
+        for ((s, &c), o) in codes.iter().enumerate().zip(out.chunks_exact_mut(self.sub)) {
+            let at = (s * 256 + usize::from(c)) * self.sub;
+            o.copy_from_slice(&self.books[at..at + self.sub]);
+        }
+    }
+}
+
+enum PleTable {
+    Uniform(Table),
+    Product(ProductTable),
+}
+
+impl PleTable {
+    fn load(w: &Weights, base: &[u8], c: &Config, g: usize) -> Result<Self> {
+        let (name, dim) = ("enc_ple_bank.table", c.enc_layers * c.ple_dim);
+        let rows = c.vocab;
+        Ok(if w.0.contains_key(&format!("{name}.pq_codes")) {
+            Self::Product(ProductTable::load(
+                w,
+                base,
+                name,
+                rows,
+                dim,
+                c.pad_id as usize,
+            )?)
+        } else {
+            Self::Uniform(Table::load(w, base, name, rows, dim, g)?)
+        })
+    }
+
+    fn row(&self, base: &[u8], r: usize, out: &mut [f32]) {
+        match self {
+            Self::Uniform(t) => t.row(base, r, out),
+            Self::Product(t) => t.row(base, r, out),
+        }
+    }
+}
+
 fn blocked(packed: &[u8], n: usize, k: usize, g: usize) -> Vec<u8> {
     let mut codes = vec![0u8; n * k];
     for (pair, b) in codes.chunks_exact_mut(2).zip(packed) {
@@ -674,7 +757,7 @@ struct Net {
     isa: Isa,
     embed: Table,
     dec_embed: Table,
-    ple_table: Table,
+    ple_table: PleTable,
     base_proj: Lin,
     base_norm: Vec<f32>,
     enc: Vec<EncLayer>,
@@ -884,14 +967,7 @@ impl Net {
             isa,
             embed: Table::load(w, base, "embed", v, d, g)?,
             dec_embed: Table::load(w, base, "dec_embed", v, d, g)?,
-            ple_table: Table::load(
-                w,
-                base,
-                "enc_ple_bank.table",
-                v,
-                c.enc_layers * c.ple_dim,
-                g,
-            )?,
+            ple_table: PleTable::load(w, base, c, g)?,
             base_proj: Lin::load(w, "enc_ple_bank.base_proj", c.enc_layers * c.ple_dim, d, g)?,
             base_norm: norm("enc_ple_bank.base_norm.weight", c.ple_dim)?,
             enc,
@@ -1353,5 +1429,43 @@ fn top_of(row: &[f32], k: usize, out: &mut Vec<(f32, u32)>) {
         if out.len() == k {
             floor = out[k - 1].0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::ar_native::Weight;
+    use std::borrow::Cow;
+
+    #[test]
+    fn a_product_coded_row_is_its_codewords_and_the_pad_row_is_zero() {
+        let (rows, subs, sub) = (3usize, 2usize, 4usize);
+        let base: Vec<u8> = vec![9, 9, 9, 0, 1, 255, 2, 0, 9];
+        let codes = &base[3..3 + rows * subs];
+        let books: Vec<f32> = (0..subs * 256 * sub).map(|i| i as f32).collect();
+        let mut w = Weights::default();
+        w.0.insert(
+            "t.pq_codes".into(),
+            Weight::U8(Cow::Borrowed(codes), vec![rows, subs]),
+        );
+        w.0.insert(
+            "t.pq_codebooks".into(),
+            Weight::F32(books, vec![subs, 256, sub]),
+        );
+        let t = ProductTable::load(&w, &base, "t", rows, subs * sub, 0).unwrap();
+        let mut out = vec![7f32; subs * sub];
+        t.row(&base, 1, &mut out);
+        let want: Vec<f32> = (255 * 4..256 * 4)
+            .chain((256 + 2) * 4..(256 + 3) * 4)
+            .map(|i| i as f32)
+            .collect();
+        assert_eq!(out, want);
+        t.row(&base, 2, &mut out);
+        assert_eq!(out[..4], [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(out[4..], [1060.0, 1061.0, 1062.0, 1063.0]);
+        t.row(&base, 0, &mut out);
+        assert!(out.iter().all(|&v| v == 0.0));
+        assert!(ProductTable::load(&w, &base, "t", rows, 3 * sub, 0).is_err());
     }
 }
