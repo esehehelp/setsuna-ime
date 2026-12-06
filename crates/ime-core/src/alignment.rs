@@ -53,6 +53,13 @@ pub fn align(
             (base, segs, false, hard)
         }
     };
+    let segments = segments::split_at_symbols(text, &starts, segments);
+    let mut hard = hard;
+    for s in &segments {
+        if let Some(h) = hard.get_mut(s.text.0) {
+            *h = true;
+        }
+    }
     if let Some(lex) = lexicon {
         split_runs(lex, reading, text, &mut starts, &hard);
     }

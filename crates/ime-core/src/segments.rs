@@ -162,6 +162,55 @@ pub fn segment(text: &str, starts: &[usize], reading_len: usize) -> Vec<Segment>
     out
 }
 
+fn opens(c: char) -> bool {
+    "（(【〔［[｛{".contains(c)
+}
+
+fn closes(c: char) -> bool {
+    "）)】〕］]｝}！？!?".contains(c)
+}
+
+fn stands_alone(c: char) -> bool {
+    "%％°&＆#＃@＠~～*＊=＝+＋/／¥￥$＄".contains(c)
+}
+
+fn symbol_cut(t: &[char], i: usize) -> bool {
+    let (a, b) = (t[i - 1], t[i]);
+    (opens(b) && !opens(a))
+        || (closes(a) && !closes(b) && starts_word(b))
+        || stands_alone(a) != stands_alone(b)
+}
+
+pub fn split_at_symbols(text: &str, starts: &[usize], segs: Vec<Segment>) -> Vec<Segment> {
+    let t: Vec<char> = text.chars().collect();
+    if starts.len() != t.len() {
+        return segs;
+    }
+    let mut out = Vec::with_capacity(segs.len());
+    for seg in segs {
+        let mut cur = seg;
+        let inside = starts
+            .iter()
+            .enumerate()
+            .take(seg.text.1)
+            .skip(seg.text.0 + 1);
+        for (i, &r) in inside {
+            if symbol_cut(&t, i) && cur.reading.0 < r && r < cur.reading.1 {
+                out.push(Segment {
+                    reading: (cur.reading.0, r),
+                    text: (cur.text.0, i),
+                });
+                cur = Segment {
+                    reading: (r, cur.reading.1),
+                    text: (i, cur.text.1),
+                };
+            }
+        }
+        out.push(cur);
+    }
+    out
+}
+
 /// Whether `text` can stand for a segment read `reading` whose chosen text
 /// is `chosen`: it aligns to the reading (its kana match), and when the
 /// chosen text ends in the reading's last kana (a particle, okurigana), so
@@ -220,6 +269,52 @@ mod tests {
         xs.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    fn whole(text: &str, reading: &str) -> Vec<Segment> {
+        vec![Segment {
+            reading: (0, reading.chars().count()),
+            text: (0, text.chars().count()),
+        }]
+    }
+
+    #[test]
+    fn symbols_cut_the_segments_they_stand_in() {
+        let (r, t) = ("とうきょう/おおさか", "東京/大阪");
+        let starts = [0, 3, 5, 6, 8];
+        let segs = split_at_symbols(t, &starts, whole(t, r));
+        assert_eq!(
+            texts(t, r, &segs),
+            pairs(&[("東京", "とうきょう"), ("/", "/"), ("大阪", "おおさか")])
+        );
+        let (r, t) = ("とうきょう（にほん）にいった", "東京（日本）に行った");
+        let starts = [0, 3, 5, 6, 8, 9, 10, 11, 12, 13];
+        let segs = split_at_symbols(t, &starts, whole(t, r));
+        assert_eq!(
+            texts(t, r, &segs),
+            pairs(&[
+                ("東京", "とうきょう"),
+                ("（日本）に行った", "（にほん）にいった")
+            ])
+        );
+        let (r, t) = ("すごい！ほんとう", "凄い！本当");
+        let starts = [0, 2, 3, 4, 6];
+        let segs = split_at_symbols(t, &starts, whole(t, r));
+        assert_eq!(
+            texts(t, r, &segs),
+            pairs(&[("凄い！", "すごい！"), ("本当", "ほんとう")])
+        );
+        let (r, t) = ("ごじゅう%おふ", "五十%オフ");
+        let starts = [0, 2, 4, 5, 6];
+        let segs = split_at_symbols(t, &starts, whole(t, r));
+        assert_eq!(
+            texts(t, r, &segs),
+            pairs(&[("五十", "ごじゅう"), ("%", "%"), ("オフ", "おふ")])
+        );
+        let (r, t) = ("えい/びー", "A/B");
+        let starts = [0, 0, 3];
+        let segs = split_at_symbols(t, &starts, whole(t, r));
+        assert_eq!(texts(t, r, &segs), pairs(&[("A/", "えい/"), ("B", "びー")]));
     }
 
     #[test]
