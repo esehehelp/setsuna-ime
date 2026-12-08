@@ -18,7 +18,16 @@ pub enum Level {
 /// The kernels' level: the CPU's.
 pub fn level() -> Level {
     static LEVEL: OnceLock<Level> = OnceLock::new();
-    *LEVEL.get_or_init(detected)
+    *LEVEL.get_or_init(|| {
+        let cap = match std::env::var("SETSUNA_BENCH_LEVEL").as_deref() {
+            Ok("avx-vnni") => Level::AvxVnni,
+            Ok("avx2") => Level::Avx2,
+            Ok("avx") => Level::Avx,
+            Ok("plain") => Level::Plain,
+            _ => Level::Avx512,
+        };
+        detected().min(cap)
+    })
 }
 
 /// AVX-512 F, BW, VNNI (with AVX2 and FMA).
