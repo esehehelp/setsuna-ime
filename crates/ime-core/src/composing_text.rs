@@ -1284,8 +1284,9 @@ pub fn is_auto_ascii_prefix(typed: &str, is_mixed: bool) -> bool {
         return true;
     }
     if b[0] == b'/'
-        && b.len() >= 2
+        && b.len() >= 3
         && (b[1].is_ascii_alphanumeric() || matches!(b[1], b'_' | b'.' | b'-'))
+        && b[2..].contains(&b'/')
     {
         return true;
     }
@@ -2193,5 +2194,8 @@ mod tests {
 
         // Disabled flag leaves standard romaji conversion untouched
         assert_eq!(type_seq("--foo", false), "ーーふぉお");
+
+        assert_eq!(type_seq("/neko", true), "・ねこ");
+        assert_eq!(type_seq("/usr", true), "・うsr");
     }
 }

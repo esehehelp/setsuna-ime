@@ -1208,4 +1208,32 @@ mod tests {
             assert_eq!(s.view().commits, vec![sample], "{sample}");
         }
     }
+
+    #[test]
+    fn session_same_mode_switch_keeps_mixed_english() {
+        let (mut s, _) = session_with(|c| {
+            c.frontend.mixed_model =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+        });
+        type_str(&mut s, "Tokyoni");
+        assert_eq!(s.view().preedit, vec!["Tokyoに"]);
+        assert!(press(&mut s, 0xff25, 0));
+        assert_eq!(s.input_mode(), InputMode::Hiragana);
+        assert!(s.view().commits.is_empty());
+        assert_eq!(s.view().preedit, vec!["Tokyoに"]);
+    }
+
+    #[test]
+    fn session_slash_at_start_stays_nakaguro() {
+        for mixed in [false, true] {
+            let (mut s, _) = session_with(|c| {
+                if mixed {
+                    c.frontend.mixed_model =
+                        Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+                }
+            });
+            type_str(&mut s, "/neko");
+            assert_eq!(s.view().preedit, vec!["・ねこ"], "mixed={mixed}");
+        }
+    }
 }

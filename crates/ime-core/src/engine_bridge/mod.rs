@@ -292,6 +292,9 @@ impl EngineBridge {
     /// buffer, transforming its preedit into `mode` in-place so editing and
     /// conversion continue without dropping or prematurely committing text.
     pub fn set_input_mode(&mut self, mode: InputMode) -> Vec<Action> {
+        if mode == self.input_mode {
+            return Vec::new();
+        }
         self.finish_list_now(true);
         let mut actions = Vec::new();
         if let Some(a) = self.cancel_translate() {
