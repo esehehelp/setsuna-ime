@@ -1,8 +1,8 @@
 //! Virtual-key → engine key classification.
 
-use setsuna_core::char_forms::Form;
+use setsuna_core::char_forms::{Form, InputMode};
 use setsuna_core::config::typed_symbol;
-use setsuna_core::engine_bridge::KeyKind;
+use setsuna_core::engine_bridge::{KeyKind, ModeSwitch};
 use std::collections::BTreeMap;
 
 /// Windows virtual-key codes we care about. The rest fall through to the host.
@@ -21,6 +21,12 @@ pub fn classify_vk(
         0x09 => Some(KeyKind::Tab),    // VK_TAB
         0x0D => Some(KeyKind::Enter),  // VK_RETURN
         0x1B => Some(KeyKind::Escape), // VK_ESCAPE
+        0x15 if shift => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana))), // VK_KANA
+        0x15 => Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana)), // VK_KANA
+        0x1D => Some(KeyKind::SwitchMode(ModeSwitch::CycleKana)), // VK_NONCONVERT (Muhenkan)
+        0xF0 => Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum)), // VK_DBE_ALPHANUMERIC
+        0xF1 => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana))), // VK_DBE_KATAKANA
+        0xF2 => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Hiragana))), // VK_DBE_HIRAGANA
         0x20 if shift => Some(KeyKind::ShiftSpace),
         0x20 => Some(KeyKind::Space),                     // VK_SPACE
         0x23 => Some(KeyKind::End),                       // VK_END
@@ -37,8 +43,10 @@ pub fn classify_vk(
         0x25 => Some(KeyKind::Left), // VK_LEFT
         0x26 => Some(KeyKind::Up),   // VK_UP
         0x27 if shift => Some(KeyKind::ShiftRight),
-        0x27 => Some(KeyKind::Right),               // VK_RIGHT
-        0x28 => Some(KeyKind::Down),                // VK_DOWN
+        0x27 => Some(KeyKind::Right), // VK_RIGHT
+        0x28 => Some(KeyKind::Down),  // VK_DOWN
+        0x60..=0x69 => Some(KeyKind::Char((b'0' + (vk - 0x60) as u8) as char)), // VK_NUMPAD0..9
+        0x6D => Some(KeyKind::Char('-')), // VK_SUBTRACT
         0xBD if !shift => Some(KeyKind::Char('-')), // VK_OEM_MINUS: chōon
         _ if typed.is_some_and(|c| c.is_ascii_punctuation() || c == '¥') => {
             let c = typed.unwrap_or_default();
@@ -510,5 +518,35 @@ mod tests {
     fn minus_still_feeds_romaji_choon_without_shift() {
         assert_eq!(classify_default(0xBD, false), Some(KeyKind::Char('-')));
         assert_eq!(classify_default(0xBD, true), p("＝"));
+    }
+
+    #[test]
+    fn mode_switch_and_numpad_virtual_keys_classify() {
+        assert_eq!(
+            classify_default(0xF2, false),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Hiragana)))
+        );
+        assert_eq!(
+            classify_default(0xF1, false),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana)))
+        );
+        assert_eq!(
+            classify_default(0x15, false),
+            Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana))
+        );
+        assert_eq!(
+            classify_default(0x15, true),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana)))
+        );
+        assert_eq!(
+            classify_default(0xF0, false),
+            Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum))
+        );
+        assert_eq!(
+            classify_default(0x1D, false),
+            Some(KeyKind::SwitchMode(ModeSwitch::CycleKana))
+        );
+        assert_eq!(classify_default(0x65, false), Some(KeyKind::Char('5')));
+        assert_eq!(classify_default(0x6D, false), Some(KeyKind::Char('-')));
     }
 }

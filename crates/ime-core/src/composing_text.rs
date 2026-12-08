@@ -19,6 +19,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::char_forms::InputMode;
 use crate::mixed::{Lang, MixedModel, Span};
 
 const ROMAJI_TABLE: &[(&str, &str)] = &[
@@ -304,10 +305,18 @@ const ROMAJI_TABLE: &[(&str, &str)] = &[
 #[derive(Debug, Clone, Default)]
 pub struct ComposingText {
     raw: String,
+    /// Raw ASCII characters as originally typed for this buffer (preserving
+    /// case and exact romaji spelling across conversions and mode switches).
+    typed_raw: String,
     hiragana: String,
     pending: String,
     /// Cursor measured in UTF-8 code points (chars) into `raw`.
     cursor: usize,
+    mode: InputMode,
+    auto_ascii_enabled: bool,
+    auto_ascii_suppressed: bool,
+    ascii_mode_active: bool,
+    non_mixed_symbols: HashMap<char, String>,
     mixed: Option<MixedInput>,
     /// The reading lexicon the mixed model reads words spelled wholly in
     /// kana by (`MixedModel::segment_with`).
@@ -369,7 +378,7 @@ impl ComposingText {
     /// when the next letter goes at the end and the letters being typed are no
     /// English word (none of them a capital). None otherwise.
     pub fn romaji_context(&self) -> Option<&str> {
-        if self.cursor != self.raw.chars().count() {
+        if self.ascii_mode_active || self.cursor != self.raw.chars().count() {
             return None;
         }
         let english = self
@@ -379,6 +388,121 @@ impl ComposingText {
             .take_while(|c| c.is_ascii_alphabetic())
             .any(|c| c.is_ascii_uppercase());
         (!english).then_some(self.pending.as_str())
+    }
+
+    pub fn mode(&self) -> InputMode {
+        self.mode
+    }
+
+    pub fn set_auto_ascii(&mut self, enabled: bool) {
+        self.auto_ascii_enabled = enabled;
+        self.sync_ascii_mode();
+        self.recompute(false);
+    }
+
+    pub fn auto_ascii_enabled(&self) -> bool {
+        self.auto_ascii_enabled
+    }
+
+    pub fn is_auto_ascii(&self) -> bool {
+        self.mode.is_kana()
+            && self.auto_ascii_enabled
+            && !self.auto_ascii_suppressed
+            && is_auto_ascii_prefix(&self.typed_raw, self.mixed.is_some())
+    }
+
+    pub fn is_ascii_mode(&self) -> bool {
+        self.ascii_mode_active
+    }
+
+    pub fn typed_raw(&self) -> &str {
+        &self.typed_raw
+    }
+
+    /// Switch the input mode while preserving any uncommitted buffer and
+    /// re-rendering it according to `mode`.
+    pub fn set_mode(&mut self, mode: InputMode) {
+        self.mode = mode;
+        if self.raw.is_empty() && self.typed_raw.is_empty() {
+            self.ascii_mode_active = mode.is_alnum();
+            return;
+        }
+        if self.typed_raw.is_empty() {
+            self.typed_raw = crate::char_forms::romaji_of(&self.raw);
+        }
+        self.auto_ascii_suppressed = mode.is_kana();
+        self.ascii_mode_active = mode.is_alnum();
+        if self.ascii_mode_active {
+            self.raw = self.typed_raw.clone();
+        } else {
+            self.raw = self.raw_for_kana_mode(&self.typed_raw);
+        }
+        self.cursor = self.raw.chars().count();
+        self.clear_mixed_cache();
+        self.recompute(false);
+    }
+
+    /// Populate the buffer directly from raw ASCII text (e.g. when migrating
+    /// out of temporary `Phase::Alphabet` on a mode switch) and render in `mode`.
+    pub fn set_raw_text(&mut self, raw: &str, mode: InputMode) {
+        self.typed_raw = raw.to_string();
+        self.raw = raw.to_string();
+        self.cursor = self.raw.chars().count();
+        self.set_mode(mode);
+    }
+
+    fn raw_for_kana_mode(&self, typed: &str) -> String {
+        let case_sensitive = crate::romaji_table::active().is_some_and(|t| t.case_sensitive());
+        if self.mixed.is_some() {
+            if self.auto_ascii_suppressed && !case_sensitive {
+                return typed.to_ascii_lowercase();
+            }
+            return typed.to_string();
+        }
+        let mut out = String::with_capacity(typed.len());
+        for c in typed.chars() {
+            if c.is_ascii_alphabetic() {
+                out.push(if case_sensitive {
+                    c
+                } else {
+                    c.to_ascii_lowercase()
+                });
+            } else if c != '-' && c.is_ascii_punctuation() {
+                if let Some(s) = self.non_mixed_symbols.get(&c) {
+                    out.push_str(s);
+                } else {
+                    out.push(c);
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    fn sync_ascii_mode(&mut self) {
+        let want = self.mode.is_alnum() || self.is_auto_ascii();
+        if !self.ascii_mode_active && want {
+            self.ascii_mode_active = true;
+            if !self.typed_raw.is_empty() {
+                self.raw = self.typed_raw.clone();
+                self.cursor = self.raw.chars().count();
+            }
+        } else if self.ascii_mode_active && !want {
+            self.ascii_mode_active = false;
+            self.raw = self.raw_for_kana_mode(&self.typed_raw);
+            self.cursor = self.raw.chars().count();
+        }
+    }
+
+    fn format_for_mode(&self, text: &str) -> String {
+        match self.mode {
+            InputMode::Katakana => crate::kana_candidates::to_katakana(text),
+            InputMode::HalfKatakana => {
+                crate::char_forms::to_half_katakana(&crate::kana_candidates::to_katakana(text))
+            }
+            _ => text.to_string(),
+        }
     }
 
     /// The reading live conversion converts: the kana typed and a pending
@@ -425,16 +549,19 @@ impl ComposingText {
         symbols: &BTreeMap<String, String>,
         casing: crate::mixed::Casing,
     ) {
+        let sym_map: HashMap<char, String> = crate::config::SYMBOL_CHARS
+            .iter()
+            .filter_map(|(name, c)| symbols.get(*name).map(|s| (*c, s.clone())))
+            .collect();
+        self.non_mixed_symbols = sym_map.clone();
         self.mixed = model.map(|model| MixedInput {
             model,
-            symbols: crate::config::SYMBOL_CHARS
-                .iter()
-                .filter_map(|(name, c)| symbols.get(*name).map(|s| (*c, s.clone())))
-                .collect(),
+            symbols: sym_map,
             before: String::new(),
             casing,
             cache: RefCell::default(),
         });
+        self.sync_ascii_mode();
         self.recompute(false);
     }
 
@@ -530,11 +657,16 @@ impl ComposingText {
     /// was another reading, and its candidates, 今日はいい天気ですね.どこかに
     /// 行きませんか, came into the list after the first three).
     pub fn kana_reading(&self) -> String {
+        let source = if self.ascii_mode_active && !self.typed_raw.is_empty() {
+            &self.typed_raw
+        } else {
+            &self.raw
+        };
         let Some(mixed) = &self.mixed else {
-            let converted = convert_raw(&self.raw, true);
+            let converted = convert_raw(source, true);
             return converted.text + &converted.pending;
         };
-        let chars: Vec<char> = self.raw.chars().collect();
+        let chars: Vec<char> = source.chars().collect();
         let all = [Span {
             lang: Lang::Ja,
             start: 0,
@@ -578,6 +710,8 @@ impl ComposingText {
     pub fn trim_end_spaces(&mut self) {
         let trimmed = self.raw.trim_end_matches(' ').len();
         self.raw.truncate(trimmed);
+        let typed_trimmed = self.typed_raw.trim_end_matches(' ').len();
+        self.typed_raw.truncate(typed_trimmed);
         self.cursor = self.raw.chars().count();
         self.recompute(false);
     }
@@ -593,21 +727,68 @@ impl ComposingText {
     }
 
     pub fn input_char(&mut self, c: char) {
+        let orig_c = c;
         // Mixed input keeps the case: Shift marks English; so does a table
         // with capitals (kana input: Shift+E is ぃ).
         let table = crate::romaji_table::active();
-        let c = if self.mixed.is_some() || table.as_ref().is_some_and(|t| t.case_sensitive()) {
-            c
-        } else {
-            c.to_ascii_lowercase()
-        };
-        // a kana typed by a key of its own (kana input's Shift+0: を)
-        let kana = table.is_some() && ('ぁ'..='ゖ').contains(&c);
-        if !c.is_ascii() && !kana {
+        let kana = table.is_some() && ('ぁ'..='ゖ').contains(&orig_c);
+        if !orig_c.is_ascii() && !kana {
             return;
         }
+        if self.ascii_mode_active {
+            self.insert_raw_at_cursor(orig_c);
+            self.typed_raw = self.raw.clone();
+            self.sync_ascii_mode();
+            self.recompute(false);
+            return;
+        }
+        let at_end = self.cursor == self.raw.chars().count();
+        let c = if self.mixed.is_some() || table.as_ref().is_some_and(|t| t.case_sensitive()) {
+            orig_c
+        } else {
+            orig_c.to_ascii_lowercase()
+        };
         self.insert_raw_at_cursor(c);
+        if at_end {
+            self.typed_raw.push(orig_c);
+        } else {
+            self.typed_raw = crate::char_forms::romaji_of(&self.raw);
+        }
+        self.sync_ascii_mode();
         self.recompute(false);
+    }
+
+    /// Insert a punctuation / symbol key (`kana` in Japanese mode, `ascii` in
+    /// raw ASCII / auto-ASCII mode).
+    pub fn input_punctuation(&mut self, kana: &str, ascii: Option<char>) {
+        if self.ascii_mode_active {
+            if let Some(c) = ascii {
+                self.insert_raw_at_cursor(c);
+            } else {
+                for ch in kana.chars() {
+                    self.insert_raw_at_cursor(ch);
+                }
+            }
+            self.typed_raw = self.raw.clone();
+            self.sync_ascii_mode();
+            self.recompute(false);
+            return;
+        }
+        let at_end = self.cursor == self.raw.chars().count();
+        if at_end {
+            if let Some(c) = ascii {
+                self.typed_raw.push(c);
+                self.sync_ascii_mode();
+                if self.ascii_mode_active {
+                    self.recompute(false);
+                    return;
+                }
+                self.flush_romaji_and_insert_inner(kana);
+                return;
+            }
+        }
+        self.flush_romaji_and_insert_inner(kana);
+        self.typed_raw = crate::char_forms::romaji_of(&self.raw);
     }
 
     fn insert_raw_at_cursor(&mut self, c: char) {
@@ -617,6 +798,15 @@ impl ComposingText {
     }
 
     fn recompute(&mut self, flush_final_n: bool) {
+        if self.ascii_mode_active {
+            self.pending.clear();
+            self.hiragana = if self.mode == InputMode::FullAlnum {
+                crate::char_forms::to_full_ascii(&self.raw)
+            } else {
+                self.raw.clone()
+            };
+            return;
+        }
         let converted = self.convert(&self.raw, flush_final_n);
         self.hiragana = converted.text;
         self.pending = converted.pending;
@@ -628,16 +818,55 @@ impl ComposingText {
         if self.cursor == 0 {
             return;
         }
+        if self.ascii_mode_active {
+            let prev_char_start = byte_pos_for_char(&self.raw, self.cursor - 1);
+            let next_char_start = byte_pos_for_char(&self.raw, self.cursor);
+            self.raw.drain(prev_char_start..next_char_start);
+            self.cursor -= 1;
+            self.typed_raw = self.raw.clone();
+            if self.raw.is_empty() {
+                self.auto_ascii_suppressed = false;
+            }
+            self.sync_ascii_mode();
+            self.recompute(false);
+            return;
+        }
+        let pending_at_end = self.cursor == self.raw.chars().count() && !self.pending.is_empty();
         self.freeze_to_preedit();
         let prev_char_start = byte_pos_for_char(&self.raw, self.cursor - 1);
         let next_char_start = byte_pos_for_char(&self.raw, self.cursor);
         self.raw.drain(prev_char_start..next_char_start);
         self.cursor -= 1;
+        if self.raw.is_empty() {
+            self.typed_raw.clear();
+            self.auto_ascii_suppressed = false;
+        } else if pending_at_end && !self.typed_raw.is_empty() {
+            self.typed_raw.pop();
+        } else {
+            self.typed_raw = crate::char_forms::romaji_of(&self.raw);
+        }
+        self.sync_ascii_mode();
         self.recompute(false);
     }
 
     /// Delete the character shown right of the cursor (Delete).
     pub fn delete_right(&mut self) {
+        if self.ascii_mode_active {
+            let total = self.raw.chars().count();
+            if self.cursor >= total {
+                return;
+            }
+            let start = byte_pos_for_char(&self.raw, self.cursor);
+            let end = byte_pos_for_char(&self.raw, self.cursor + 1);
+            self.raw.drain(start..end);
+            self.typed_raw = self.raw.clone();
+            if self.raw.is_empty() {
+                self.auto_ascii_suppressed = false;
+            }
+            self.sync_ascii_mode();
+            self.recompute(false);
+            return;
+        }
         self.freeze_to_preedit();
         let total = self.raw.chars().count();
         if self.cursor >= total {
@@ -646,11 +875,22 @@ impl ComposingText {
         let start = byte_pos_for_char(&self.raw, self.cursor);
         let end = byte_pos_for_char(&self.raw, self.cursor + 1);
         self.raw.drain(start..end);
+        self.typed_raw = if self.raw.is_empty() {
+            self.auto_ascii_suppressed = false;
+            String::new()
+        } else {
+            crate::char_forms::romaji_of(&self.raw)
+        };
+        self.sync_ascii_mode();
         self.recompute(false);
     }
 
     /// Put the cursor at the start (`false`) or the end (`true`).
     pub fn move_cursor_to_edge(&mut self, end: bool) {
+        if self.ascii_mode_active {
+            self.cursor = if end { self.raw.chars().count() } else { 0 };
+            return;
+        }
         self.freeze_to_preedit();
         self.cursor = if end { self.raw.chars().count() } else { 0 };
         self.recompute(false);
@@ -663,9 +903,14 @@ impl ComposingText {
 
     /// The cursor as a char offset into [`Self::preedit`].
     pub fn caret(&self) -> usize {
+        if self.ascii_mode_active {
+            return self.cursor;
+        }
         let cut = self.cursor_cut();
         let left = self.convert(&self.raw[..byte_pos_for_char(&self.raw, cut)], false);
-        left.text.chars().count() + left.pending.chars().count() + (self.cursor - cut)
+        self.format_for_mode(&left.text).chars().count()
+            + left.pending.chars().count()
+            + (self.cursor - cut)
     }
 
     /// Where the input is read apart at the cursor: the cursor, or the start
@@ -679,6 +924,9 @@ impl ComposingText {
     /// The whole reading with a pending `n` as ん and other pending romaji
     /// kept (what F6–F8 convert), leaving the buffer as it is.
     pub fn full_reading(&self) -> String {
+        if self.ascii_mode_active {
+            return self.preedit();
+        }
         let converted = self.convert(&self.raw, true);
         converted.text + &converted.pending
     }
@@ -686,12 +934,20 @@ impl ComposingText {
     /// The romaji typed for the composition (what F9 / F10 spell): the raw
     /// input, with any kana a cursor edit froze into it spelled back.
     pub fn romaji(&self) -> String {
+        if !self.typed_raw.is_empty() && self.cursor == self.raw.chars().count() {
+            return crate::char_forms::romaji_of(&self.typed_raw);
+        }
         crate::char_forms::romaji_of(&self.raw)
     }
 
     /// Move the cursor by `delta` characters of the preedit, so it steps over
     /// kana rather than over the romaji letters behind them.
     pub fn move_cursor(&mut self, delta: i32) {
+        if self.ascii_mode_active {
+            let total = self.raw.chars().count() as i32;
+            self.cursor = (self.cursor as i32 + delta).clamp(0, total) as usize;
+            return;
+        }
         self.freeze_to_preedit();
         let total = self.raw.chars().count() as i32;
         let new_cursor = (self.cursor as i32 + delta).clamp(0, total) as usize;
@@ -745,17 +1001,27 @@ impl ComposingText {
 
     /// Preedit text = converted raw text plus its pending romaji tail.
     pub fn preedit(&self) -> String {
+        if self.ascii_mode_active {
+            return if self.mode == InputMode::FullAlnum {
+                crate::char_forms::to_full_ascii(&self.raw)
+            } else {
+                self.raw.clone()
+            };
+        }
         if self.cursor == self.raw.chars().count() {
-            return format!("{}{}", self.hiragana, self.pending);
+            return format!("{}{}", self.format_for_mode(&self.hiragana), self.pending);
         }
         let byte_pos = byte_pos_for_char(&self.raw, self.cursor_cut());
         let left = self.convert(&self.raw[..byte_pos], false);
         let right = self.convert(&self.raw[byte_pos..], false);
-        let mut out =
-            String::with_capacity(left.text.len() + left.pending.len() + right.text.len());
-        out.push_str(&left.text);
+        let left_text = self.format_for_mode(&left.text);
+        let right_text = self.format_for_mode(&right.text);
+        let mut out = String::with_capacity(
+            left_text.len() + left.pending.len() + right_text.len() + right.pending.len(),
+        );
+        out.push_str(&left_text);
         out.push_str(&left.pending);
-        out.push_str(&right.text);
+        out.push_str(&right_text);
         out.push_str(&right.pending);
         out
     }
@@ -765,7 +1031,7 @@ impl ComposingText {
     /// OK when done), a pending `n` read as ん either way: the candidates
     /// of the reading typed so far are then not what Enter commits.
     pub fn reads_otherwise_when_done(&self) -> bool {
-        if self.mixed.is_none() {
+        if self.ascii_mode_active || self.mixed.is_none() {
             return false;
         }
         let read = |c: Converted| {
@@ -778,8 +1044,13 @@ impl ComposingText {
     /// Commit flushes a pending raw `n` as ん, appends any other pending
     /// partial romaji verbatim, then resets.
     pub fn commit(&mut self) -> String {
+        if self.ascii_mode_active {
+            let out = self.preedit();
+            self.reset();
+            return out;
+        }
         let converted = self.convert(&self.raw, true);
-        let mut out = converted.text;
+        let mut out = self.format_for_mode(&converted.text);
         out.push_str(&converted.pending);
         self.reset();
         out
@@ -790,11 +1061,15 @@ impl ComposingText {
     /// `猫k`, not `猫`). A pending `n` becomes ん; anything else stays raw. The
     /// superseded hiragana is discarded by the caller; this only resets state.
     pub fn commit_tail(&mut self) -> String {
+        if self.ascii_mode_active {
+            self.reset();
+            return String::new();
+        }
         // Use the reading's existing tail. Re-segmenting mixed input with
         // fin=false could reinterpret an English word frozen by Space and
         // append letters that are already part of the chosen candidate.
         let tail = if self.pending == "n" {
-            "ん".to_string()
+            self.format_for_mode("ん")
         } else {
             flushed(&self.pending)
         };
@@ -808,6 +1083,9 @@ impl ComposingText {
     /// model sees a clean reading even if the user pressed Space before
     /// typing the final vowel.
     pub fn commit_reading(&mut self) -> String {
+        if self.ascii_mode_active {
+            return self.preedit();
+        }
         let read = self.convert(&self.raw, true);
         let frozen = self.frozen(&self.raw, true);
         let raw = frozen.text + &frozen.pending;
@@ -831,6 +1109,17 @@ impl ComposingText {
     /// (`,` → `、`, `.` → `。`) so the composition keeps going instead of
     /// auto-committing the half-width character.
     pub fn flush_romaji_and_insert(&mut self, kana: &str) {
+        let ascii = if kana.chars().count() == 1 {
+            kana.chars()
+                .next()
+                .and_then(crate::char_forms::to_half_ascii)
+        } else {
+            None
+        };
+        self.input_punctuation(kana, ascii);
+    }
+
+    fn flush_romaji_and_insert_inner(&mut self, kana: &str) {
         let converted = self.convert(&self.raw, false);
         let mut raw = converted.text;
         if converted.pending == "n" {
@@ -844,9 +1133,12 @@ impl ComposingText {
 
     pub fn reset(&mut self) {
         self.raw.clear();
+        self.typed_raw.clear();
         self.hiragana.clear();
         self.pending.clear();
         self.cursor = 0;
+        self.auto_ascii_suppressed = false;
+        self.ascii_mode_active = self.mode.is_alnum();
         self.clear_mixed_cache();
     }
 
@@ -900,12 +1192,30 @@ impl ComposingText {
         Some(out)
     }
 
+    fn all_ja_mixed(&self, raw: &str, flush_final_n: bool) -> Option<Converted> {
+        let mixed = self.mixed.as_ref()?;
+        let chars: Vec<char> = raw.chars().collect();
+        let all = [Span {
+            lang: Lang::Ja,
+            start: 0,
+            end: chars.len(),
+        }];
+        let (text, pending) =
+            crate::mixed::render_parts(&chars, &all, flush_final_n, &mixed.symbols);
+        Some(Converted { text, pending })
+    }
+
     /// `raw` as an edit writes it back: as shown, but the letters of an
     /// English span as typed, not as cased. A capital a name, an acronym or
     /// an English sentence's start gave it reads as no romaji, so the span
     /// would stay English when its letters are deleted down to romaji
     /// (`konnichiwq`, shown as English, then the q deleted).
     fn frozen(&self, raw: &str, flush_final_n: bool) -> Converted {
+        if self.mode != InputMode::Hiragana {
+            return self
+                .all_ja_mixed(raw, flush_final_n)
+                .unwrap_or_else(|| convert_raw(raw, flush_final_n));
+        }
         let Some(mixed) = &self.mixed else {
             return convert_raw(raw, flush_final_n);
         };
@@ -928,6 +1238,11 @@ impl ComposingText {
 
     /// `convert` with ず and づ as typed.
     fn convert_as_typed(&self, raw: &str, flush_final_n: bool) -> Converted {
+        if self.mode != InputMode::Hiragana {
+            return self
+                .all_ja_mixed(raw, flush_final_n)
+                .unwrap_or_else(|| convert_raw(raw, flush_final_n));
+        }
         let Some(mixed) = &self.mixed else {
             return convert_raw(raw, flush_final_n);
         };
@@ -938,6 +1253,80 @@ impl ComposingText {
         })
         .expect("mixed is Some")
     }
+}
+
+/// Whether `typed` (from an empty buffer's initial characters) starts with a
+/// URL, file path, CLI flag, or uppercase ASCII pattern that should be kept in
+/// raw ASCII mode rather than converted as romaji.
+pub fn is_auto_ascii_prefix(typed: &str, is_mixed: bool) -> bool {
+    let b = typed.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    let lower = typed.to_ascii_lowercase();
+    // URLs (`http://`, `https://`, `ftp://`, `file://`, `ssh://`, `git://`, `www.…`)
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower == "http:"
+        || lower == "http:/"
+        || lower == "https:"
+        || lower == "https:/"
+        || lower.starts_with("ftp://")
+        || lower.starts_with("file://")
+        || lower.starts_with("ssh://")
+        || lower.starts_with("git://")
+        || (lower.starts_with("www.") && b.len() >= 5 && b[4].is_ascii_alphanumeric())
+    {
+        return true;
+    }
+    // File paths (`./…`, `../…`, `~/…`, `/foo`, `C:\…`, `C:/…`, `\\host…`)
+    if typed.starts_with("./") || typed.starts_with("../") || typed.starts_with("~/") {
+        return true;
+    }
+    if b[0] == b'/'
+        && b.len() >= 2
+        && (b[1].is_ascii_alphanumeric() || matches!(b[1], b'_' | b'.' | b'-'))
+    {
+        return true;
+    }
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/') {
+        return true;
+    }
+    if typed.starts_with("\\\\")
+        && b.len() >= 3
+        && (b[2].is_ascii_alphanumeric() || matches!(b[2], b'_' | b'.' | b'-'))
+    {
+        return true;
+    }
+    // CLI flags (`--foo`)
+    if typed.starts_with("--") && b.len() >= 3 && (b[2].is_ascii_alphanumeric() || b[2] == b'_') {
+        return true;
+    }
+    // Leading uppercase / consecutive uppercase ASCII patterns
+    if b[0].is_ascii_uppercase() {
+        if !is_mixed {
+            return true;
+        }
+        // With `MixedModel` active, plain `Tokyo` / `GitHub` / `PC` / `IMENo`
+        // already stay Latin while allowing trailing Japanese particles
+        // (`Tokyoに`, `PCが`, `annA` -> `あんA`); lock snake-case / env-var
+        // assignments (`FOO_BAR`, `RUST_LOG=info`) so `=` / `_` tails never
+        // turn into kana.
+        let tail = b[1..]
+            .iter()
+            .take_while(|&&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'_')
+            .count();
+        if tail > 0 {
+            let prefix = &b[..1 + tail];
+            if prefix.contains(&b'_') || b.get(1 + tail) == Some(&b'=') {
+                return true;
+            }
+        }
+        if b.get(1) == Some(&b'=') {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1716,5 +2105,93 @@ mod tests {
         assert_eq!(commit_all("chi"), "ち");
         assert_eq!(commit_all("shi"), "し");
         assert_eq!(commit_all("fu"), "ふ");
+    }
+
+    #[test]
+    fn mode_switches_preserve_buffer_and_case_across_all_input_modes() {
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        for ch in "kishak".chars() {
+            c.input_char(ch);
+        }
+        assert_eq!(c.preedit(), "きしゃk");
+
+        c.set_mode(InputMode::Katakana);
+        assert_eq!(c.preedit(), "キシャk");
+        c.set_mode(InputMode::HalfKatakana);
+        assert_eq!(c.preedit(), "ｷｼｬk");
+        c.set_mode(InputMode::FullAlnum);
+        assert_eq!(c.preedit(), "ｋｉｓｈａｋ");
+        c.set_mode(InputMode::HalfAlnum);
+        assert_eq!(c.preedit(), "kishak");
+        c.set_mode(InputMode::Katakana);
+        assert_eq!(c.preedit(), "キシャk");
+        c.input_char('u');
+        assert_eq!(c.preedit(), "キシャク");
+        c.set_mode(InputMode::Hiragana);
+        assert_eq!(c.preedit(), "きしゃく");
+        assert_eq!(c.commit(), "きしゃく");
+
+        // Original uppercase spelling is preserved across kana <-> alnum switches
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        for ch in "Tokyo".chars() {
+            c.input_char(ch);
+        }
+        assert_eq!(c.preedit(), "Tokyo");
+        c.set_mode(InputMode::Hiragana);
+        assert_eq!(c.preedit(), "ときょ");
+        c.set_mode(InputMode::Katakana);
+        assert_eq!(c.preedit(), "トキョ");
+        c.set_mode(InputMode::HalfKatakana);
+        assert_eq!(c.preedit(), "ﾄｷｮ");
+        c.set_mode(InputMode::FullAlnum);
+        assert_eq!(c.preedit(), "Ｔｏｋｙｏ");
+        c.set_mode(InputMode::HalfAlnum);
+        assert_eq!(c.preedit(), "Tokyo");
+    }
+
+    #[test]
+    fn auto_ascii_detects_urls_paths_cli_flags_and_uppercase_patterns() {
+        let type_seq = |s: &str, auto: bool| {
+            let mut c = ComposingText::new();
+            c.set_auto_ascii(auto);
+            for ch in s.chars() {
+                if ch.is_ascii_punctuation() && ch != '-' {
+                    let kana = crate::config::typed_symbol(
+                        ch,
+                        false,
+                        &crate::config::default_symbol_map(),
+                    );
+                    c.input_punctuation(&kana, Some(ch));
+                } else {
+                    c.input_char(ch);
+                }
+            }
+            c.preedit()
+        };
+
+        for sample in [
+            "http://localhost:8080/api",
+            "https://example.com/sakura/neko?q=1",
+            "www.example.org/path",
+            "/usr/local/bin/setsuna",
+            "./src/main.rs",
+            "../Cargo.toml",
+            "~/Documents/memo.txt",
+            r"C:\Dev\setsuna-ime\Cargo.toml",
+            "C:/Dev/setsuna-ime",
+            r"\\fileserver\share\doc",
+            "--manifest-path",
+            "--features=cuda",
+            "Tokyo",
+            "HTTPSConnection",
+            "RUST_LOG=debug",
+        ] {
+            assert_eq!(type_seq(sample, true), sample, "{sample}");
+        }
+
+        // Disabled flag leaves standard romaji conversion untouched
+        assert_eq!(type_seq("--foo", false), "ーーふぉお");
     }
 }

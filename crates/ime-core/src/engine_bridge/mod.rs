@@ -48,9 +48,19 @@ use crate::engine_client::EngineClient;
 use crate::learning::Learning;
 use crate::rewrite_client::RewriteClient;
 
+pub use crate::char_forms::InputMode;
 pub use ranking::order_candidates;
 pub use state::LIVE_SETTLE;
 pub use uncertain::SegmentCheck;
+
+/// A keyboard or UI request to switch the active [`InputMode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeSwitch {
+    To(InputMode),
+    ToggleKana,
+    CycleKana,
+    ToggleAlnum,
+}
 
 use state::{
     BridgeConfig, CompositionState, ContextState, FormShown, Phase, UserDictSource, CONTEXT_WINDOW,
@@ -170,6 +180,8 @@ pub enum KeyKind {
     /// F6–F10 (Ctrl+U / I / O / P / T): the composition as hiragana,
     /// katakana, half-width katakana, full / half-width alphanumerics.
     ConvertTo(Form),
+    /// Switch the persistent input mode while preserving any uncommitted buffer.
+    SwitchMode(ModeSwitch),
     Comma,
     Period,
     Exclaim,
@@ -178,6 +190,7 @@ pub enum KeyKind {
 
 pub struct EngineBridge {
     composing: ComposingText,
+    input_mode: InputMode,
     phase: Phase,
     comp: CompositionState,
     ctx: ContextState,
@@ -225,6 +238,7 @@ impl EngineBridge {
     ) -> Self {
         let mut bridge = Self {
             composing: ComposingText::new(),
+            input_mode: InputMode::Hiragana,
             phase: Phase::Empty,
             comp: CompositionState::default(),
             ctx: ContextState::default(),
@@ -259,9 +273,78 @@ impl EngineBridge {
             .filter(|dir| !dir.is_empty() && !kana_keys)
             .and_then(|dir| crate::mixed::shared(dir, frontend.name_dictionary_file.as_deref()));
         bridge.set_mixed(mixed, &frontend.symbols, crate::mixed::Casing::of(frontend));
+        bridge.composing.set_auto_ascii(frontend.auto_ascii);
         // つずく read as つづく, by the mixed model's kana model
         bridge.composing.set_voicing(frontend.typo_correction);
         bridge
+    }
+
+    pub fn input_mode(&self) -> InputMode {
+        self.input_mode
+    }
+
+    pub fn set_auto_ascii(&mut self, enabled: bool) {
+        self.cfg.auto_ascii = enabled;
+        self.composing.set_auto_ascii(enabled);
+    }
+
+    /// Switch the persistent input mode while preserving any uncommitted
+    /// buffer, transforming its preedit into `mode` in-place so editing and
+    /// conversion continue without dropping or prematurely committing text.
+    pub fn set_input_mode(&mut self, mode: InputMode) -> Vec<Action> {
+        self.finish_list_now(true);
+        let mut actions = Vec::new();
+        if let Some(a) = self.cancel_translate() {
+            actions.push(a);
+        }
+        self.input_mode = mode;
+        match &self.phase {
+            Phase::Empty => {
+                self.composing.set_mode(mode);
+            }
+            Phase::Alphabet { buffer } => {
+                let buf = buffer.clone();
+                self.invalidate_engine_results();
+                self.stop_rewrite();
+                self.comp.clear();
+                self.composing.set_raw_text(&buf, mode);
+                self.phase = Phase::Composing {
+                    candidates: Vec::new(),
+                };
+                let candidates = self.dispatch_live();
+                let preedit = self.live_preedit();
+                self.phase = Phase::Composing { candidates };
+                actions.push(Action::UpdatePreedit { text: preedit });
+            }
+            Phase::Converting { .. } => {
+                self.invalidate_engine_results();
+                self.stop_rewrite();
+                self.comp.clear();
+                self.composing.set_mode(mode);
+                self.phase = Phase::Composing {
+                    candidates: Vec::new(),
+                };
+                let candidates = self.dispatch_live();
+                let preedit = self.live_preedit();
+                self.phase = Phase::Composing { candidates };
+                actions.push(Action::HideCandidates);
+                actions.push(Action::UpdatePreedit { text: preedit });
+            }
+            Phase::Composing { .. } => {
+                self.invalidate_engine_results();
+                self.stop_rewrite();
+                self.comp.clear();
+                self.composing.set_mode(mode);
+                self.phase = Phase::Composing {
+                    candidates: Vec::new(),
+                };
+                let candidates = self.dispatch_live();
+                let preedit = self.live_preedit();
+                self.phase = Phase::Composing { candidates };
+                actions.push(Action::UpdatePreedit { text: preedit });
+            }
+        }
+        actions
     }
 
     /// Mixed Japanese / English input with `model` (`None`: off);
@@ -351,6 +434,9 @@ impl EngineBridge {
     /// whole reading. Empty otherwise, and with live conversion on: no
     /// window comes up while typing, the predictions open with Tab only.
     pub fn suggestions(&self) -> Vec<String> {
+        if self.input_mode != InputMode::Hiragana || self.composing.is_ascii_mode() {
+            return Vec::new();
+        }
         match &self.phase {
             Phase::Composing { candidates }
                 if !self.cfg.live_conversion
@@ -524,12 +610,15 @@ impl EngineBridge {
         let client = self.client.take();
         let rewriter = self.rewriter.take();
         let rewrite_mode = self.cfg.rewrite_mode;
+        let input_mode = self.input_mode;
         let (page_size, digit_select, live) = (
             self.cfg.page_size,
             self.cfg.digit_select,
             self.cfg.live_conversion,
         );
         *self = Self::with_frontend(client, frontend);
+        self.input_mode = input_mode;
+        self.composing.set_mode(input_mode);
         self.req_counter.store(counter, Ordering::Relaxed);
         self.invalidate_engine_results();
         self.set_candidate_paging(page_size, digit_select);
@@ -713,11 +802,11 @@ impl EngineBridge {
             // a command's name goes to the app
             KeyKind::Char(_) if self.ctx.passing && !self.is_active() => false,
             KeyKind::Char(c) => {
-                c.is_ascii_alphabetic()
-                    || c.is_ascii_digit()
-                    || *c == '-'
+                c.is_ascii_graphic()
+                    || ('ぁ'..='ゖ').contains(c)
                     || crate::romaji_table::active().is_some_and(|t| t.uses(*c))
             }
+            KeyKind::SwitchMode(_) => true,
             KeyKind::Comma
             | KeyKind::Period
             | KeyKind::Exclaim

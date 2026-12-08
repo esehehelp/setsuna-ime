@@ -613,6 +613,10 @@ pub struct FrontendCfg {
     pub translate_ahead_ms: u64,
     pub translate_wait_ms: u64,
     pub mixed_input: bool,
+    /// Detect URLs (`http://`, `https://`), file paths (`/…`, `./…`, `../…`,
+    /// `C:\…`), CLI flags (`--foo`), and leading / consecutive uppercase ASCII
+    /// patterns on initial input and keep them in raw ASCII mode.
+    pub auto_ascii: bool,
     pub replace_broken_top: bool,
     pub symbol_segments: bool,
     pub symbol_digits: bool,
@@ -787,6 +791,7 @@ impl Default for FrontendCfg {
             translate_ahead_ms: default_translate_ahead_ms(),
             translate_wait_ms: default_translate_wait_ms(),
             mixed_input: true,
+            auto_ascii: true,
             replace_broken_top: true,
             symbol_segments: true,
             symbol_digits: true,
@@ -1880,5 +1885,28 @@ slash = "・"
                 SYMBOL_CHARS.iter().map(|(k, _)| &m[*k]).collect();
             assert_eq!(outs.len(), SYMBOL_CHARS.len());
         }
+    }
+
+    #[test]
+    fn auto_ascii_defaults_to_true_and_preserves_deny_unknown_fields() {
+        let cfg = Config::load_from_str("").expect("empty config uses defaults");
+        assert!(cfg.frontend.auto_ascii);
+
+        let disabled = Config::load_from_str(
+            r#"
+[frontend]
+auto_ascii = false
+"#,
+        )
+        .expect("explicit auto_ascii = false");
+        assert!(!disabled.frontend.auto_ascii);
+
+        let err = Config::load_from_str(
+            r#"
+[frontend]
+unknown_future_knob = true
+"#,
+        );
+        assert!(err.is_err(), "deny_unknown_fields must reject unknown keys");
     }
 }

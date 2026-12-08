@@ -27,10 +27,51 @@ use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::globals::CLSID_SETSUNA_TEXT_SERVICE;
+use setsuna_core::char_forms::InputMode;
+
+/// `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`.
+pub(crate) const COMPARTMENT_INPUTMODE_CONVERSION: GUID =
+    GUID::from_u128(0xccf05dd8_4a87_11d7_a6e2_00065b84435c);
+
+const TF_CONV_NATIVE: u32 = 0x0001;
+const TF_CONV_KATAKANA: u32 = 0x0002;
+const TF_CONV_FULLSHAPE: u32 = 0x0008;
+const TF_CONV_ROMAN: u32 = 0x0010;
+
+pub(crate) fn mode_from_tf_conversion(bits: u32) -> InputMode {
+    if bits & TF_CONV_NATIVE != 0 {
+        if bits & TF_CONV_KATAKANA != 0 {
+            if bits & TF_CONV_FULLSHAPE != 0 {
+                InputMode::Katakana
+            } else {
+                InputMode::HalfKatakana
+            }
+        } else {
+            InputMode::Hiragana
+        }
+    } else if bits & TF_CONV_FULLSHAPE != 0 {
+        InputMode::FullAlnum
+    } else {
+        InputMode::HalfAlnum
+    }
+}
+
+pub(crate) fn tf_conversion_from_mode(mode: InputMode) -> u32 {
+    match mode {
+        InputMode::Hiragana => TF_CONV_NATIVE | TF_CONV_FULLSHAPE | TF_CONV_ROMAN,
+        InputMode::Katakana => {
+            TF_CONV_NATIVE | TF_CONV_KATAKANA | TF_CONV_FULLSHAPE | TF_CONV_ROMAN
+        }
+        InputMode::HalfKatakana => TF_CONV_NATIVE | TF_CONV_KATAKANA | TF_CONV_ROMAN,
+        InputMode::FullAlnum => TF_CONV_FULLSHAPE,
+        InputMode::HalfAlnum => 0,
+    }
+}
 
 /// What the item shows, shared with the service that changes it.
 pub(crate) struct ModeState {
     pub on: Cell<bool>,
+    pub input_mode: Cell<InputMode>,
     /// Rewriting is on (`[rewriter] enabled`), shown while the IME is.
     pub rewrite: Cell<bool>,
     /// There is a conversion engine: without one (no model, or a Store
@@ -50,6 +91,7 @@ impl ModeState {
     pub fn new(on: bool, settings: bool, on_click: Box<dyn Fn()>) -> Rc<Self> {
         Rc::new(Self {
             on: Cell::new(on),
+            input_mode: Cell::new(InputMode::Hiragana),
             rewrite: Cell::new(false),
             converts: Cell::new(true),
             settings,
@@ -58,24 +100,35 @@ impl ModeState {
         })
     }
 
-    /// What the item shows: あ on, 直 on and rewriting, A off.
+    /// What the item shows: あ/カ/ｶ/Ａ/A on (直 on in Hiragana and rewriting), A off.
     pub fn glyph(&self) -> &'static str {
-        match (self.on.get(), self.rewrite.get()) {
-            (false, _) => "A",
-            (true, true) => "直",
-            (true, false) => "あ",
+        if !self.on.get() {
+            return "A";
+        }
+        match self.input_mode.get() {
+            InputMode::Hiragana if self.rewrite.get() => "直",
+            other => other.glyph(),
         }
     }
 
-    /// Show `on`: the language bar asks for the icon and text again.
-    pub fn set(&self, on: bool) {
-        self.on.set(on);
+    fn notify(&self) {
         let sink = self.sink.borrow().clone();
         if let Some(sink) = sink {
             unsafe {
                 let _ = sink.OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT | TF_LBI_TOOLTIP);
             }
         }
+    }
+
+    /// Show `on`: the language bar asks for the icon and text again.
+    pub fn set(&self, on: bool) {
+        self.on.set(on);
+        self.notify();
+    }
+
+    pub fn set_input_mode(&self, mode: InputMode) {
+        self.input_mode.set(mode);
+        self.notify();
     }
 }
 
@@ -187,12 +240,20 @@ impl ITfLangBarItem_Impl for ModeItem_Impl {
     }
 
     fn GetTooltipString(&self) -> Result<BSTR> {
-        Ok(BSTR::from(match self.state.glyph() {
-            "A" => "直接入力（半角/全角でひらがな）",
-            _ if !self.state.converts.get() => "ひらがな・変換エンジンなし（半角/全角で直接入力）",
-            "直" => "ひらがな・書き直し（半角/全角で直接入力）",
-            _ => "ひらがな（半角/全角で直接入力）",
-        }))
+        Ok(BSTR::from(
+            match (self.state.on.get(), self.state.glyph()) {
+                (false, _) => "直接入力（半角/全角でひらがな）",
+                (true, "カ") => "全角カタカナ（半角/全角で直接入力）",
+                (true, "ｶ") => "半角カタカナ（半角/全角で直接入力）",
+                (true, "Ａ") => "全角英数（半角/全角で直接入力）",
+                (true, "A") => "半角英数（半角/全角で直接入力）",
+                _ if !self.state.converts.get() => {
+                    "ひらがな・変換エンジンなし（半角/全角で直接入力）"
+                }
+                (true, "直") => "ひらがな・書き直し（半角/全角で直接入力）",
+                _ => "ひらがな（半角/全角で直接入力）",
+            },
+        ))
     }
 }
 
@@ -284,6 +345,36 @@ pub(crate) fn open_close(thread_mgr: &ITfThreadMgr) -> Option<ITfCompartment> {
             .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_OPENCLOSE)
             .ok()
     }
+}
+
+/// The thread's conversion mode compartment (`GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`).
+pub(crate) fn conversion_compartment(thread_mgr: &ITfThreadMgr) -> Option<ITfCompartment> {
+    unsafe {
+        thread_mgr
+            .cast::<ITfCompartmentMgr>()
+            .ok()?
+            .GetCompartment(&COMPARTMENT_INPUTMODE_CONVERSION)
+            .ok()
+    }
+}
+
+pub(crate) fn read_conversion(compartment: &ITfCompartment) -> Option<InputMode> {
+    let value = unsafe { compartment.GetValue() }.ok()?;
+    if value.is_empty() {
+        return None;
+    }
+    i32::try_from(&value)
+        .ok()
+        .map(|v| mode_from_tf_conversion(v as u32))
+}
+
+pub(crate) fn write_conversion(
+    compartment: &ITfCompartment,
+    client_id: u32,
+    mode: InputMode,
+) -> Result<()> {
+    let value = VARIANT::from(tf_conversion_from_mode(mode) as i32);
+    unsafe { compartment.SetValue(client_id, &value) }
 }
 
 /// The compartment's state; `None` while nobody has set it.
@@ -501,6 +592,35 @@ unsafe fn icon_from_bgra(bgra: &[u8], size: i32) -> Option<HICON> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tf_conversion_bits_round_trip_all_input_modes_and_glyphs() {
+        for mode in [
+            InputMode::Hiragana,
+            InputMode::Katakana,
+            InputMode::HalfKatakana,
+            InputMode::FullAlnum,
+            InputMode::HalfAlnum,
+        ] {
+            let bits = tf_conversion_from_mode(mode);
+            assert_eq!(mode_from_tf_conversion(bits), mode, "{mode:?} ({bits:#x})");
+        }
+        let state = ModeState::new(true, false, Box::new(|| {}));
+        assert_eq!(state.glyph(), "あ");
+        state.rewrite.set(true);
+        assert_eq!(state.glyph(), "直");
+        state.set_input_mode(InputMode::Katakana);
+        assert_eq!(state.glyph(), "カ");
+        state.set_input_mode(InputMode::HalfKatakana);
+        assert_eq!(state.glyph(), "ｶ");
+        state.set_input_mode(InputMode::FullAlnum);
+        assert_eq!(state.glyph(), "Ａ");
+        state.set_input_mode(InputMode::HalfAlnum);
+        assert_eq!(state.glyph(), "A");
+        state.set_input_mode(InputMode::Hiragana);
+        state.set(false);
+        assert_eq!(state.glyph(), "A");
+    }
 
     /// Writes the icons, 4x enlarged on the taskbar's color, into
     /// `local/mode-icon-<on|rewrite|off>-<light|dark>.bmp` to look at:

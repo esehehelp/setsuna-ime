@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::char_forms::annotation;
+pub use crate::char_forms::InputMode;
 use crate::config::Config;
 use crate::engine_bridge::{Action, EngineBridge, KeyKind, KeyOutcome};
 use crate::engine_client::EngineClient;
@@ -247,6 +248,20 @@ impl Session {
         self.enabled = on;
     }
 
+    pub fn input_mode(&self) -> InputMode {
+        self.bridge.input_mode()
+    }
+
+    /// Switch the input mode (`Hiragana`, `Katakana`, `HalfKatakana`,
+    /// `FullAlnum`, `HalfAlnum`), preserving and re-rendering any uncommitted
+    /// buffer in-place.
+    pub fn set_input_mode(&mut self, mode: InputMode) {
+        self.view.commits.clear();
+        self.enabled = true;
+        let actions = self.bridge.set_input_mode(mode);
+        self.apply(actions);
+    }
+
     pub fn has_client(&self) -> bool {
         self.bridge.has_client()
     }
@@ -417,6 +432,7 @@ impl Session {
             KeyKind::ShiftTab => b.handle_tab(true),
             KeyKind::ShiftSpace => b.handle_shift_space(),
             KeyKind::ConvertTo(form) => b.handle_convert_to(form),
+            KeyKind::SwitchMode(switch) => b.handle_switch_mode(switch),
             KeyKind::Comma => b.handle_punctuation("、"),
             KeyKind::Period => b.handle_punctuation("。"),
             KeyKind::Exclaim => b.handle_punctuation("！"),
@@ -1106,5 +1122,90 @@ mod tests {
         echo.deliver_translation();
         assert!(!s.apply_async_result());
         assert_ne!(s.view().preedit, vec!["Today"]);
+    }
+
+    #[test]
+    fn session_implicitly_commits_active_conversion_on_next_printable_key() {
+        let (mut s, echo) = session();
+        type_str(&mut s, "kisha");
+        echo.answer("きしゃ", &["記者", "汽車"]);
+        s.apply_async_result();
+        assert!(press(&mut s, SPACE, 0));
+        assert!(press(&mut s, DOWN, 0));
+        assert_eq!(s.view().preedit, vec!["汽車"]);
+        // Next letter commits "汽車" and immediately begins the new buffer with "n"
+        assert!(press(&mut s, 'n' as u32, 0));
+        assert_eq!(s.view().commits, vec!["汽車"]);
+        assert_eq!(s.view().preedit, vec!["n"]);
+        assert!(s.view().candidates.is_empty());
+        assert!(press(&mut s, 'i' as u32, 0));
+        assert_eq!(s.view().preedit, vec!["に"]);
+
+        // F7 form display: digits also implicitly commit the form and start typing
+        assert!(press(&mut s, 0xffc4, 0)); // F7
+        assert_eq!(s.view().preedit, vec!["ニ"]);
+        assert!(press(&mut s, '2' as u32, 0));
+        assert_eq!(s.view().commits, vec!["ニ"]);
+        assert_eq!(s.view().preedit, vec!["2"]);
+    }
+
+    #[test]
+    fn session_preserves_uncommitted_buffer_across_mode_switches() {
+        let (mut s, echo) = session();
+        type_str(&mut s, "kishak");
+        assert_eq!(s.view().preedit, vec!["きしゃk"]);
+
+        // Mode-switch key (Katakana 0xff26) transforms buffer without committing
+        assert!(press(&mut s, 0xff26, 0));
+        assert_eq!(s.input_mode(), InputMode::Katakana);
+        assert!(s.view().commits.is_empty());
+        assert_eq!(s.view().preedit, vec!["キシャk"]);
+
+        // Muhenkan (0xff22) cycles Katakana -> HalfKatakana -> Hiragana
+        assert!(press(&mut s, 0xff22, 0));
+        assert_eq!(s.input_mode(), InputMode::HalfKatakana);
+        assert_eq!(s.view().preedit, vec!["ｷｼｬk"]);
+
+        // Programmatic Session::set_input_mode to FullAlnum and HalfAlnum
+        s.set_input_mode(InputMode::FullAlnum);
+        assert!(s.view().commits.is_empty());
+        assert_eq!(s.view().preedit, vec!["ｋｉｓｈａｋ"]);
+
+        s.set_input_mode(InputMode::HalfAlnum);
+        assert_eq!(s.view().preedit, vec!["kishak"]);
+
+        // Back to Hiragana, complete syllable, open candidates, and switch mode while converting
+        s.set_input_mode(InputMode::Hiragana);
+        assert_eq!(s.view().preedit, vec!["きしゃk"]);
+        type_str(&mut s, "u");
+        echo.answer("きしゃく", &["貴爵", "希釈"]);
+        s.apply_async_result();
+        assert!(press(&mut s, SPACE, 0));
+        assert!(!s.view().candidates.is_empty());
+
+        s.set_input_mode(InputMode::Katakana);
+        assert!(s.view().commits.is_empty());
+        assert!(s.view().candidates.is_empty());
+        assert_eq!(s.view().preedit, vec!["キシャク"]);
+        assert!(press(&mut s, RETURN, 0));
+        assert_eq!(s.view().commits, vec!["キシャク"]);
+    }
+
+    #[test]
+    fn session_auto_ascii_handles_urls_paths_and_cli_flags_from_empty_buffer() {
+        let (mut s, _) = session_with(|c| {
+            c.frontend.mixed_model =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+        });
+        for sample in [
+            "https://example.com/sakura/neko",
+            "./crates/ime-core/src/lib.rs",
+            "--manifest-path",
+        ] {
+            type_str(&mut s, sample);
+            assert_eq!(s.view().preedit, vec![sample], "{sample}");
+            assert!(press(&mut s, RETURN, 0));
+            assert_eq!(s.view().commits, vec![sample], "{sample}");
+        }
     }
 }

@@ -177,6 +177,7 @@ impl SetsunaTextService_Impl {
             }
         }
 
+        let mut mode_changed = None;
         let outcome = {
             let mut inner = self.inner.borrow_mut();
             match kind {
@@ -207,6 +208,11 @@ impl SetsunaTextService_Impl {
                 KeyKind::ShiftTab => inner.engine.handle_tab(true),
                 KeyKind::ShiftSpace => inner.engine.handle_shift_space(),
                 KeyKind::ConvertTo(form) => inner.engine.handle_convert_to(form),
+                KeyKind::SwitchMode(switch) => {
+                    let out = inner.engine.handle_switch_mode(switch);
+                    mode_changed = Some(inner.engine.input_mode());
+                    out
+                }
                 KeyKind::Comma => inner.engine.handle_punctuation("、"),
                 KeyKind::Period => inner.engine.handle_punctuation("。"),
                 KeyKind::Exclaim => inner.engine.handle_punctuation("！"),
@@ -215,6 +221,9 @@ impl SetsunaTextService_Impl {
                 KeyKind::ForgetCandidate => inner.engine.handle_forget_candidate(),
             }
         };
+        if let Some(new_mode) = mode_changed {
+            self.sync_conversion_compartment(new_mode);
+        }
 
         if !outcome.consumed {
             setsuna_core::diagnostics::log("OnKeyDown not consumed");
@@ -507,6 +516,56 @@ impl SetsunaTextService_Impl {
             }
         }
     }
+
+    /// Update the thread's `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`
+    /// compartment and language-bar indicator when a key switches `InputMode`.
+    pub(crate) fn sync_conversion_compartment(&self, mode: setsuna_core::char_forms::InputMode) {
+        let (compartment, client_id, state) = {
+            let inner = self.inner.borrow();
+            (
+                inner.conversion_mode.as_ref().map(|(c, _)| c.clone()),
+                inner.client_id,
+                inner.mode.as_ref().map(|(s, _)| s.clone()),
+            )
+        };
+        if let Some(state) = state {
+            state.set_input_mode(mode);
+        }
+        if let Some(c) = compartment {
+            if crate::tsf::mode::read_conversion(&c) != Some(mode) {
+                let _ = crate::tsf::mode::write_conversion(&c, client_id, mode);
+            }
+        }
+    }
+
+    /// Apply a conversion-mode change (from `GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`
+    /// or host API) while preserving and re-rendering any uncommitted buffer in-place.
+    pub(crate) fn set_conversion_mode(
+        &self,
+        mode: setsuna_core::char_forms::InputMode,
+        pic: Option<&ITfContext>,
+    ) {
+        let (actions, state) = {
+            let mut inner = self.inner.borrow_mut();
+            let state = inner.mode.as_ref().map(|(s, _)| s.clone());
+            if inner.engine.input_mode() == mode {
+                (Vec::new(), state)
+            } else {
+                (inner.engine.set_input_mode(mode), state)
+            }
+        };
+        if let Some(state) = state {
+            state.set_input_mode(mode);
+        }
+        if !actions.is_empty() {
+            let context = pic
+                .cloned()
+                .or_else(|| crate::tsf::text_input_processor::focused_context(self));
+            if let Some(context) = &context {
+                let _ = apply_actions(self, context, actions);
+            }
+        }
+    }
 }
 
 fn shift_down() -> bool {
@@ -631,6 +690,10 @@ pub(crate) fn apply_actions(
                         running_last = key;
                         edit_actions.push(a);
                     }
+                }
+                Action::Commit { .. } | Action::EndComposition => {
+                    running_last.clear();
+                    edit_actions.push(a);
                 }
                 _ => edit_actions.push(a),
             }
