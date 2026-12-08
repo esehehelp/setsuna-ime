@@ -12,8 +12,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::char_forms::Form;
-use crate::engine_bridge::KeyKind;
+use crate::char_forms::{Form, InputMode};
+use crate::engine_bridge::{KeyKind, ModeSwitch};
 
 /// Modifier bits of [`Key::mods`] (`SETSUNA_MOD_*` in
 /// `crates/linux/include/setsuna.h`).
@@ -331,6 +331,14 @@ pub fn classify(key: &Key, symbols: &BTreeMap<String, String>) -> Option<KeyKind
         RIGHT => Some(KeyKind::Right),
         UP => Some(KeyKind::Up),
         DOWN => Some(KeyKind::Down),
+        HIRAGANA => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Hiragana))),
+        KATAKANA => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana))),
+        HIRAGANA_KATAKANA | KANA_SHIFT if shift => {
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana)))
+        }
+        HIRAGANA_KATAKANA | KANA_SHIFT => Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana)),
+        EISU_TOGGLE | EISU_SHIFT => Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum)),
+        MUHENKAN => Some(KeyKind::SwitchMode(ModeSwitch::CycleKana)),
         // chōon in romaji
         0x2d => Some(KeyKind::Char('-')),
         0x30..=0x39 => Some(KeyKind::Char(sym as u8 as char)),
@@ -616,5 +624,33 @@ mod tests {
         }
         assert!(!breaks_context(&key('c' as u32, MOD_CTRL)));
         assert!(!breaks_context(&key(0xffe3, MOD_CTRL)));
+    }
+
+    #[test]
+    fn mode_switch_keys_classify_to_switch_mode() {
+        assert_eq!(
+            classify_default(HIRAGANA, 0),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Hiragana)))
+        );
+        assert_eq!(
+            classify_default(KATAKANA, 0),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana)))
+        );
+        assert_eq!(
+            classify_default(HIRAGANA_KATAKANA, 0),
+            Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana))
+        );
+        assert_eq!(
+            classify_default(HIRAGANA_KATAKANA, MOD_SHIFT),
+            Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana)))
+        );
+        assert_eq!(
+            classify_default(EISU_TOGGLE, 0),
+            Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum))
+        );
+        assert_eq!(
+            classify_default(MUHENKAN, 0),
+            Some(KeyKind::SwitchMode(ModeSwitch::CycleKana))
+        );
     }
 }

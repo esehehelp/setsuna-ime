@@ -71,6 +71,9 @@ pub(crate) struct Inner {
     pub(crate) enabled: bool,
     /// The thread's on / off compartment and our sink's cookie on it.
     pub(crate) open_close: Option<(ITfCompartment, u32)>,
+    /// The thread's conversion-mode compartment (`GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION`)
+    /// and our sink's cookie on it.
+    pub(crate) conversion_mode: Option<(ITfCompartment, u32)>,
     /// The taskbar's mode item (あ / A) and what it shows.
     pub(crate) mode: Option<(Rc<ModeState>, ITfLangBarItemButton)>,
     /// The notice shown by the caret when the mode changes.
@@ -196,6 +199,7 @@ impl SetsunaTextService {
                 preedit_attrs: false,
                 enabled: true,
                 open_close: None,
+                conversion_mode: None,
                 mode: None,
                 mode_popup: None,
                 auto_off: false,
@@ -1145,7 +1149,26 @@ impl SetsunaTextService_Impl {
             let inner = self.inner.borrow();
             state.rewrite.set(inner.engine.rewrite_mode());
             state.converts.set(inner.engine.has_client());
+            state.input_mode.set(inner.engine.input_mode());
         }
+        let conversion_mode = mode::conversion_compartment(thread_mgr).and_then(|c| {
+            if let Some(m) = mode::read_conversion(&c) {
+                let mut inner = self.inner.borrow_mut();
+                let _ = inner.engine.set_input_mode(m);
+                state.input_mode.set(m);
+            } else {
+                let _ =
+                    mode::write_conversion(&c, tid, setsuna_core::char_forms::InputMode::Hiragana);
+            }
+            let sink: ITfCompartmentEventSink = self.cast_interface().ok()?;
+            let cookie = unsafe {
+                c.cast::<ITfSource>()
+                    .ok()?
+                    .AdviseSink(&ITfCompartmentEventSink::IID, &sink)
+                    .ok()?
+            };
+            Some((c, cookie))
+        });
         let item: ITfLangBarItemButton = ModeItem::new(state.clone()).into();
         let added = unsafe {
             thread_mgr
@@ -1169,6 +1192,7 @@ impl SetsunaTextService_Impl {
                 inner.switched_in = s.switched_in;
             }
             inner.open_close = open_close;
+            inner.conversion_mode = conversion_mode;
             inner.mode = added.is_ok().then_some((state, item));
         }
         // a URL or a number field focused already starts off
@@ -1224,11 +1248,12 @@ impl SetsunaTextService_Impl {
             }
         }
         // the mode: off the taskbar, no more compartment changes
-        let (mode, open_close, popup) = {
+        let (mode, open_close, conversion_mode, popup) = {
             let mut inner = self.inner.borrow_mut();
             (
                 inner.mode.take(),
                 inner.open_close.take(),
+                inner.conversion_mode.take(),
                 inner.mode_popup.take(),
             )
         };
@@ -1241,6 +1266,13 @@ impl SetsunaTextService_Impl {
             }
         }
         if let Some((compartment, cookie)) = open_close {
+            unsafe {
+                if let Ok(source) = compartment.cast::<ITfSource>() {
+                    let _ = source.UnadviseSink(cookie);
+                }
+            }
+        }
+        if let Some((compartment, cookie)) = conversion_mode {
             unsafe {
                 if let Ok(source) = compartment.cast::<ITfSource>() {
                     let _ = source.UnadviseSink(cookie);
@@ -1346,22 +1378,43 @@ impl ITfCompartmentEventSink_Impl for SetsunaTextService_Impl {
     /// The on / off compartment changed (the key, the taskbar item, another
     /// program): turn the IME on or off to match.
     fn OnChange(&self, rguid: *const GUID) -> Result<()> {
-        if rguid.is_null() || unsafe { *rguid } != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+        if rguid.is_null() {
             return Ok(());
         }
-        self.guarded("compartment OnChange", None, Ok(()), || {
-            let compartment = self
-                .inner
-                .borrow()
-                .open_close
-                .as_ref()
-                .map(|(c, _)| c.clone());
-            if let Some(on) = compartment.as_ref().and_then(mode::read_open) {
-                setsuna_core::diagnostics::log(format!("open/close compartment: {on}"));
-                self.set_mode(on, None);
-            }
-            Ok(())
-        })
+        let guid = unsafe { *rguid };
+        if guid == GUID_COMPARTMENT_KEYBOARD_OPENCLOSE {
+            return self.guarded("compartment OnChange", None, Ok(()), || {
+                let compartment = self
+                    .inner
+                    .borrow()
+                    .open_close
+                    .as_ref()
+                    .map(|(c, _)| c.clone());
+                if let Some(on) = compartment.as_ref().and_then(mode::read_open) {
+                    setsuna_core::diagnostics::log(format!("open/close compartment: {on}"));
+                    self.set_mode(on, None);
+                }
+                Ok(())
+            });
+        }
+        if guid == mode::COMPARTMENT_INPUTMODE_CONVERSION {
+            return self.guarded("conversion compartment OnChange", None, Ok(()), || {
+                let compartment = self
+                    .inner
+                    .borrow()
+                    .conversion_mode
+                    .as_ref()
+                    .map(|(c, _)| c.clone());
+                if let Some(conv_mode) = compartment.as_ref().and_then(mode::read_conversion) {
+                    setsuna_core::diagnostics::log(format!(
+                        "conversion compartment: {conv_mode:?}"
+                    ));
+                    self.set_conversion_mode(conv_mode, None);
+                }
+                Ok(())
+            });
+        }
+        Ok(())
     }
 }
 

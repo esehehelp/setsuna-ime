@@ -279,6 +279,11 @@ pub(super) struct BridgeConfig {
     /// `[frontend.symbols]` output was typed as. Typed symbols go into the
     /// composition as ASCII, shown per span.
     pub(super) mixed_symbols: HashMap<String, char>,
+    /// All `[frontend.symbols]` reverse-mapped to their ASCII char, plus
+    /// `[frontend.symbols]` itself.
+    pub(super) symbol_to_ascii: HashMap<String, char>,
+    pub(super) symbols: std::collections::BTreeMap<String, String>,
+    pub(super) auto_ascii: bool,
     /// `/command` and the like go to the app (`pass_through_commands`).
     pub(super) pass_commands: bool,
     /// Candidates per page of the frontend's window: what PageUp / PageDown
@@ -320,6 +325,12 @@ impl BridgeConfig {
             typo_correction: frontend.typo_correction,
             emoji_enabled: frontend.emoji_candidates,
             mixed_symbols: HashMap::new(),
+            symbol_to_ascii: crate::config::SYMBOL_CHARS
+                .iter()
+                .filter_map(|(name, c)| frontend.symbols.get(*name).map(|s| (s.clone(), *c)))
+                .collect(),
+            symbols: frontend.symbols.clone(),
+            auto_ascii: frontend.auto_ascii,
             pass_commands: frontend.pass_through_commands,
             page_size: 10,
             digit_select: false,

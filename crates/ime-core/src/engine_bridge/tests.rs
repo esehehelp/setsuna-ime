@@ -4847,3 +4847,244 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(!comp.translate_status);
     assert!(comp.external_shown.is_empty());
 }
+
+#[test]
+fn implicit_commit_on_printable_keys_across_candidate_list_segments_and_forms() {
+    // 1. Candidate selection: pressing letter, shifted uppercase, hyphen, or punctuation
+    // commits the currently highlighted candidate and starts a new buffer with that key.
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_candidate_paging(9, true);
+    type_str(&mut bridge, "kisha");
+    mock.set_result("きしゃ", &["記者", "汽車", "帰社"]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    bridge.handle_down(); // select "汽車"
+    let out = bridge.handle_char('n');
+    assert_eq!(commits(&out.actions), vec!["汽車"]);
+    assert!(out.actions.contains(&Action::HideCandidates));
+    assert_eq!(preedit(&out.actions).as_deref(), Some("n"));
+    assert!(!bridge.is_converting() && bridge.is_active());
+    let out = bridge.handle_char('i');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("に"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["に"]);
+
+    // Shifted uppercase while candidate window is open commits and starts ASCII buffer
+    type_str(&mut bridge, "kisha");
+    mock.set_result("きしゃ", &["記者", "汽車"]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    bridge.handle_down();
+    let out = bridge.handle_shifted_alpha('T');
+    assert_eq!(commits(&out.actions), vec!["汽車"]);
+    assert!(out.actions.contains(&Action::HideCandidates));
+    assert_eq!(preedit(&out.actions).as_deref(), Some("T"));
+    type_str(&mut bridge, "okyo");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["Tokyo"]);
+
+    // Punctuation while candidate window is open commits and starts punctuation buffer
+    type_str(&mut bridge, "kisha");
+    mock.set_result("きしゃ", &["記者", "汽車"]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    let out = bridge.handle_punctuation("。");
+    assert_eq!(commits(&out.actions), vec!["記者"]);
+    assert!(out.actions.contains(&Action::HideCandidates));
+    assert_eq!(preedit(&out.actions).as_deref(), Some("。"));
+    bridge.handle_enter();
+
+    // 2. Segment editing (including resized / edited segments): next printable key commits
+    // all edited segments and starts the new composition buffer.
+    let (mut bridge, _mock) = converting_kisha();
+    bridge.set_candidate_paging(9, true);
+    bridge.handle_move_cursor(1); // enter segment editing on segment 0 ("記者の")
+    bridge.handle_move_cursor(1); // move to segment 1 ("記者")
+    bridge.handle_convert_to(Form::Katakana); // segment 1 -> "キシャ"
+    let out = bridge.handle_char('k');
+    assert_eq!(commits(&out.actions), vec!["記者のキシャ"]);
+    assert!(out.actions.contains(&Action::HideCandidates));
+    assert_eq!(preedit(&out.actions).as_deref(), Some("k"));
+    let out = bridge.handle_char('a');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("か"));
+    bridge.handle_enter();
+
+    // 3. F6–F10 & F11 form display: digits (even with digit_select = true), letters,
+    // and punctuation commit the shown form and start typing the pressed key.
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_candidate_paging(9, true);
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("傘の".into(), "umbrella".into());
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_convert_to(Form::Katakana);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("カサノ"));
+    let out = bridge.handle_char('5');
+    assert_eq!(commits(&out.actions), vec!["カサノ"]);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("5"));
+    bridge.handle_enter();
+
+    // F11 English translation form + next printable letter
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_translate();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("umbrella"));
+    let out = bridge.handle_char('a');
+    assert_eq!(commits(&out.actions), vec!["umbrella"]);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("あ"));
+}
+
+#[test]
+fn mode_switching_preserves_and_transforms_uncommitted_buffer_in_composing_and_converting() {
+    for with_mixed in [false, true] {
+        let (mut bridge, mock) = if with_mixed {
+            voicing_bridge()
+        } else {
+            bridge_with_mock()
+        };
+        // Composing with completed kana + pending romaji
+        type_str(&mut bridge, "kishak");
+        let actions = bridge.set_input_mode(InputMode::Katakana);
+        assert!(commits(&actions).is_empty());
+        assert_eq!(preedit(&actions).as_deref(), Some("キシャk"));
+
+        let actions = bridge.set_input_mode(InputMode::HalfKatakana);
+        assert!(commits(&actions).is_empty());
+        assert_eq!(preedit(&actions).as_deref(), Some("ｷｼｬk"));
+
+        let actions = bridge.set_input_mode(InputMode::FullAlnum);
+        assert!(commits(&actions).is_empty());
+        assert_eq!(preedit(&actions).as_deref(), Some("ｋｉｓｈａｋ"));
+
+        let actions = bridge.set_input_mode(InputMode::HalfAlnum);
+        assert!(commits(&actions).is_empty());
+        assert_eq!(preedit(&actions).as_deref(), Some("kishak"));
+
+        // Switch via ModeSwitch keys and continue typing seamlessly
+        let out = bridge.handle_switch_mode(ModeSwitch::To(InputMode::Hiragana));
+        assert_eq!(preedit(&out.actions).as_deref(), Some("きしゃk"));
+        let out = bridge.handle_char('u');
+        assert_eq!(preedit(&out.actions).as_deref(), Some("きしゃく"));
+
+        // Enter Converting (candidate window + segment editing), then switch mode:
+        // must NOT commit or discard, must hide candidates and transform buffer.
+        mock.set_result("きしゃく", &["貴爵", "希釈"]);
+        bridge.apply_async_result();
+        bridge.handle_space();
+        assert!(bridge.is_converting());
+        let out = bridge.handle_switch_mode(ModeSwitch::ToggleKana);
+        assert_eq!(bridge.input_mode(), InputMode::Katakana);
+        assert!(commits(&out.actions).is_empty());
+        assert!(out.actions.contains(&Action::HideCandidates));
+        assert_eq!(preedit(&out.actions).as_deref(), Some("キシャク"));
+        assert!(!bridge.is_converting() && bridge.is_active());
+        assert_eq!(commits(&bridge.handle_enter().actions), vec!["キシャク"]);
+
+        // Reset mode to Hiragana and verify uppercase case preservation across mode switches
+        bridge.set_input_mode(InputMode::Hiragana);
+        bridge.handle_shifted_alpha('T');
+        type_str(&mut bridge, "okyo");
+        let actions = bridge.set_input_mode(InputMode::Katakana);
+        assert_eq!(preedit(&actions).as_deref(), Some("トキョ"));
+        let actions = bridge.set_input_mode(InputMode::FullAlnum);
+        assert_eq!(preedit(&actions).as_deref(), Some("Ｔｏｋｙｏ"));
+        let actions = bridge.set_input_mode(InputMode::HalfAlnum);
+        assert_eq!(preedit(&actions).as_deref(), Some("Tokyo"));
+        assert_eq!(commits(&bridge.handle_enter().actions), vec!["Tokyo"]);
+    }
+}
+
+#[test]
+fn auto_ascii_handles_initial_urls_paths_flags_and_uppercase_without_breaking_mixed_input() {
+    for with_mixed in [false, true] {
+        for sample in [
+            "http://127.0.0.1:3000/health",
+            "https://github.com/setsuna-ime/setsuna?tab=readme",
+            "/usr/local/share/setsuna",
+            "./crates/ime-core/src/config.rs",
+            "../README.md",
+            "~/notes/todo.md",
+            r"C:\Dev\setsuna-ime\Cargo.toml",
+            "C:/Dev/setsuna-ime/src",
+            "--manifest-path",
+            "--release",
+            "RUST_LOG=info",
+            "FOO_BAR",
+        ] {
+            let (mut bridge, mock) = if with_mixed {
+                voicing_bridge()
+            } else {
+                bridge_with_mock()
+            };
+            for c in sample.chars() {
+                if c.is_ascii_uppercase() {
+                    bridge.handle_shifted_alpha(c);
+                } else {
+                    bridge.handle_char(c);
+                }
+            }
+            assert_eq!(
+                bridge.live_preedit(),
+                sample,
+                "mixed={with_mixed} sample={sample}"
+            );
+            assert!(
+                mock.dispatched_readings().is_empty()
+                    || !bridge
+                        .live_preedit()
+                        .chars()
+                        .any(|c| ('ぁ'..='ゖ').contains(&c)),
+                "mixed={with_mixed} sample={sample}"
+            );
+            // Space in auto-ASCII mode appends a literal space instead of opening candidates
+            let spaced = bridge.handle_space();
+            assert!(!bridge.is_converting());
+            assert_eq!(
+                preedit(&spaced.actions).as_deref(),
+                Some(format!("{sample} ").as_str())
+            );
+            bridge.handle_backspace();
+            assert_eq!(commits(&bridge.handle_enter().actions), vec![sample]);
+        }
+    }
+
+    // Leading & consecutive uppercase without MixedModel stays intact ASCII
+    let (mut bridge, _mock) = bridge_with_mock();
+    bridge.handle_shifted_alpha('H');
+    bridge.handle_shifted_alpha('T');
+    bridge.handle_shifted_alpha('T');
+    bridge.handle_shifted_alpha('P');
+    assert_eq!(bridge.live_preedit(), "HTTP");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["HTTP"]);
+
+    // Existing MixedModel & 6f0c016 behaviors stay completely intact
+    let (mut bridge, _mock) = voicing_bridge();
+    for c in "annA".chars() {
+        if c.is_ascii_uppercase() {
+            bridge.handle_shifted_alpha(c);
+        } else {
+            bridge.handle_char(c);
+        }
+    }
+    assert_eq!(bridge.composing.preedit(), "あんA");
+    bridge.handle_escape();
+
+    for c in "iPhonewokatta".chars() {
+        if c.is_ascii_uppercase() {
+            bridge.handle_shifted_alpha(c);
+        } else {
+            bridge.handle_char(c);
+        }
+    }
+    assert_eq!(bridge.composing.preedit(), "iPhoneをかった");
+    bridge.handle_escape();
+
+    // Disabling `[frontend] auto_ascii = false` turns off auto-ASCII detection
+    let mut cfg = crate::config::FrontendCfg::default();
+    cfg.auto_ascii = false;
+    let mut bridge = EngineBridge::with_frontend(None, &cfg);
+    type_str(&mut bridge, "--foo");
+    assert_eq!(bridge.live_preedit(), "ーーふぉお");
+}

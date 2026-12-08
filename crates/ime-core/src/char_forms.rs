@@ -8,6 +8,71 @@
 
 use crate::kana_candidates::to_katakana;
 
+/// Persistent input / conversion mode of an IME session or engine bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    #[default]
+    Hiragana,
+    Katakana,
+    HalfKatakana,
+    FullAlnum,
+    HalfAlnum,
+}
+
+impl InputMode {
+    pub fn is_alnum(self) -> bool {
+        matches!(self, Self::FullAlnum | Self::HalfAlnum)
+    }
+
+    pub fn is_kana(self) -> bool {
+        !self.is_alnum()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hiragana => "ひらがな",
+            Self::Katakana => "全角カタカナ",
+            Self::HalfKatakana => "半角カタカナ",
+            Self::FullAlnum => "全角英数",
+            Self::HalfAlnum => "半角英数",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Self::Hiragana => "あ",
+            Self::Katakana => "カ",
+            Self::HalfKatakana => "ｶ",
+            Self::FullAlnum => "Ａ",
+            Self::HalfAlnum => "A",
+        }
+    }
+
+    pub fn toggle_kana(self) -> Self {
+        match self {
+            Self::Hiragana => Self::Katakana,
+            Self::Katakana => Self::Hiragana,
+            _ => Self::Hiragana,
+        }
+    }
+
+    pub fn cycle_kana(self) -> Self {
+        match self {
+            Self::Hiragana => Self::Katakana,
+            Self::Katakana => Self::HalfKatakana,
+            Self::HalfKatakana | Self::FullAlnum | Self::HalfAlnum => Self::Hiragana,
+        }
+    }
+
+    pub fn toggle_alnum(self) -> Self {
+        match self {
+            Self::HalfAlnum => Self::Hiragana,
+            _ => Self::HalfAlnum,
+        }
+    }
+}
+
 /// A form F6–F10 convert the composition to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -80,7 +145,7 @@ pub fn to_full_ascii(s: &str) -> String {
 }
 
 /// Full-width ASCII and the kana punctuation as the ASCII typed for them.
-fn to_half_ascii(c: char) -> Option<char> {
+pub(crate) fn to_half_ascii(c: char) -> Option<char> {
     Some(match c {
         '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xff01 + 0x21)?,
         '\u{3000}' => ' ',

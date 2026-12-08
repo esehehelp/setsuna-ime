@@ -133,6 +133,9 @@ impl EngineBridge {
         // of the current reading; the freshly-typed tail then shows as raw
         // kana after the cached prefix.
         if matches!(self.phase, Phase::Composing { .. }) {
+            if self.input_mode != super::InputMode::Hiragana || self.composing.is_ascii_mode() {
+                return Vec::new();
+            }
             if !current_hira.starts_with(&result.reading) {
                 return Vec::new();
             }
