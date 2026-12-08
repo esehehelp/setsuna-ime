@@ -62,10 +62,14 @@ pub(super) fn order_candidates_with(
         drop_far_below_top(result);
     }
     let mut n = result.candidates.len();
-    if n < 2 {
+    let reading: Vec<char> = result.reading.nfkc().collect();
+    let words_wanted = ranking.is_some()
+        && mode != Order::Quick
+        && reading.len() <= crate::lexicon::WORD_READING
+        && result.scores.len() == n;
+    if n == 0 || n < 2 && !words_wanted {
         return;
     }
-    let reading: Vec<char> = result.reading.nfkc().collect();
     // the reading corrector's reading, when it changed the one typed: its
     // candidates spell that one out, and the lexicon costs them by it
     let corrected: Option<Vec<char>> = result
@@ -142,7 +146,8 @@ pub(super) fn order_candidates_with(
         // scored `ADDED_BELOW` under its top: the lexicon's cost places
         // them
         let top = result.scores[0];
-        let conversions = if mode == Order::Whole {
+        let short = r.chars().count() <= crate::lexicon::WORD_READING;
+        let conversions = if mode == Order::Whole && !short {
             lex.convert(&r, crate::lexicon::CONVERSIONS)
         } else {
             Vec::new()
@@ -170,6 +175,35 @@ pub(super) fn order_candidates_with(
             }
             n += 1;
         }
+        let words_from = result.candidates.len();
+        let mut found: Vec<usize> = Vec::new();
+        if short {
+            for (surface, cost, placed) in lex.convert_words(&r, crate::lexicon::WORD_CONVERSIONS) {
+                if cost > cheapest + crate::lexicon::WORDS_OVER {
+                    continue;
+                }
+                if let Some(i) = result
+                    .candidates
+                    .iter()
+                    .position(|c| c.nfkc().eq(surface.chars()))
+                {
+                    found.push(i);
+                    continue;
+                }
+                let shape = lex.cost_and_shape(&surface, &r).map(|(_, p, b)| (p, b));
+                result.candidates.push(surface);
+                scores.push(
+                    top - crate::lexicon::ADDED_BELOW - crate::lexicon::WEIGHT * (placed - cost),
+                );
+                costs.push(Some(cost));
+                shapes.push(shape);
+                if result.reading_pos.len() == n {
+                    result.reading_pos.push(Vec::new());
+                }
+                order.push(n);
+                n += 1;
+            }
+        }
         let best = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         if best.is_finite() {
             let worst = best + crate::lexicon::MARGIN;
@@ -179,6 +213,8 @@ pub(super) fn order_candidates_with(
             let keep = |i: &usize| {
                 *i == 0
                     || Some(*i) == model_top
+                    || *i >= words_from
+                    || found.contains(i)
                     || costs[*i].is_some_and(|c| c <= worst) && plain(shapes[*i], costs[*i])
                     || chars
                         .iter()

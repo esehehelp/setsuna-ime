@@ -3360,7 +3360,7 @@ fn a_reading_of_one_kana_lists_its_one_char_words() {
     // after it cheapest first, a Latin letter not
     assert_eq!(
         list,
-        ["亜", "あ", "ア", "娃", "亞", "阿", "吾", "唖", "我"],
+        ["亜", "娃", "あ", "ア", "亞", "阿", "吾", "唖", "我"],
         "{list:?}"
     );
     let _ = std::fs::remove_file(&path);
@@ -4497,7 +4497,7 @@ fn a_list_leaves_out_what_takes_more_words_than_the_models_first() {
             &["月曜日", "月曜び", "月曜美"][..],
             &[-0.1, -9.0, -10.0][..],
             &["月曜日"][..],
-            &["月曜び", "月曜美"][..],
+            &["月曜び"][..],
         ),
         (
             "kyou",
@@ -5087,4 +5087,32 @@ fn auto_ascii_handles_initial_urls_paths_flags_and_uppercase_without_breaking_mi
     let mut bridge = EngineBridge::with_frontend(None, &cfg);
     type_str(&mut bridge, "--foo");
     assert_eq!(bridge.live_preedit(), "ーーふぉお");
+}
+
+#[test]
+fn a_conversion_of_one_word_lists_the_lexicons_compounds_of_its_homophones() {
+    let table = "研修員\tけんしゅういん\t13.4\tnoun\n研修\tけんしゅう\t8.8\tnoun\n\
+                 検収\tけんしゅう\t14.0\tnoun\n院\tいん\t11.0\tsuff\n印\tいん\t12.0\tsuff\n\
+                 員\tいん\t10.4\tsuff\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-compounds-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    for answer in [&["研修員"][..], &["研修員", "研修院"][..]] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.set_lexicon(&crate::config::LexiconCfg {
+            file: Some(path.to_string_lossy().into_owned()),
+        });
+        type_str(&mut bridge, "kensyuuinn");
+        let scores: Vec<f32> = (0..answer.len()).map(|i| -0.1 - 4.0 * i as f32).collect();
+        answer_scored(&mock, answer, &scores);
+        bridge.apply_async_result();
+        let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+        assert_eq!(list[0], "研修員", "{list:?}");
+        for w in ["研修院", "検収印"] {
+            assert!(list.contains(&w.to_string()), "{w} not in {list:?}");
+        }
+    }
+    let _ = std::fs::remove_file(&path);
 }

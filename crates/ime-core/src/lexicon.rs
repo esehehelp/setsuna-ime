@@ -143,6 +143,14 @@ const PER_READING: usize = 8;
 /// (forms of the word it ends with) each.
 const BEAM: usize = 8;
 const FORMS: usize = 4;
+const WORD_BEAM: usize = 24;
+const WORD_PER_READING: usize = 16;
+const WORD_POOL: usize = 4;
+const DIVERSITY: f32 = 4.0;
+const LONE_KANJI: f32 = 5.0;
+pub const WORD_READING: usize = 12;
+pub const WORD_CONVERSIONS: usize = 15;
+pub const WORDS_OVER: f32 = 13.0;
 
 /// A kana spelled as typed with no word of the lexicon over it.
 pub const KANA_COST: f32 = 9.0;
@@ -324,7 +332,7 @@ impl Lexicon {
     /// The cost of a word with left id `lid` after one with right id `rid`.
     fn connection(&self, rid: u16, lid: u16) -> f32 {
         let (r, l) = (rid as usize, lid as usize);
-        if r >= self.ids || l >= self.ids {
+        if rid == BOS || r >= self.ids || l >= self.ids {
             return 0.0;
         }
         if let Some(p) = &self.packed {
@@ -507,6 +515,45 @@ impl Lexicon {
     /// symbols as typed (`TYPED_COST`), with the connection costs between
     /// them, `BEAM` paths kept at each reading position.
     pub fn convert(&self, reading: &str, n: usize) -> Vec<(String, f32)> {
+        self.lattice(reading, n, false, BEAM, PER_READING)
+    }
+
+    pub fn convert_words(&self, reading: &str, n: usize) -> Vec<(String, f32, f32)> {
+        let latin = reading.chars().any(|c| c.is_ascii_alphabetic());
+        let found: Vec<(String, f32)> = self
+            .lattice(reading, n * WORD_POOL, true, WORD_BEAM, WORD_PER_READING)
+            .into_iter()
+            .filter(|(s, _)| latin || !s.chars().any(|c| c.is_ascii_alphabetic()))
+            .collect();
+        let Some(top) = found.first().map(|(s, _)| s.clone()) else {
+            return Vec::new();
+        };
+        let kana = |s: &str| {
+            let hira = s.chars().filter(|&c| ('ぁ'..='ゖ').contains(&c)).count();
+            let kata = s.chars().filter(|&c| ('ァ'..='ヺ').contains(&c)).count();
+            (hira, kata)
+        };
+        let (hira, kata) = kana(&top);
+        let shape = |s: &str| self.compound_shape(s, reading).map(|(_, p, b)| (p, b));
+        let (most, broken) = shape(&top).map_or((1, 0), |(p, b)| (p.max(1), b));
+        let found = found
+            .into_iter()
+            .filter(|(s, _)| {
+                let (h, k) = kana(s);
+                h <= hira && k <= kata && shape(s).is_some_and(|(p, b)| p <= most && b <= broken)
+            })
+            .collect();
+        diversify(found, n)
+    }
+
+    fn lattice(
+        &self,
+        reading: &str,
+        n: usize,
+        words_only: bool,
+        beam: usize,
+        per_reading: usize,
+    ) -> Vec<(String, f32)> {
         let r: Vec<(usize, char)> = reading.char_indices().collect();
         let m = r.len();
         let byte = |j: usize| r.get(j).map_or(reading.len(), |&(b, _)| b);
@@ -522,7 +569,7 @@ impl Lexicon {
             paths[j].sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut kept: HashMap<String, Vec<u16>> = HashMap::new();
             paths[j].retain(|p| {
-                let full = kept.len() == BEAM;
+                let full = kept.len() == beam;
                 match kept.get_mut(&p.1) {
                     Some(rids) if rids.len() < FORMS && !rids.contains(&p.2) => rids.push(p.2),
                     None if !full => {
@@ -541,25 +588,39 @@ impl Lexicon {
                     per = (len, Vec::new());
                 }
                 if !per.1.iter().any(|s| s == surface) {
-                    if per.1.len() == PER_READING {
+                    if per.1.len() == per_reading {
                         return;
                     }
                     per.1.push(surface.to_string());
                 }
                 let chars = reading[byte(j)..byte(j) + len].chars().count();
                 let last = j + chars == m;
+                let lone = words_only
+                    && chars < m
+                    && match CLASSES.get(usize::from(e.class)).copied() {
+                        Some("noun" | "propn") => true,
+                        Some("suff") => j == 0,
+                        Some("pref") => last,
+                        _ => false,
+                    }
+                    && {
+                        let mut it = surface.chars();
+                        matches!((it.next(), it.next()), (Some(k), None) if crate::reading_align::is_kanji(k))
+                    };
                 steps.push((
                     j + chars,
                     surface.to_string(),
-                    e.cost + e.ending(last),
+                    e.cost + e.ending(last) + if lone { LONE_KANJI } else { 0.0 },
                     e.lid,
                     e.rid,
                 ));
             });
             let c = r[j].1;
-            let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
-            let piece = &reading[byte(j)..byte(j + 1)];
-            steps.push((j + 1, piece.to_string(), typed, NO_ID, NO_ID));
+            if !(words_only && is_kana(c)) {
+                let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
+                let piece = &reading[byte(j)..byte(j + 1)];
+                steps.push((j + 1, piece.to_string(), typed, NO_ID, NO_ID));
+            }
             let here = std::mem::take(&mut paths[j]);
             for (cost, surface, rid) in &here {
                 for (to, piece, c, lid, next) in &steps {
@@ -963,6 +1024,19 @@ impl Lexicon {
     }
 
     pub fn cost_and_shape(&self, surface: &str, reading: &str) -> Option<(f32, usize, usize)> {
+        self.shape_with(surface, reading, false)
+    }
+
+    pub fn compound_shape(&self, surface: &str, reading: &str) -> Option<(f32, usize, usize)> {
+        self.shape_with(surface, reading, true)
+    }
+
+    fn shape_with(
+        &self,
+        surface: &str,
+        reading: &str,
+        compounds: bool,
+    ) -> Option<(f32, usize, usize)> {
         let s: Vec<(usize, char)> = surface.char_indices().collect();
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (s.len(), r.len());
@@ -1031,6 +1105,15 @@ impl Lexicon {
                                     _ => 0,
                                 },
                                 "sym" => 0,
+                                "noun" | "suff"
+                                    if compounds
+                                        && matches!(
+                                            after,
+                                            Some("noun" | "propn" | "pref" | "suff")
+                                        ) =>
+                                {
+                                    0
+                                }
                                 _ if word.chars().all(char::is_numeric) => 0,
                                 "verb" if i > 0 && (suru(word) || leaning_verb(word)) => 0,
                                 "noun" if i > 0 && formal(word, &read) => 0,
@@ -1336,6 +1419,36 @@ fn leaning_verb(word: &str) -> bool {
     ["れ", "られ", "せ", "させ"]
         .iter()
         .any(|p| word.starts_with(p))
+}
+
+fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
+    let chars: Vec<Vec<char>> = found.iter().map(|(s, _)| s.chars().collect()).collect();
+    let alike = |a: &[char], b: &[char]| {
+        let common = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        common as f32 / a.len().max(b.len()).max(1) as f32
+    };
+    let mut left: Vec<usize> = (0..found.len()).collect();
+    let mut out: Vec<(String, f32, f32)> = Vec::new();
+    let mut taken: Vec<usize> = Vec::new();
+    while out.len() < n && !left.is_empty() {
+        let placed = |i: usize| {
+            let near = taken
+                .iter()
+                .map(|&t| alike(&chars[i], &chars[t]))
+                .fold(0.0, f32::max);
+            found[i].1 + DIVERSITY * near
+        };
+        let (k, &i) = left
+            .iter()
+            .enumerate()
+            .min_by(|a, b| placed(*a.1).total_cmp(&placed(*b.1)))
+            .unwrap();
+        let p = placed(i);
+        left.remove(k);
+        taken.push(i);
+        out.push((found[i].0.clone(), found[i].1, p));
+    }
+    out
 }
 
 fn lone_katakana(word: &str) -> bool {
@@ -1909,5 +2022,29 @@ mod tests {
         // a char no surface has, a reading no word has
         assert!(packed.get("無").is_empty());
         assert!(packed.words("ぬ", 3).is_empty());
+    }
+
+    #[test]
+    fn words_only_conversions_list_compounds_of_homophones_without_stray_kana() {
+        let lex = Lexicon::from_table(
+            "研修員\tけんしゅういん\t13.4\tnoun\n研修\tけんしゅう\t8.8\tnoun\n\
+             検収\tけんしゅう\t14.0\tnoun\n院\tいん\t11.0\tsuff\n印\tいん\t13.6\tsuff\n\
+             員\tいん\t10.4\tsuff\n件\tけん\t9.3\tnoun\n衆院\tしゅういん\t13.8\tnoun\n\
+             いん\tいん\t12.0\tnoun\nん\tん\t3.0\taux\n研修医\tけんしゅうい\t12.0\tnoun\n",
+        );
+        let found = lex.convert_words("けんしゅういん", 15);
+        let words: Vec<String> = found.iter().map(|(w, _, _)| w.clone()).collect();
+        assert_eq!(words[0], "研修員", "{words:?}");
+        for w in ["研修院", "検収印"] {
+            assert!(words.contains(&w.to_string()), "{w} not in {words:?}");
+        }
+        for w in ["研修いん", "研修医ん"] {
+            assert!(!words.contains(&w.to_string()), "{w} in {words:?}");
+        }
+        let cost = |w: &str| found.iter().find(|x| x.0 == w).map(|x| x.1);
+        assert!(
+            cost("件衆院").is_none_or(|c| cost("検収印").is_some_and(|k| k < c)),
+            "{found:?}"
+        );
     }
 }
