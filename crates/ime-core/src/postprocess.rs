@@ -748,14 +748,36 @@ const BY_DIGITS: &str = "%％°&＆#＃@＠~～〜*＊=＝+＋/／¥￥$＄:："
 const COUNTERS: &str =
     "人個本枚回円日月年時分秒度歳件台匹冊階番位倍杯点社名部歩割週号軒頭羽隻着足問章話巻席曲票";
 
+const BETWEEN_NUMBERS: &str = "&＆~～〜*＊=＝+＋/／:：";
+
 fn kanji_numeral(c: char) -> bool {
     "〇一二三四五六七八九十百千万億兆".contains(c)
 }
 
+fn numeral(c: char) -> bool {
+    kanji_numeral(c) || c.is_ascii_digit() || ('０'..='９').contains(&c)
+}
+
 pub fn digits_by_symbols(reading: &str, text: &str) -> String {
     let t: Vec<char> = text.chars().collect();
-    let touches = |i: usize, j: usize| {
-        (i > 0 && BY_DIGITS.contains(t[i - 1])) || (j < t.len() && BY_DIGITS.contains(t[j]))
+    let ends_number =
+        |x: usize| numeral(t[x]) || x > 0 && COUNTERS.contains(t[x]) && numeral(t[x - 1]);
+    let before = |i: usize| {
+        i > 0
+            && BY_DIGITS.contains(t[i - 1])
+            && (!BETWEEN_NUMBERS.contains(t[i - 1]) || i < 2 || ends_number(i - 2))
+    };
+    let after = |j: usize| {
+        j < t.len()
+            && BY_DIGITS.contains(t[j])
+            && (!BETWEEN_NUMBERS.contains(t[j]) || j + 1 == t.len() || numeral(t[j + 1]))
+    };
+    let after_counter = |j: usize, k: usize| {
+        if k != j + 1 || k >= t.len() || !BETWEEN_NUMBERS.contains(t[k]) {
+            return false;
+        }
+        let n = (k + 1..t.len()).take_while(|&x| numeral(t[x])).count();
+        n > 0 && t.get(k + 1 + n) == Some(&t[j])
     };
     let mut runs = Vec::new();
     let mut i = 0;
@@ -768,9 +790,13 @@ pub fn digits_by_symbols(reading: &str, text: &str) -> String {
         while j < t.len() && kanji_numeral(t[j]) {
             j += 1;
         }
+        let k = (j..t.len())
+            .find(|&k| !crate::reading_align::is_kanji(t[k]))
+            .unwrap_or(t.len());
         let inside_word = i > 0 && crate::reading_align::is_kanji(t[i - 1]);
-        if touches(i, j) && !inside_word {
-            runs.push((i, j));
+        let counted = k == j || COUNTERS.contains(t[j]);
+        if counted && !inside_word && (before(i) || after(j) || after_counter(j, k)) {
+            runs.push((i, j, k));
         }
         i = j;
     }
@@ -783,13 +809,7 @@ pub fn digits_by_symbols(reading: &str, text: &str) -> String {
     let r: Vec<char> = reading.chars().collect();
     let mut out = String::new();
     let mut at = 0;
-    for (i, j) in runs {
-        let k = (j..t.len())
-            .find(|&k| !crate::reading_align::is_kanji(t[k]))
-            .unwrap_or(t.len());
-        if k > j && !COUNTERS.contains(t[j]) {
-            continue;
-        }
+    for (i, j, k) in runs {
         let (a, e) = (starts[i], starts.get(k).copied().unwrap_or(r.len()));
         let value = (a + 1..=e).rev().find_map(|b| {
             let read: String = r[a..b].iter().collect();
@@ -909,6 +929,18 @@ mod tests {
         assert_eq!(digits_by_symbols("/いっしょ", "/一緒"), "/一緒");
         assert_eq!(digits_by_symbols("/いっこ", "/一個"), "/1個");
         assert_eq!(digits_by_symbols("さんにん", "三人"), "三人");
+        assert_eq!(digits_by_symbols("ぜんぶ/いちぶ", "全部/一部"), "全部/一部");
+        assert_eq!(digits_by_symbols("いちぶ/ぜんぶ", "一部/全部"), "一部/全部");
+        assert_eq!(digits_by_symbols("いちばん/にばん", "一番/二番"), "1番/2番");
+        assert_eq!(digits_by_symbols("いちど/にど", "一度/二度"), "1度/2度");
+        assert_eq!(
+            digits_by_symbols("ひゃくえん/いっこ", "百円/一個"),
+            "百円/1個"
+        );
+        assert_eq!(
+            digits_by_symbols("もういちど/さいど", "もう一度/再度"),
+            "もう一度/再度"
+        );
         assert_eq!(
             apply(
                 "ごじゅう%おふ",
