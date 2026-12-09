@@ -10,6 +10,9 @@ description = "Platform-neutral IME logic shared by the Setsuna frontends: romaj
 name = "setsuna_core"
 path = "src/lib.rs"
 
+[features]
+tuning = []
+
 [dependencies]
 # No setsuna-engine dependency: the frontends never link the engine. They
 # talk to a separate `setsuna-engine daemon` child process over a stdio

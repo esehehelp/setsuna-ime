@@ -11,7 +11,7 @@ name = "setsuna-bench"
 path = "src/main.rs"
 
 [dependencies]
-setsuna-core = { path = "../ime-core" }
+setsuna-core = { path = "../ime-core", features = ["tuning"] }
 anyhow.workspace = true
 clap.workspace = true
 serde.workspace = true

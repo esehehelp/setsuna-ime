@@ -59,7 +59,7 @@ pub struct Span {
 }
 
 #[derive(Debug, Clone)]
-pub struct MixedParams {
+pub(crate) struct MixedParams {
     pub switch_in: f64,
     pub switch_out: f64,
     /// An English span right after another (no space between).
@@ -166,6 +166,7 @@ impl Default for MixedParams {
 }
 
 impl MixedParams {
+    #[cfg(feature = "tuning")]
     pub const NAMES: [&'static str; 25] = [
         "switch_in",
         "switch_out",
@@ -241,6 +242,7 @@ impl MixedParams {
     }
 
     /// `name=value` lines.
+    #[cfg(feature = "tuning")]
     pub fn to_text(&self) -> String {
         let mut p = self.clone();
         Self::NAMES
@@ -263,7 +265,7 @@ pub struct MixedModel {
     names: FastMap<String, (String, f64, bool)>,
     romaji_names: FastMap<String, (String, f64, bool)>,
     cased_names: Vec<String>,
-    pub params: MixedParams,
+    pub(crate) params: MixedParams,
     /// The reading lexicon's cost of kana `kana_words` asked for, by the
     /// lexicon's monotonic id and the kana: typing asks again for the same
     /// at each key.
@@ -418,7 +420,7 @@ impl MixedModel {
     /// lowercase form the heavier wins. A
     /// name that reads as romaji all through (`sushi`, `toyota`) is left
     /// out: typed in lowercase it is Japanese.
-    pub fn add_names(&mut self, tsv: &str) {
+    pub(crate) fn add_names(&mut self, tsv: &str) {
         self.put_names(tsv, false);
     }
 
@@ -811,8 +813,7 @@ impl MixedModel {
     /// or `None` for each char), and the cost of the best segmentation so,
     /// before its spans are read again (particles split, words protected):
     /// what the bench's `gap` compares a case's expected reading with.
-    #[doc(hidden)]
-    pub fn segment_masked(
+    pub(crate) fn segment_masked(
         &self,
         typed: &str,
         before: Option<&str>,
@@ -1509,8 +1510,8 @@ impl MixedModel {
     }
 
     /// `known` of `word` in any case (for the bench).
-    #[doc(hidden)]
-    pub fn frequency(&self, word: &str) -> Option<f64> {
+    #[cfg(feature = "tuning")]
+    pub(crate) fn frequency(&self, word: &str) -> Option<f64> {
         self.known(&word.to_ascii_lowercase())
     }
 
@@ -2523,6 +2524,62 @@ pub fn render(typed: &str, spans: &[Span], fin: bool) -> String {
     let chars: Vec<char> = typed.chars().collect();
     let (text, pending) = render_parts(&chars, spans, fin, &HashMap::new());
     text + &pending
+}
+
+#[cfg(feature = "tuning")]
+pub mod tuning {
+    use anyhow::Result;
+
+    use super::{Lang, MixedModel, MixedParams, Span};
+
+    pub const PARAMS: [&str; MixedParams::NAMES.len()] = MixedParams::NAMES;
+
+    pub trait Tuning {
+        fn param(&mut self, name: &str) -> Option<&mut f64>;
+        fn set_param(&mut self, assignment: &str) -> Result<()>;
+        fn params_text(&self) -> String;
+        fn add_names(&mut self, tsv: &str);
+        fn segment_masked(
+            &self,
+            typed: &str,
+            before: Option<&str>,
+            fin: bool,
+            mask: Option<&[Option<Lang>]>,
+        ) -> (Vec<Span>, f64);
+        fn frequency(&self, word: &str) -> Option<f64>;
+    }
+
+    impl Tuning for MixedModel {
+        fn param(&mut self, name: &str) -> Option<&mut f64> {
+            self.params.field(name)
+        }
+
+        fn set_param(&mut self, assignment: &str) -> Result<()> {
+            self.params.set(assignment)
+        }
+
+        fn params_text(&self) -> String {
+            self.params.to_text()
+        }
+
+        fn add_names(&mut self, tsv: &str) {
+            MixedModel::add_names(self, tsv)
+        }
+
+        fn segment_masked(
+            &self,
+            typed: &str,
+            before: Option<&str>,
+            fin: bool,
+            mask: Option<&[Option<Lang>]>,
+        ) -> (Vec<Span>, f64) {
+            MixedModel::segment_masked(self, typed, before, fin, mask)
+        }
+
+        fn frequency(&self, word: &str) -> Option<f64> {
+            MixedModel::frequency(self, word)
+        }
+    }
 }
 
 #[cfg(test)]

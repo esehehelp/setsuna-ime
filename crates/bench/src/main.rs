@@ -3,6 +3,7 @@
 //! real text field (`tsf`), and `score` the runs.
 
 mod harness;
+mod mixed;
 mod romaji;
 mod score;
 mod set;
@@ -102,6 +103,10 @@ enum Cmd {
         /// The directory holding one directory per run (rows.jsonl, meta.json).
         runs: PathBuf,
     },
+    Mixed {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// The IME's order of an engine bench run's candidates (neo-ime's
     /// `*__beam.full.jsonl`: reading, context, candidates, candidate_scores,
     /// references) with each reading lexicon given and with none: EM1 of
@@ -128,6 +133,7 @@ fn main() -> Result<()> {
             );
         }
         Cmd::Check { sets, analyze } => check(&sets, analyze)?,
+        Cmd::Mixed { args } => mixed::main(args)?,
         Cmd::Harness {
             sets,
             out,
