@@ -4987,7 +4987,8 @@ fn mode_switching_preserves_and_transforms_uncommitted_buffer_in_composing_and_c
         bridge.handle_shifted_alpha('T');
         type_str(&mut bridge, "okyo");
         let actions = bridge.set_input_mode(InputMode::Katakana);
-        assert_eq!(preedit(&actions).as_deref(), Some("トキョ"));
+        let katakana = if with_mixed { "Tokyo" } else { "トキョ" };
+        assert_eq!(preedit(&actions).as_deref(), Some(katakana));
         let actions = bridge.set_input_mode(InputMode::FullAlnum);
         assert_eq!(preedit(&actions).as_deref(), Some("Ｔｏｋｙｏ"));
         let actions = bridge.set_input_mode(InputMode::HalfAlnum);

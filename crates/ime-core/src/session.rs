@@ -1224,6 +1224,41 @@ mod tests {
     }
 
     #[test]
+    fn session_mode_round_trips_keep_mixed_english() {
+        let (mut s, _) = session_with(|c| {
+            c.frontend.mixed_model =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+        });
+        type_str(&mut s, "Tokyoni");
+        assert!(press(&mut s, 0xff26, 0));
+        assert_eq!(s.view().preedit, vec!["Tokyoニ"]);
+        assert!(press(&mut s, 0xff25, 0));
+        assert_eq!(s.view().preedit, vec!["Tokyoに"]);
+        assert!(press(&mut s, 0xff30, 0));
+        assert_eq!(s.view().preedit, vec!["Tokyoni"]);
+        assert!(press(&mut s, 0xff30, 0));
+        assert_eq!(s.view().preedit, vec!["Tokyoに"]);
+        assert!(press(&mut s, RETURN, 0));
+        assert_eq!(s.view().commits, vec!["Tokyoに"]);
+
+        type_str(&mut s, "GitHubno");
+        assert!(press(&mut s, 0xff26, 0));
+        assert_eq!(s.view().preedit, vec!["GitHubノ"]);
+        assert!(press(&mut s, 0xff22, 0));
+        assert_eq!(s.view().preedit, vec!["GitHubﾉ"]);
+        assert!(press(&mut s, 0xff22, 0));
+        assert_eq!(s.view().preedit, vec!["GitHubの"]);
+
+        let (mut s, _) = session_with(|c| {
+            c.frontend.mixed_model =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+        });
+        assert!(press(&mut s, 0xff26, 0));
+        type_str(&mut s, "kyanpu");
+        assert_eq!(s.view().preedit, vec!["キャンプ"]);
+    }
+
+    #[test]
     fn session_slash_at_start_stays_nakaguro() {
         for mixed in [false, true] {
             let (mut s, _) = session_with(|c| {

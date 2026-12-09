@@ -408,6 +408,7 @@ impl ComposingText {
         self.mode.is_kana()
             && self.auto_ascii_enabled
             && !self.auto_ascii_suppressed
+            && !table_reads_keys(&self.typed_raw)
             && is_auto_ascii_prefix(&self.typed_raw, self.mixed.is_some())
     }
 
@@ -422,6 +423,7 @@ impl ComposingText {
     /// Switch the input mode while preserving any uncommitted buffer and
     /// re-rendering it according to `mode`.
     pub fn set_mode(&mut self, mode: InputMode) {
+        let was_auto_ascii = self.ascii_mode_active && self.mode.is_kana();
         self.mode = mode;
         if self.raw.is_empty() && self.typed_raw.is_empty() {
             self.ascii_mode_active = mode.is_alnum();
@@ -435,7 +437,7 @@ impl ComposingText {
         if self.ascii_mode_active {
             self.raw = self.typed_raw.clone();
         } else {
-            self.raw = self.raw_for_kana_mode(&self.typed_raw);
+            self.raw = self.raw_for_kana_mode(&self.typed_raw, was_auto_ascii);
         }
         self.cursor = self.raw.chars().count();
         self.clear_mixed_cache();
@@ -451,10 +453,10 @@ impl ComposingText {
         self.set_mode(mode);
     }
 
-    fn raw_for_kana_mode(&self, typed: &str) -> String {
+    fn raw_for_kana_mode(&self, typed: &str, as_romaji: bool) -> String {
         let case_sensitive = crate::romaji_table::active().is_some_and(|t| t.case_sensitive());
         if self.mixed.is_some() {
-            if self.auto_ascii_suppressed && !case_sensitive {
+            if as_romaji && !case_sensitive {
                 return typed.to_ascii_lowercase();
             }
             return typed.to_string();
@@ -490,7 +492,7 @@ impl ComposingText {
             }
         } else if self.ascii_mode_active && !want {
             self.ascii_mode_active = false;
-            self.raw = self.raw_for_kana_mode(&self.typed_raw);
+            self.raw = self.raw_for_kana_mode(&self.typed_raw, self.auto_ascii_suppressed);
             self.cursor = self.raw.chars().count();
         }
     }
@@ -1192,17 +1194,36 @@ impl ComposingText {
         Some(out)
     }
 
-    fn all_ja_mixed(&self, raw: &str, flush_final_n: bool) -> Option<Converted> {
+    fn kana_mode_mixed(&self, raw: &str, flush_final_n: bool, cased: bool) -> Option<Converted> {
         let mixed = self.mixed.as_ref()?;
-        let chars: Vec<char> = raw.chars().collect();
-        let all = [Span {
-            lang: Lang::Ja,
-            start: 0,
-            end: chars.len(),
-        }];
-        let (text, pending) =
-            crate::mixed::render_parts(&chars, &all, flush_final_n, &mixed.symbols);
-        Some(Converted { text, pending })
+        let typed: Vec<char> = raw.chars().collect();
+        self.with_cased_mixed(raw, flush_final_n, |chars, spans| {
+            let mut shown = typed.clone();
+            let mut kept: Vec<Span> = Vec::new();
+            for s in spans {
+                let english = s.lang == Lang::En
+                    && typed[s.start..s.end].iter().any(|c| c.is_ascii_uppercase());
+                if english && cased {
+                    shown[s.start..s.end].copy_from_slice(&chars[s.start..s.end]);
+                }
+                let lang = if english { Lang::En } else { Lang::Ja };
+                match kept.last_mut() {
+                    Some(last)
+                        if lang == Lang::Ja && last.lang == Lang::Ja && last.end == s.start =>
+                    {
+                        last.end = s.end;
+                    }
+                    _ => kept.push(Span {
+                        lang,
+                        start: s.start,
+                        end: s.end,
+                    }),
+                }
+            }
+            let (text, pending) =
+                crate::mixed::render_parts(&shown, &kept, flush_final_n, &mixed.symbols);
+            Converted { text, pending }
+        })
     }
 
     /// `raw` as an edit writes it back: as shown, but the letters of an
@@ -1213,7 +1234,7 @@ impl ComposingText {
     fn frozen(&self, raw: &str, flush_final_n: bool) -> Converted {
         if self.mode != InputMode::Hiragana {
             return self
-                .all_ja_mixed(raw, flush_final_n)
+                .kana_mode_mixed(raw, flush_final_n, false)
                 .unwrap_or_else(|| convert_raw(raw, flush_final_n));
         }
         let Some(mixed) = &self.mixed else {
@@ -1240,7 +1261,7 @@ impl ComposingText {
     fn convert_as_typed(&self, raw: &str, flush_final_n: bool) -> Converted {
         if self.mode != InputMode::Hiragana {
             return self
-                .all_ja_mixed(raw, flush_final_n)
+                .kana_mode_mixed(raw, flush_final_n, true)
                 .unwrap_or_else(|| convert_raw(raw, flush_final_n));
         }
         let Some(mixed) = &self.mixed else {
@@ -1328,6 +1349,16 @@ pub fn is_auto_ascii_prefix(typed: &str, is_mixed: bool) -> bool {
         }
     }
     false
+}
+
+fn table_reads_keys(typed: &str) -> bool {
+    crate::romaji_table::active().is_some_and(|t| {
+        t.kana_keys
+            || typed.chars().any(|c| {
+                (!c.is_ascii_alphanumeric() || t.case_sensitive() && c.is_ascii_uppercase())
+                    && t.uses(c)
+            })
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
