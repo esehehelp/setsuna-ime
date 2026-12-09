@@ -14,6 +14,7 @@ const KEPT: usize = 8;
 struct State {
     want: Option<String>,
     running: Option<String>,
+    running_generation: u64,
     done: VecDeque<(String, Outcome)>,
     closed: bool,
 }
@@ -29,11 +30,16 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn coming(&self, st: &State, text: &str) -> bool {
+        st.want.as_deref() == Some(text)
+            || (st.want.is_none()
+                && st.running.as_deref() == Some(text)
+                && st.running_generation == self.generation.load(Ordering::SeqCst))
+    }
+
     fn ask(&self, st: &mut State, text: &str) {
         let done = st.done.iter().any(|(t, r)| t == text && r.is_ok());
-        let coming = st.want.as_deref() == Some(text)
-            || (st.want.is_none() && st.running.as_deref() == Some(text));
-        if done || coming {
+        if done || self.coming(st, text) {
             return;
         }
         st.want = Some(text.to_string());
@@ -77,7 +83,7 @@ impl Background {
             if let Some(r) = take(&mut st.done, text) {
                 return r;
             }
-            if st.want.as_deref() != Some(text) && st.running.as_deref() != Some(text) {
+            if !self.shared.coming(&st, text) {
                 self.shared.ask(&mut st, text);
             }
             let now = Instant::now();
@@ -129,8 +135,10 @@ fn run(shared: &Shared, translate: &Translate) {
                     return;
                 }
                 if let Some(t) = st.want.take() {
+                    let generation = shared.generation.load(Ordering::SeqCst);
                     st.running = Some(t.clone());
-                    break (t, shared.generation.load(Ordering::SeqCst));
+                    st.running_generation = generation;
+                    break (t, generation);
                 }
                 st = shared.cv.wait(st).unwrap_or_else(PoisonError::into_inner);
             }
@@ -236,6 +244,19 @@ mod tests {
         let b = Background::new(slow(calls.clone(), 1));
         assert_eq!(b.now("bad", Duration::from_secs(5)), Err("bad".to_string()));
         assert_eq!(b.now("bad", Duration::from_secs(5)), Err("bad".to_string()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn asked_ahead_again_after_a_cancel_it_is_translated_ahead() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let b = Background::new(slow(calls.clone(), 50));
+        b.ahead("abc");
+        started(&calls, 1);
+        b.cancel();
+        b.ahead("abc");
+        started(&calls, 2);
+        assert_eq!(b.now("abc", Duration::from_secs(5)), Ok("ABC".to_string()));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
