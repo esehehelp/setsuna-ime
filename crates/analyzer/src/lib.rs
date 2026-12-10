@@ -2,7 +2,7 @@
 //! readings, and nothing else.
 //!
 //! A packed dictionary (`vibrato-packed-zstd`, read with
-//! `vendor/vibrato-packed`: a MeCab-compatible lattice of dictionary words,
+//! `crates/vibrato-packed`: a MeCab-compatible lattice of dictionary words,
 //! and unknown words grouped by character class, with a CRF's word and
 //! connection costs) named by an analyzer manifest cuts a text into its
 //! cheapest path of words; each word carries the reading and part of speech
@@ -11,7 +11,7 @@
 //! candidates) is the host's.
 //!
 //! Modules:
-//!   - packed: packed dictionaries, their codes and their build
+//!   - packed: packed dictionaries and their codes
 
 pub mod packed;
 

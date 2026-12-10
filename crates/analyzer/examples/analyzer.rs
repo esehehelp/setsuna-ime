@@ -1,20 +1,7 @@
-//! Analyzer tools.
+//! Analyzer CLI example.
 //!
 //! `analyze <manifest>`: JSON lines {"id", "text"} on stdin -> {"id",
 //! "tokens"} on stdout.
-//! `usage <manifest> <texts.txt> <out.tsv>`: how often the analysis of each
-//! line of `texts.txt` uses each word (`setsuna_analyzer::packed::count_usage`).
-//! `build <lex.csv> <unk.def> <char.def> <matrix.def | bigram dir> <features>
-//! <out dir> [<usage.tsv> <top>]`: a packed dictionary and its manifest
-//! (`setsuna_analyzer::packed::build`); `features` names the columns after
-//! the cost, comma-separated (pos1, pos2 and reading among them).
-//!
-//! The installed analyzer (2026-11-15): neo-ime-dict's nid-ma v2-600k-tb, its
-//! lexicon and unk.def with the model's bigram ids and its bigram files; a
-//! packed build of all its words counts
-//! their use over 4.0M sentences of the raw corpus (300,000 a source, no
-//! document holding an evaluation text), and the 570,000 most used are
-//! built: the most that keep the file under 10 MB.
 
 use std::io::{BufRead, Write};
 use std::path::Path;

@@ -3,7 +3,8 @@
 # Usage:
 #   pwsh -File crates\tsf\install.ps1                           # download pinned model, lexicon, analyzer + install
 #   pwsh -File crates\tsf\install.ps1 -NoDictionaries           # the model only
-#   pwsh -File crates\tsf\install.ps1 -Model Bletilla-v0.1-small  # another model models.json pins
+#   pwsh -File crates\tsf\install.ps1 -NoCorrector              # without the reading corrector
+#   pwsh -File crates\tsf\install.ps1 -Model Diphylleia-v1.0-flash  # another model models.json pins
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m>             # local model, no download (UAC for regsvr32)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NoElevate  # files-only (CI)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Force      # overwrite even if same
@@ -11,6 +12,7 @@
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Lexicon <file>  # also the reading lexicon
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Analyzer <a>  # also the analyzer (segment editing)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Corrector <c>  # also the reading corrector
+#   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Translator <t>  # also the local ja2en translator
 #
 # Without -Manifest, fetch-model.ps1 downloads the public artifact pinned in
 # models.json (its own model, or -Model another one it pins),
@@ -68,6 +70,7 @@
 #   <dir>\models\lexicon\<lexicon>  (downloaded, or -Lexicon)
 #   <dir>\models\analyzer\<its directory's name>\<manifest> + its files  (downloaded, or -Analyzer)
 #   <dir>\models\corrector\<its name>\<manifest> + its files  (downloaded, or -Corrector)
+#   <dir>\models\translator\<its name>\<manifest> + its files  (with -Translator)
 #   %LOCALAPPDATA%\setsuna-ime\cache\models\<repository>\<revision>\  (fetch-model.ps1's downloads while
 #                                  installing: the files are copied from it, the cache removed)
 #   HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\setsuna-ime  (Apps & Features; the

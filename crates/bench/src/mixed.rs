@@ -2,24 +2,24 @@
 //! when a line is typed and Enter pressed, Japanese left as hiragana.
 //!
 //! ```text
-//! mixed_input prepare --out <cases.jsonl> [--corpus <reading jsonl> --corpus-n 2000]
-//!                     [--mixed <reading jsonl> --mixed-n 1500] [--vocab <latin.tsv>]
-//! mixed_input run --cases <cases.jsonl> --out <predictions.jsonl>
-//!                 [--model <dir> [--names <latin-names.tsv>] [--param name=value]... [--bridge]]
-//!                 [--name-case acronyms|proper|off] [--no-sentence-case]
-//! mixed_input tune --cases <dev cases.jsonl> --model <dir> [--names <tsv>] [--fix name]...
-//!                  [--typos <typo cases.jsonl> --typo-weight 1] [--write]
-//! mixed_input live --cases <cases.jsonl> --model <dir> [--names <tsv>] [--show 20]
-//! mixed_input trace <typed> [--before <text>] [--no-mixed | --model <dir>]
-//! mixed_input timing --model <dir> [--lexicon <file>] [--text <typed>]
-//! mixed_input gap --cases <cases.jsonl> --model <dir> [--names <tsv>] [--show 30]
-//! mixed_input flips --cases <cases.jsonl> --model <dir> [--names <tsv>] --out <flips.jsonl>
-//!                   [--lexicon <file>]
-//! mixed_input score --cases <cases.jsonl> --predictions <predictions.jsonl> [--show 20]
-//! mixed_input typos --cases <cases.jsonl> --out <typo cases.jsonl> [--seed 1]
+//! setsuna-bench mixed prepare --out <cases.jsonl> [--corpus <reading jsonl> --corpus-n 2000]
+//!                             [--mixed <reading jsonl> --mixed-n 1500] [--vocab <latin.tsv>]
+//! setsuna-bench mixed run --cases <cases.jsonl> --out <predictions.jsonl>
+//!                         [--model <dir> [--names <latin-names.tsv>] [--param name=value]... [--bridge]]
+//!                         [--name-case acronyms|proper|off] [--no-sentence-case]
+//! setsuna-bench mixed tune --cases <dev cases.jsonl> --model <dir> [--names <tsv>] [--fix name]...
+//!                          [--typos <typo cases.jsonl> --typo-weight 1] [--write]
+//! setsuna-bench mixed live --cases <cases.jsonl> --model <dir> [--names <tsv>] [--show 20]
+//! setsuna-bench mixed trace <typed> [--before <text>] [--no-mixed | --model <dir>]
+//! setsuna-bench mixed timing --model <dir> [--lexicon <file>] [--text <typed>]
+//! setsuna-bench mixed gap --cases <cases.jsonl> --model <dir> [--names <tsv>] [--show 30]
+//! setsuna-bench mixed flips --cases <cases.jsonl> --model <dir> [--names <tsv>] --out <flips.jsonl>
+//!                           [--lexicon <file>]
+//! setsuna-bench mixed score --cases <cases.jsonl> --predictions <predictions.jsonl> [--show 20]
+//! setsuna-bench mixed typos --cases <cases.jsonl> --out <typo cases.jsonl> [--seed 1]
 //! ```
 //!
-//! `prepare` writes the hand-made cases of `bench/mixed_input.tsv` and, with
+//! `prepare` writes the hand-made cases of `crates/bench/sets/mixed/hand.tsv` and, with
 //! `--corpus`, Japanese-only cases typed from the `reading` of a corpus
 //! (hiragana with 、。 only): how often plain Japanese comes out with ASCII
 //! in it. With `--mixed`, cases typed from readings that keep Latin words

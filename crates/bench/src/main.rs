@@ -1,6 +1,7 @@
 //! setsuna-bench: the IME benchmark (`sets/`): `check` the sets, type them
 //! into the IME session (`harness`), or through a Windows input method in a
-//! real text field (`tsf`), and `score` the runs.
+//! real text field (`tsf`), `score` / `report` the runs, or run the mixed
+//! Japanese / English input bench (`mixed`).
 
 mod harness;
 mod mixed;

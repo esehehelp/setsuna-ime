@@ -31,10 +31,17 @@ Changes (the rest is upstream's):
   past 31 bits and a table past `i32::MAX` entries, which the AVX2 path's
   signed compares and gathers take for granted (upstream reads before the
   table with such a base, or panics).
+- `src/tokenizer.rs`, `src/tokenizer/lattice.rs`, `src/tokenizer/worker.rs`:
+  character-boundary enforcement (`set_boundary` / `is_connected`, dropping
+  nodes that cross a boundary between left context and input) and
+  reading-constrained Viterbi path search (`tokenize_constrained`).
+- Trainer, MeCab reader and upstream README removed: `src/trainer.rs`,
+  `src/trainer/*`, `src/tests/trainer.rs`, `src/mecab.rs`, `src/test_utils.rs`,
+  their test resources, and upstream's `README.md` are removed (with their
+  hooks in `src/lib.rs`, `src/errors.rs`, `src/utils.rs`,
+  `src/dictionary/character.rs`, `src/dictionary/unknown.rs`).
 - `Cargo.toml`: the package `vibrato-packed`, the library `vibrato_packed`,
-  and `default = []` so the optional `train` feature (`rucrf`) is not pulled
-  into inference builds by default.
+  and the `train` feature (`rucrf`, `regex`) and `readme` field removed.
 
-setsuna-ime's dictionaries in this layout carry `"format":
-"vibrato-packed-zstd"` in their analyzer manifest; `"vibrato-zstd"` ones are
-read with upstream's vibrato.
+setsuna-ime's analyzer (`crates/analyzer`) reads packed dictionaries only,
+which carry `"format": "vibrato-packed-zstd"` in their analyzer manifest.

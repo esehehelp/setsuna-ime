@@ -500,7 +500,7 @@ pub struct AnalyzerDictionaryArtifact {
     pub format: String,
 }
 
-/// One in vibrato-packed's layout (`vendor/vibrato-packed`), zstd-compressed;
+/// One in vibrato-packed's layout (`crates/vibrato-packed`), zstd-compressed;
 /// its features are codes the manifest's `packed` table reads.
 pub const DICTIONARY_PACKED: &str = "vibrato-packed-zstd";
 

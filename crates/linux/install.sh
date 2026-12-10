@@ -11,14 +11,14 @@
 # left out with a warning (the IME converts without it; run again to retry).
 #
 # Options:
-#   --model <name>          another model the archive pins (Bletilla-v0.1-small)
+#   --model <name>          another model the archive pins (Diphylleia-v1.0-flash)
 #                           instead of its own
 #   --archive <file>        a local release archive instead of the download
 #   --lexicon <file>        a local reading lexicon (a compiled .lexicon) instead
 #                           of the download: the dictionary's words come into
 #                           the candidates
-#   --analyzer <manifest>   a local analyzer (its manifest, the dictionary and
-#                           alternates it names) instead of the download:
+#   --analyzer <manifest>   a local analyzer (its manifest and the dictionary
+#                           it names) instead of the download:
 #                           segment editing cuts a conversion by its words
 #   --no-dictionaries       download neither the lexicon nor the analyzer
 #   --no-corrector          do not download the reading corrector (models.json's
@@ -41,7 +41,7 @@
 #                          uninstall.sh, installed-files
 #   /usr/lib/setsuna-ime/names/latin-names.tsv  (with --name-dictionary)
 #   /usr/lib/setsuna-ime/lexicon/words.lexicon  (downloaded, or --lexicon)
-#   /usr/lib/setsuna-ime/analyzer/<manifest> + its dictionary and alternates  (downloaded, or --analyzer)
+#   /usr/lib/setsuna-ime/analyzer/<manifest> + its dictionary  (downloaded, or --analyzer)
 #   /usr/lib/setsuna-ime/corrector/<manifest> + its weights and vocabulary  (downloaded)
 # These are the addon's defaults where config.toml sets nothing.
 #   /usr/bin/setsuna-settings  (when WebKitGTK 4.1 is there)

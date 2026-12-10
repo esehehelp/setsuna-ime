@@ -11,14 +11,15 @@ CPU だけで 1 文あたり約 1 ms で変換できる、非自己回帰ニュ�
 
 ## どんな IME か
 
-外部ランタイムを使わず、Rust 製の独自推論エンジンで CPU のみでリアルタイムに変換します。x86_64（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX）や arm64（NEON / dotprod）の SIMD に最適化し、モデル重みのメモリマップ読み込みや学習・予測履歴の遅延読み込みによって省メモリと高速な起動を両立しています（Windows ではログインごとに 1 つの共有エンジンをアプリ間で共有します）。
+外部ランタイムを使わず、Rust 製の独自推論エンジンで CPU のみでリアルタイムに変換します。変換モデル・読み補正モデル・形態素解析器・任意のローカル英訳モデルまで外部ランタイムなしで動作します。x86_64（AVX-512 VNNI / AVX-VNNI / AVX2 / AVX）や arm64（NEON / dotprod）の SIMD に最適化し、モデル重みのメモリマップ読み込みや学習・予測履歴の遅延読み込みによって省メモリと高速な起動を両立しています（Windows ではログインごとに 1 つの共有エンジンをアプリ間で共有します）。
 
-- **ライブ変換と文節編集**: 入力しながらリアルタイムに変換結果を表示します。入力途中の末尾の語はキーごとにちらつかないようかなのまま保持し、少し手を止めると自動で変換されます（`Space` や `Enter` で待たずに変換・確定できます）。表示されている文字をそのまま 1 文字ずつ消せる Backspace（漢字列も読み辞書で語単位に分割）や、`Esc` 1 回でかなに戻し 2 回目で取り消す操作、文節の移動・伸縮、選択した文節だけの字種変換（`F6`〜`F10`）、`Space` で末尾の文節だけを変換するモード（設定で切替）に対応しています。
+- **ライブ変換と文節編集**: 入力しながらリアルタイムに変換結果を表示します。入力途中の末尾の語はキーごとにちらつかないようかなのまま保持し、少し手を止めると自動で変換されます（保留時間は設定画面で 0〜500 ms に調整でき、`Space` や `Enter` で待たずに変換・確定できます）。カーソル直前の文の読みを形態素解析して一緒に変換する文脈考慮変換、読み辞書による崩れた先頭候補の差し替え、表示されている文字をそのまま 1 文字ずつ消せる Backspace（漢字列も読み辞書で語単位に分割）、`Esc` 1 回でかなに戻し 2 回目で取り消す操作、文節の移動・伸縮（括弧や `/` `%` `&` などの記号位置での文節区切り、記号前後の漢数字の自動算用数字変換にも対応）、選択した文節だけの字種変換（`F6`〜`F10`）、変換中にそのまま次の文字を打って確定する操作、未確定文字を保持したままの入力モード切替（ひらがな／カタカナ／半角カタカナ／全角英数／半角英数）、`Space` で末尾の文節だけを変換するモード（設定で切替）に対応しています。
 - **紛らわしい箇所の検出と `Tab` 修正**: 入力の手を止めると、対立候補との差が小さい文節や読み補正・形態素解析と食い違った文節（たとえば「記者」と「汽車」のような同音異義語）に印が付きます（Windows は波線、fcitx5 は太字、Android は自動修正スパン）。`Tab`（末尾からは `Shift+Tab`）を押すとその文節へ飛んで有力な別候補を選んだ状態で一覧が開くので、読み返して直す手間を減らせます。
-- **英日混在と誤入力補正**: 日本語入力のまま英単語・URL・メールアドレス・パス・`@` メンションを自動で判別してそのまま残します。`github` → `GitHub`、`pc` → `PC`、`rust/go` → `Rust/Go` のような固有名詞・略語の大文字化や、英文の文頭大文字化にも対応します。打ち間違いについても、ニューラル読み補正モデル（しきい値は設定画面で調整可能）とルールベースの補正（隣接キー・余分なキー・文字入れ替え、`ず`/`づ` の取り違え、Shift の離し遅れなど）を組み合わせています。
+- **英日混在と誤入力補正**: 日本語入力のまま英単語・URL・メールアドレス・ファイルパス・CLI フラグ（`--foo`）・`@` メンションを自動で判別してそのまま残します。`github` → `GitHub`、`pc` → `PC`、`rust/go` → `Rust/Go` のような固有名詞・略語の大文字化や、英文の文頭大文字化にも対応します。打ち間違いについても、ニューラル読み補正モデル（しきい値は設定画面で調整可能）とルールベースの補正（隣接キー・余分なキー・文字入れ替え、`ず`/`づ` の取り違え、Shift の離し遅れなど）を組み合わせています。
 - **配列と便利変換**: 標準ローマ字（`zh` / `zj` / `zk` / `zl` での矢印入力にも対応）のほか、AZIK・Simplified-AZIK・新月配列・せおと配列・せおと配列 Plus・JIS かな入力、Mozc 形式のカスタムローマ字表に対応します。日付や時刻（`きょう`、`らいしゅうのすいようび`、`ようび`、`30ぷんまえ`）、数字・和暦・簡単な計算（`1+2=`）・文字コード（`U+3042`）、絵文字・顔文字・記号変換、AI ツール向けの `/コマンド`・`$スキル`・`@ファイル` 透過（設定でオン）も使えます。
 - **学習・予測・辞書**: 選んだ候補は文単位・単語単位・文節編集時のいずれも学習されてアプリ間で共有されます。変換中の `Ctrl+Delete` で学習取り消しや候補の非表示化、予測表示中の `Ctrl+Delete` で予測履歴からの削除もできます。入力中に `↓` を押すと確定履歴から予測候補が出ます（入力中に勝手にポップアップは出しません）。ユーザー辞書は Google 日本語入力 / Mozc 互換形式で、Mozc・MS-IME・ATOK・Gboard からのインポートに対応しています。
-- **カスタマイズ機能**: 共通の設定画面（デスクトップでは `setsuna-settings`、Android ではアプリ内）から変換挙動・記号の全角半角・ユーザー辞書・学習・アプリごとのオン／オフや機能切替を行えます。デスクトップ版ではさらに、候補ウィンドウの外観調整（Windows）・オン／オフ切替キー変更・外部 TSV 辞書（自動再読み込み・前方一致予測対応）・辞書検索・候補の右クリック先頭固定（Windows）も用意しています。また、`こまんど` と単独で打って変換すると、ライブ変換・紛らわしい箇所の下線・予測変換をその場で切り替えられます。
+- **カスタマイズ機能**: 共通の設定画面（デスクトップでは `setsuna-settings`、Android ではアプリ内）から変換挙動・記号の全角半角・ユーザー辞書・学習・アプリごとのオン／オフや機能切替を行えます。「詳細設定」ページでは、各機能やモデル（英日混在・英訳・形態素解析器・読み補正・文脈考慮変換など）のオン／オフ、候補 1 ページの件数、ライブ変換の開始文字数や各種待ち時間、解析器／英訳モデルのアイドル解放時間、入力文字の診断ログ記録まで細かく調整できます。デスクトップ版ではさらに、候補ウィンドウの外観調整（Windows）・オン／オフ切替キーや英訳キーの変更・外部 TSV 辞書（自動再読み込み・前方一致予測対応）・辞書検索・候補の右クリック先頭固定（Windows）も用意しています。また、`こまんど` と単独で打って変換すると、ライブ変換・紛らわしい箇所の下線・予測変換をその場で切り替えられます。
+- **ローカル英訳（任意・翻訳モデル別途配置）**: ローカルの `setsuna-ja2en-v1` 翻訳モデルを配置すると（`[engine] translator_manifest`、Windows では `install.ps1 -Translator`、Android では `push-models.ps1 -Translator`）、入力・変換中の文を `F11`（Android は候補バーの英訳ボタン）でオフライン CPU 推論により英訳してそのまま確定できます（文単位分割・ビーム探索対応、デスクトップでは入力停止後に先読み英訳）。
 - **LLM による書き直し（任意・Windows / Linux）**: OpenAI（Sign in with ChatGPT / API キー）または OpenAI 互換 API を使い、変換時に自然な日本語へ整えた候補を先頭に出せます（有効時は入力モード表示が `直` になります）。パスワード欄や、URL・メール・パス・API キー・長い数字・機密語を含む文脈は送信しません。
 
 ## インストール
@@ -42,7 +43,7 @@ irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1 
 ```
 
 - リリース zip を展開して `install.cmd` を実行する手動導入もできます（Visual C++ ランタイム 14.44 以上がない場合は自動で入ります）。
-- 設定画面はタスクバーの「あ / A / 直」アイコンを右クリック →「設定...」から開けます。
+- 設定画面はタスクバーの入力モードアイコン（「あ / A / 直」など）を右クリック →「設定...」から開けます。
 - 更新時はシムが本体 DLL を差し替え旧エンジンも切り替えるため、起動中のアプリを再起動せずに反映されます。導入済みコンポーネントのパスは `%ProgramFiles%\setsuna-ime\installed.toml` で管理され（`config.toml` は書き換えません）、管理者権限アプリでも安全に動作します。
 - アンインストールは Windows の「設定 → アプリ（Setsuna Japanese IME）」または `%ProgramFiles%\setsuna-ime\uninstall.ps1` から行えます。
 
@@ -68,7 +69,7 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 
 ### Android（開発中）
 
-日本語 QWERTY キーボード（数字行付き）、フリック記号付き数字パッド、テキスト編集パネル、クリップボード履歴を備えています。
+日本語 QWERTY キーボード（数字行付き）、フリック記号付き数字パッド、テキスト編集パネル、クリップボード履歴、候補バーの英訳ボタン（翻訳モデル配置時）を備えています。
 
 1. リリース版の `setsuna-ime-<version>-android-arm64.apk`（現在はデバッグ鍵で署名）をインストールします。
 2. アプリを開き、「セットアップ」画面から変換モデル（読み補正モデルを含む）と辞書（読み辞書・形態素解析器）をダウンロードします。
@@ -79,17 +80,19 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 | 操作 | キー（既定） |
 |---|---|
 | IME オン／オフ | `半角/全角`、`Alt+半角/全角`、`` Alt+` ``、`` ` ``（Linux のみ）、`IME オン` / `IME オフ`（Windows のみ） |
+| 入力モード切替 | `カタカナ/ひらがな`、`無変換`、`英数` など（未確定文字を保持したまま切替） |
 | 全角スペース（未変換時） | `Shift+Space` |
 | 変換・候補選択 | `Space` / `↓` / `↑` / `PageUp` / `PageDown` / 数字キー |
 | 文節の移動・伸縮 | `←` / `→`（移動）、`Shift+←` / `Shift+→`（伸縮） |
 | 字種変換（全体／選択文節） | `F6` ひらがな、`F7` カタカナ、`F8` 半角カタカナ、`F9` 全角英数、`F10` 半角英数（`Ctrl+U/I/O/P/T` でも可） |
+| 英訳（翻訳モデル配置時） | `F11`（詳細設定で変更可、Android は候補バーの英訳ボタン） |
 | かなに戻す／キャンセル | `Esc`（1 回目でかなに戻し、2 回目で取り消し） |
 | 紛らわしい箇所の修正（ライブ変換中） | `Tab`（最初の箇所へ移り有力な別候補を選択、続けて押すと次の候補）、`Shift+Tab`（最後の箇所から） |
 | 予測候補を開く | 入力中に `↓` |
 | 学習取り消し／候補の非表示／予測削除 | 変換中または予測表示中に `Ctrl+Delete` |
 | 候補を先頭に固定／解除（Windows） | 候補ウィンドウで右クリック |
 
-オン／オフの切替キーは設定画面または `config.toml` から変更できます。設定ファイルは Windows では `%APPDATA%\setsuna-ime\config.toml`、Linux では `~/.config/setsuna-ime/config.toml` に置かれます。診断ログ（Windows: `%APPDATA%\setsuna-ime\tsf.log`、Linux: `~/.local/state/setsuna-ime/fcitx5.log`、4 MB ごとにローテーション）には既定で入力文字や変換結果を残さず、文字数のみを記録します（調査時に記録が必要な場合のみ `[diagnostics]` で `log_typed_text = true` を設定してください）。
+オン／オフの切替キーや英訳キーは設定画面または `config.toml` から変更できます。設定ファイルは Windows では `%APPDATA%\setsuna-ime\config.toml`、Linux では `~/.config/setsuna-ime/config.toml` に置かれます。診断ログ（Windows: `%APPDATA%\setsuna-ime\tsf.log`、Linux: `~/.local/state/setsuna-ime/fcitx5.log`、4 MB ごとにローテーション）には既定で入力文字や変換結果を残さず、文字数のみを記録します（調査時に記録が必要な場合のみ、設定画面の「詳細設定」または `config.toml` の `[diagnostics]` で `log_typed_text = true` を設定してください）。
 
 ## 公開モデルとベンチマーク
 
@@ -112,8 +115,8 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 | コンポーネント | 配布物 | ライセンス | サイズ | 役割 |
 |---|---|---|---:|---|
 | 読み補正モデル | [Nandina-v1.0-tiny](https://huggingface.co/esehe/Nandina-v1.0-tiny) | Apache-2.0 | 約 4 MB | 打ち間違いを含む読みを変換前に補正（しきい値は設定で調整可） |
-| 読み辞書 | `lexicon-v3.lexicon`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 28 MB | 誤変換の除外、2 位以下の並べ替え、同音語・単漢字の補完、漢字列の区切り判定 |
-| 形態素解析器 | `nid-ma-v2-600k-tb-packed`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 7 MB | 文節区切り・読み照合（ライブ変換の末尾保留・紛らわしい箇所の検出・文節編集） |
+| 読み辞書 | `lexicon-v6.lexicon`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 27 MB | 誤変換の除外、崩れた先頭候補の差し替え、2 位以下の並べ替え、同音語・複合語・単漢字の補完、漢字列の区切り判定 |
+| 形態素解析器 | `nid-ma-v2-600k-tb-packed`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 7 MB | 文節区切り・読み照合（ライブ変換の末尾保留・紛らわしい箇所の検出・文節編集・前の文ごとの変換） |
 
 ## ソースからのビルド
 
@@ -127,7 +130,7 @@ Rust（stable）があれば、モデルファイル未配置でも `cargo build
 
 - **Setsuna IME 本体**: MIT License（[LICENSE](LICENSE)）。`crates/tsf` の一部は karukan-tsf（MIT）を基にしています（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。
 - **外部コンポーネント**:
-  - [vibrato](https://github.com/daac-tools/vibrato)（MIT / Apache-2.0、`vendor/vibrato-packed` に辞書レイアウト変更を加えて同梱。詳細は [vendor/vibrato-packed/VENDORED.md](vendor/vibrato-packed/VENDORED.md)）
+  - [vibrato](https://github.com/daac-tools/vibrato)（MIT / Apache-2.0、`crates/vibrato-packed` に辞書レイアウト変更等を加えて同梱。詳細は [crates/vibrato-packed/VENDORED.md](crates/vibrato-packed/VENDORED.md)）
   - 英日混在入力モデル（[crates/ime-core/data/mixed/README.md](crates/ime-core/data/mixed/README.md)）: FineWeb2-edu-japanese / FineWeb 由来、ODC-By 1.0
   - その他の Rust クレート・辞書データ・配列プリセットの帰属は `Cargo.lock` および [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
 - **公開モデル・辞書**: 変換モデル（Cymbidium / Diphylleia）および読み補正モデル（Nandina）は Apache-2.0、配布辞書（[esehe/setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)）は CC BY-SA 4.0 です。モデルの重みおよび辞書ファイル本体はこのリポジトリに含まれません。

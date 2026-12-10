@@ -1,13 +1,10 @@
-//! Packed dictionaries (`vibrato-packed-zstd`, `vendor/vibrato-packed`): the
+//! Packed dictionaries (`vibrato-packed-zstd`, `crates/vibrato-packed`): the
 //! same lattice and costs as a vibrato one in a fraction of the memory, the
 //! words sorted by surface (no posting lists) and each word's features
 //! packed into a few ASCII chars that the manifest's codes read
 //! (`setsuna_artifact::PackedCodes`): one for the part of speech, then the
 //! reading, `=` (the surface in hiragana), `*` (none), `~` and the reading
 //! as it is, or one char a kana.
-//!
-//! [`build`] writes one from a trained analyzer's lexicon and connection
-//! costs, optionally with only the words a usage count ranks first.
 
 use anyhow::{ensure, Result};
 use setsuna_artifact::PackedCodes;

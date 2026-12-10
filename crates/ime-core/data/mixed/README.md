@@ -1,8 +1,9 @@
 # Mixed input model
 
 The model `setsuna_core::mixed` reads (`[frontend] mixed_model` points at
-this directory; the Windows installer copies it to
-`%ProgramFiles%\setsuna-ime\models\mixed`). It is counts only, with no text:
+this directory; installed to `%ProgramFiles%\setsuna-ime\models\mixed` on
+Windows, `/usr/lib/setsuna-ime/mixed` on Linux, and bundled in the Android APK
+and unpacked to `files/mixed`). It is counts only, with no text:
 
 - `kana.tsv` — `<n-gram>\t<count>`, n = 1..3, of hiragana readings: kana and
   `、。` as they are, a digit as `0`, any other char as `#`, an English word as

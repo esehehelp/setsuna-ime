@@ -3,8 +3,10 @@
 //! Drives a `setsuna_engine::EngineSession` from JSONL stdio (daemon mode)
 //! or a named pipe shared by every app of a Windows login (serve mode, the same
 //! lines). With `--analyzer`, the daemon also answers `analyze`
-//! requests (text -> words with their readings, `setsuna_analyzer`), so the
-//! one process a login shares holds the analyzer's dictionary once.
+//! requests (text -> words with their readings, `setsuna_analyzer`), and with
+//! `--translator`, `translate` / `pretranslate` requests (Japanese -> English,
+//! `setsuna_engine::translate`), so the one process a login shares holds their
+//! weights once.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;

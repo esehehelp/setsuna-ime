@@ -11,7 +11,7 @@
 #
 # Usage:
 #   pwsh -File crates/tsf/fetch-model.ps1
-#   pwsh -File crates/tsf/fetch-model.ps1 -Model Bletilla-v0.1-small
+#   pwsh -File crates/tsf/fetch-model.ps1 -Model Diphylleia-v1.0-flash
 #   pwsh -File crates/tsf/fetch-model.ps1 -CacheDir local/models/downloads
 #   pwsh -File crates/tsf/fetch-model.ps1 -Component lexicon
 

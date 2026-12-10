@@ -29,7 +29,7 @@
 //! The model files are counts: `kana.tsv` (`<n-gram>\t<count>`, n = 1..3,
 //! `^` a reading's start, `0` any digit, `#` any other character) and
 //! `latin.tsv` (`<word>\t<count in Japanese text>\t<count in English text>`),
-//! with `params.txt` (`name=value` lines) overriding [`MixedParams`]. The
+//! with `params.txt` (`name=value` lines) overriding `MixedParams`. The
 //! names dictionary (`<name as written>\t<weight>` lines, the weight in
 //! (0, 1], 1 for the best known) is a file of its own.
 

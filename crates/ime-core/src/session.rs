@@ -199,8 +199,8 @@ impl Session {
     }
 
     /// `configure`, converting through `client` from now on when given (the
-    /// last one's daemon exited): a new bridge, without the reranker and
-    /// rewriter of the old one, as on Windows.
+    /// last one's daemon exited): a new bridge, without the rewriter of the
+    /// old one, as on Windows.
     pub fn configure_with(&mut self, cfg: &Config, client: Option<Box<dyn EngineClient>>) {
         crate::diagnostics::set_log_typed_text(cfg.diagnostics.log_typed_text);
         match client {

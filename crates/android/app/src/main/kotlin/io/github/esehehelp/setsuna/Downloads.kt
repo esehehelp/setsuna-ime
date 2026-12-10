@@ -16,7 +16,7 @@ import java.security.MessageDigest
  * with the reading corrector the catalog pins as `corrector`
  * (models/corrector/<name>/), and the reading lexicon with the analyzer, that
  * crates/tsf/models.json pins (assets/models.json, build.ps1 puts it there):
- * one lexicon, the full one (28 MB packed; the partial one the model brought
+ * one lexicon, the full one (27 MB packed; the partial one the model brought
  * before went: two downloads offered a lexicon each). Each file is checked by its
  * size and SHA-256 and put where setsuna-core looks for it, the app's
  * files/models: converter/, lexicon/, analyzer/<name>/. The files arrive as
