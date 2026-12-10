@@ -26,7 +26,6 @@ autotests = false
 autobenches = false
 description = "Vibrato: viterbi-based accelerated tokenizer"
 homepage = "https://github.com/daac-tools/vibrato"
-readme = "README.md"
 keywords = [
     "japanese",
     "analyzer",
