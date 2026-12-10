@@ -123,14 +123,6 @@ impl CharProperty {
             .map(|id| u32::try_from(id).unwrap())
     }
 
-    #[cfg(feature = "train")]
-    #[inline(always)]
-    pub fn cate_str(&self, cate_id: u32) -> Option<&str> {
-        self.categories
-            .get(usize::from_u32(cate_id))
-            .map(|c| c.as_str())
-    }
-
     #[inline(always)]
     pub fn num_categories(&self) -> usize {
         self.categories.len()

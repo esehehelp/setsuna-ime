@@ -17,7 +17,7 @@
 //! built: the most that keep the file under 10 MB.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
@@ -25,47 +25,6 @@ use anyhow::{bail, Context, Result};
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["usage", manifest, texts, out] => {
-            let analyzer = setsuna_analyzer::Analyzer::from_manifest_path(Path::new(manifest))?;
-            let text = std::fs::read_to_string(texts).with_context(|| texts.to_string())?;
-            let t = Instant::now();
-            let n = setsuna_analyzer::packed::count_usage(
-                &analyzer,
-                text.lines().filter(|l| !l.trim().is_empty()),
-                Path::new(out),
-            )?;
-            eprintln!("{n} words -> {out} in {:.1} s", t.elapsed().as_secs_f64());
-        }
-        ["build", lex, unk, char_def, connection, features, out, ref rest @ ..] => {
-            let (usage, top) = match rest {
-                [] => (None, None),
-                [usage, top] => (
-                    Some(PathBuf::from(usage)),
-                    Some(top.parse().context("top")?),
-                ),
-                _ => bail!("build: <usage.tsv> and <top> go together"),
-            };
-            let t = Instant::now();
-            let built = setsuna_analyzer::packed::build(
-                &setsuna_analyzer::packed::BuildInput {
-                    lex: lex.into(),
-                    unk: unk.into(),
-                    char_def: char_def.into(),
-                    connection: connection.into(),
-                    features: features.split(',').map(String::from).collect(),
-                    usage,
-                    top,
-                },
-                Path::new(out),
-            )?;
-            eprintln!(
-                "{} words, {:.2} MB -> {} in {:.1} s",
-                built.words,
-                built.bytes as f64 / 1e6,
-                built.manifest.display(),
-                t.elapsed().as_secs_f64()
-            );
-        }
         ["analyze", manifest] => {
             let t = Instant::now();
             let analyzer = setsuna_analyzer::Analyzer::from_manifest_path(Path::new(manifest))?;
@@ -84,7 +43,7 @@ fn main() -> Result<()> {
                 out.write_all(b"\n")?;
             }
         }
-        _ => bail!("usage: analyzer analyze <manifest> | usage <manifest> <texts.txt> <out.tsv> | build <lex.csv> <unk.def> <char.def> <matrix.def | bigram dir> <features> <out dir> [<usage.tsv> <top>]"),
+        _ => bail!("usage: analyzer analyze <manifest>"),
     }
     Ok(())
 }

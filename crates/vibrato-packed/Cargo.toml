@@ -9,9 +9,6 @@
 # will likely look very different (and much more reasonable).
 # See Cargo.toml.orig for the original contents.
 
-# setsuna-ime: a workspace of its own, out of any it sits in (VENDORED.md)
-[workspace]
-
 [package]
 edition = "2021"
 rust-version = "1.88"
@@ -39,11 +36,6 @@ keywords = [
 categories = ["text-processing"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/daac-tools/vibrato"
-resolver = "1"
-
-[features]
-default = []
-train = ["rucrf"]
 
 [lib]
 name = "vibrato_packed"
@@ -74,10 +66,3 @@ version = "0.1.10"
 
 [dependencies.hashbrown]
 version = "0.12"
-
-[dependencies.regex]
-version = "1"
-
-[dependencies.rucrf]
-version = "0.3.3"
-optional = true

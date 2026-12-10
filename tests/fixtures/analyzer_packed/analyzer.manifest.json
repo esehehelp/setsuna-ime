@@ -1,0 +1,32 @@
+{
+  "analyze_defaults": {
+    "max_grouping_len": 24
+  },
+  "dictionary": {
+    "format": "vibrato-packed-zstd",
+    "path": "system.dic.zst"
+  },
+  "model_family": "lattice_crf",
+  "packed": {
+    "kana": "うきこせちにはょれん",
+    "pos": [
+      [
+        "助詞",
+        "係助詞"
+      ],
+      [
+        "名詞",
+        "一般"
+      ],
+      [
+        "名詞",
+        "数詞"
+      ],
+      [
+        "名詞",
+        "普通名詞"
+      ]
+    ]
+  },
+  "schema": "neo-ime-analyzer-export-v1"
+}

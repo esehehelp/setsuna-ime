@@ -274,55 +274,14 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn source(tag: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("setsuna-analyzer-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("matrix.def"),
-            "3 3\n0 0 0\n0 1 0\n0 2 0\n1 0 0\n1 1 500\n1 2 -100\n2 0 0\n2 1 -100\n2 2 500\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("lex3.csv"),
-            "今日,1,1,100,名詞,普通名詞,きょう\n\
-             今日,1,1,1500,名詞,普通名詞,こんにち\n\
-             は,2,2,50,助詞,係助詞,は\n\
-             晴れ,1,1,300,名詞,普通名詞,はれ\n\
-             ハレ,1,1,4000,名詞,普通名詞,はれ\n\
-             \"1,000\",1,1,200,名詞,数詞,せん\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("unk3.def"),
-            "DEFAULT,1,1,3000,名詞,一般,*\nKANJI,1,1,3000,名詞,一般,*\nHIRAGANA,1,1,3000,名詞,一般,*\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("char.def"),
-            "DEFAULT 0 1 0\nKANJI 0 0 2\nHIRAGANA 0 1 0\n0x3041..0x309F HIRAGANA\n0x4E00..0x9FFF KANJI\n",
-        )
-        .unwrap();
-        dir
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/analyzer_packed/analyzer.manifest.json")
     }
 
     #[test]
     fn the_typed_reading_and_the_text_before_steer_the_analysis() {
-        let src = source("steer");
-        let built = packed::build(
-            &packed::BuildInput {
-                lex: src.join("lex3.csv"),
-                unk: src.join("unk3.def"),
-                char_def: src.join("char.def"),
-                connection: src.join("matrix.def"),
-                features: ["pos1", "pos2", "reading"].map(String::from).to_vec(),
-                usage: None,
-                top: None,
-            },
-            &src.join("packed"),
-        )
-        .unwrap();
-        let a = Analyzer::from_manifest_path(&built.manifest).unwrap();
+        let a = Analyzer::from_manifest_path(&fixture()).unwrap();
         let first = |context: &str, text: &str, reading: Option<&str>| {
             a.analyze_in(context, text, reading)[0].reading.clone()
         };
@@ -360,24 +319,11 @@ mod tests {
             [("晴れ".into(), 0, 2)]
         );
         assert!(a.analyze_in("今日", "", Some("")).is_empty());
-        std::fs::remove_dir_all(&src).ok();
     }
 
     #[test]
     fn a_packed_dictionary_analyzes_with_readings() {
-        let src = source("packed");
-        let input = |top: Option<usize>, usage: Option<PathBuf>| packed::BuildInput {
-            lex: src.join("lex3.csv"),
-            unk: src.join("unk3.def"),
-            char_def: src.join("char.def"),
-            connection: src.join("matrix.def"),
-            features: ["pos1", "pos2", "reading"].map(String::from).to_vec(),
-            usage,
-            top,
-        };
-        let built = packed::build(&input(None, None), &src.join("packed")).unwrap();
-        assert_eq!(built.words, 6);
-        let a = Analyzer::from_manifest_path(&built.manifest).unwrap();
+        let a = Analyzer::from_manifest_path(&fixture()).unwrap();
         assert_eq!(a.config.max_grouping_len, MAX_GROUPING_LEN);
         let t = a.analyze("今日は晴れ");
         let words: Vec<(&str, Option<&str>, usize, usize)> = t
@@ -409,31 +355,5 @@ mod tests {
         assert_eq!(t[0].reading.as_deref(), Some("せん"));
         assert_eq!((t[0].pos.as_str(), t[0].pos2.as_str()), ("名詞", "数詞"));
         assert_eq!(t[2].reading.as_deref(), Some("はれ"));
-        std::fs::write(
-            src.join("usage.tsv"),
-            "晴れ\t名詞\t普通名詞\tはれ\t9\nは\t助詞\t係助詞\tは\t5\n",
-        )
-        .unwrap();
-        let built = packed::build(
-            &input(Some(2), Some(src.join("usage.tsv"))),
-            &src.join("top"),
-        )
-        .unwrap();
-        assert_eq!(built.words, 2);
-        let a = Analyzer::from_manifest_path(&built.manifest).unwrap();
-        let words: Vec<(String, Option<String>)> = a
-            .analyze("今日は晴れ")
-            .into_iter()
-            .map(|t| (t.surface, t.reading))
-            .collect();
-        assert_eq!(
-            words[1..],
-            [
-                ("は".into(), Some("は".into())),
-                ("晴れ".into(), Some("はれ".into()))
-            ]
-        );
-        assert_eq!(words[0].1, None);
-        std::fs::remove_dir_all(&src).ok();
     }
 }

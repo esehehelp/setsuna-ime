@@ -58,16 +58,6 @@ pub mod token;
 pub mod tokenizer;
 mod utils;
 
-#[cfg(feature = "train")]
-#[cfg_attr(docsrs, doc(cfg(feature = "train")))]
-pub mod mecab;
-
-#[cfg(feature = "train")]
-#[cfg_attr(docsrs, doc(cfg(feature = "train")))]
-pub mod trainer;
-
-#[cfg(all(test, feature = "train"))]
-mod test_utils;
 #[cfg(test)]
 mod tests;
 

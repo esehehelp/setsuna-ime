@@ -15,7 +15,9 @@ setsuna-artifact = { path = "../artifact" }
 anyhow.workspace = true
 serde.workspace = true
 # the packed dictionaries' layout (vendor/vibrato-packed/VENDORED.md)
-vibrato-packed = { path = "../../vendor/vibrato-packed", default-features = false }
-serde_json.workspace = true
+vibrato-packed = { path = "../vibrato-packed" }
 zstd = "0.13"
 unicode-normalization = "0.1"
+
+[dev-dependencies]
+serde_json.workspace = true
