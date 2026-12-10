@@ -106,6 +106,24 @@ impl Case {
     }
 }
 
+impl crate::score::Scored for Case {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn category(&self) -> &str {
+        &self.cat
+    }
+
+    fn answers(&self) -> Vec<&str> {
+        vec![self.truth()]
+    }
+
+    fn norm(text: &str) -> String {
+        text.to_ascii_lowercase()
+    }
+}
+
 /// What the bench cases (`--name-case`, `--no-sentence-case`), set once.
 static CASING: std::sync::OnceLock<mixed::Casing> = std::sync::OnceLock::new();
 
@@ -477,7 +495,7 @@ fn corpus_cases(path: &str, n: usize) -> Result<Vec<Case>> {
         if !(4..=40).contains(&len) {
             continue;
         }
-        let Some(typed) = crate::romaji::keys(&reading).ok() else {
+        let Some(typed) = setsuna_core::char_forms::keys(&reading).ok() else {
             continue;
         };
         if type_line(&typed, None, &Default::default()) != reading {
@@ -573,7 +591,7 @@ fn mixed_cases(path: &str, n: usize) -> Result<Vec<Case>> {
             continue;
         };
         let reading = line.reading;
-        let Some(typed) = crate::romaji::keys(&reading).ok() else {
+        let Some(typed) = setsuna_core::char_forms::keys(&reading).ok() else {
             skipped += 1;
             continue;
         };
@@ -581,7 +599,7 @@ fn mixed_cases(path: &str, n: usize) -> Result<Vec<Case>> {
             .split(is_kept)
             .filter(|run| !run.is_empty())
             .all(|run| {
-                crate::romaji::keys(run)
+                setsuna_core::char_forms::keys(run)
                     .ok()
                     .is_some_and(|r| type_line(&r, None, &Default::default()) == run)
             });
@@ -633,7 +651,7 @@ fn fused_boundary(reading: &str) -> bool {
             continue;
         }
         let rest: String = chars[i..].iter().take_while(|&&c| !is_kept(c)).collect();
-        let Some(first) = crate::romaji::keys(&rest)
+        let Some(first) = setsuna_core::char_forms::keys(&rest)
             .ok()
             .and_then(|r| r.chars().next())
         else {
@@ -1102,7 +1120,8 @@ fn objective(model: &MixedModel, cases: &[Case], typo_weight: f64) -> f64 {
                 scope.spawn(move || {
                     let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
                     for c in part {
-                        let ok = shown(model, &c.typed, c.before.as_deref()) == c.truth();
+                        let ok =
+                            crate::score::exact(c, &shown(model, &c.typed, c.before.as_deref()));
                         let e = counts.entry(c.cat.clone()).or_default();
                         e.0 += ok as usize;
                         e.1 += 1;
@@ -1179,26 +1198,17 @@ fn tune(model: &mut MixedModel, cases: &[Case], fixed: &[&str], typo_weight: f64
 }
 
 fn score(cases: &[Case], predictions: &[Prediction], show: usize) {
-    let actual: HashMap<&str, &str> = predictions
+    let actual: BTreeMap<String, String> = predictions
         .iter()
-        .map(|p| (p.id.as_str(), p.actual.as_str()))
+        .map(|p| (p.id.clone(), p.actual.clone()))
         .collect();
-    // per category: (pass, total, pass ignoring case)
-    let mut by_cat: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    let tally = crate::score::tally(cases, &actual);
     let mut failures: Vec<String> = Vec::new();
-    let mut missing = 0;
     for case in cases {
-        let Some(&got) = actual.get(case.id.as_str()) else {
-            missing += 1;
+        let Some(got) = actual.get(&case.id) else {
             continue;
         };
-        let entry = by_cat.entry(case.cat.as_str()).or_default();
-        entry.1 += 1;
-        entry.2 += (got.to_ascii_lowercase() == case.truth().to_ascii_lowercase()
-            || got == case.expected) as usize;
-        if got == case.truth() {
-            entry.0 += 1;
-        } else {
+        if !crate::score::exact(case, got) {
             let before = case
                 .before
                 .as_deref()
@@ -1211,24 +1221,21 @@ fn score(cases: &[Case], predictions: &[Prediction], show: usize) {
             ));
         }
     }
-    let (pass, total, pass_ci) = by_cat.values().fold((0, 0, 0), |(p, t, c), (cp, ct, cc)| {
-        (p + cp, t + ct, c + cc)
-    });
     println!("{:<22} {:>11} {:>7}  ignoring case", "", "", "");
     let pct = |p: usize, t: usize| 100.0 * p as f64 / t.max(1) as f64;
-    for (cat, &(p, t, c)) in &by_cat {
+    let all = crate::score::Tally::default();
+    let all = tally.get("all").unwrap_or(&all);
+    let cats = tally.iter().filter(|(cat, _)| *cat != "all");
+    for (cat, t) in cats.chain([(&"all".to_string(), all)]) {
         println!(
-            "{cat:<22} {p:>5}/{t:<5} {:>6.1}%  {:>6.1}%",
-            pct(p, t),
-            pct(c, t)
+            "{cat:<22} {:>5}/{:<5} {:>6.1}%  {:>6.1}%",
+            t.exact,
+            t.n,
+            pct(t.exact, t.n),
+            pct(t.right, t.n)
         );
     }
-    println!(
-        "{:<22} {pass:>5}/{total:<5} {:>6.1}%  {:>6.1}%",
-        "all",
-        pct(pass, total),
-        pct(pass_ci, total)
-    );
+    let missing = cases.len() - all.n;
     if missing > 0 {
         println!("{missing} cases have no prediction");
     }
@@ -1294,7 +1301,7 @@ mod tests {
             .filter(|c| !FAILING.contains(&c.typed.as_str()))
             .filter_map(|c| {
                 let got = type_line(&c.typed, c.before.as_deref(), &frontend);
-                (got != c.truth())
+                (!crate::score::exact(c, &got))
                     .then(|| format!("[{}] {} -> {got} ({})", c.cat, c.typed, c.truth()))
             })
             .collect();

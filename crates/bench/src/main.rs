@@ -4,7 +4,6 @@
 
 mod harness;
 mod mixed;
-mod romaji;
 mod score;
 mod set;
 #[cfg(windows)]
@@ -129,7 +128,8 @@ fn main() -> Result<()> {
         Cmd::Keys { reading } => {
             println!(
                 "{}",
-                romaji::keys(&reading).map_err(|c| anyhow::anyhow!("cannot type {c:?}"))?
+                setsuna_core::char_forms::keys(&reading)
+                    .map_err(|c| anyhow::anyhow!("cannot type {c:?}"))?
             );
         }
         Cmd::Check { sets, analyze } => check(&sets, analyze)?,
@@ -480,7 +480,7 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
             println!("{}: duplicate id", r.id);
             bad += 1;
         }
-        if let Err(c) = romaji::keys(&r.reading) {
+        if let Err(c) = setsuna_core::char_forms::keys(&r.reading) {
             println!("{}: cannot type {c:?} in {}", r.id, r.reading);
             bad += 1;
         }

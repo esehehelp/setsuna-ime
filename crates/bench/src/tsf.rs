@@ -940,7 +940,7 @@ pub fn run(args: Args) -> Result<()> {
         let (mut burst, mut space_first, mut space_last) = (Vec::new(), Vec::new(), Vec::new());
         let t0 = Instant::now();
         for (n, row) in rows.iter().enumerate() {
-            let keys = crate::romaji::keys(&row.reading)
+            let keys = setsuna_core::char_forms::keys(&row.reading)
                 .map_err(|c| anyhow::anyhow!("{}: cannot type {c:?}", row.id))?;
             let mut tries = 0;
             let (f, s1, s2a, s2) = loop {
@@ -1040,7 +1040,7 @@ pub fn run(args: Args) -> Result<()> {
             let step = (rows.len() / args.latency_rows).max(1);
             let pause = Duration::from_millis(args.latency_quiet_ms);
             for row in rows.iter().step_by(step).take(args.latency_rows) {
-                let keys = crate::romaji::keys(&row.reading).unwrap_or_default();
+                let keys = setsuna_core::char_forms::keys(&row.reading).unwrap_or_default();
                 let mut tries = 0;
                 let got = loop {
                     let f = new_field(top, rich, &row.context)?;

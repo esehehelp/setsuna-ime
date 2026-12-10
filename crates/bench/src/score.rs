@@ -10,6 +10,35 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::set::Row;
 
+pub trait Scored {
+    fn id(&self) -> &str;
+    fn category(&self) -> &str;
+    fn answers(&self) -> Vec<&str>;
+    fn norm(text: &str) -> String;
+}
+
+impl Scored for Row {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn category(&self) -> &str {
+        &self.category
+    }
+
+    fn answers(&self) -> Vec<&str> {
+        self.answers.iter().map(String::as_str).collect()
+    }
+
+    fn norm(text: &str) -> String {
+        norm(text)
+    }
+}
+
+pub fn exact<T: Scored>(row: &T, output: &str) -> bool {
+    row.answers().contains(&output)
+}
+
 pub fn norm(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -39,11 +68,11 @@ fn distance(a: &[char], b: &[char]) -> usize {
 }
 
 /// Whether `output` is right for `row`, and its CER.
-pub fn judge(row: &Row, output: &str) -> (bool, f64) {
-    let o: Vec<char> = norm(output).chars().collect();
+pub fn judge<T: Scored>(row: &T, output: &str) -> (bool, f64) {
+    let o: Vec<char> = T::norm(output).chars().collect();
     let mut best = f64::INFINITY;
-    for a in &row.answers {
-        let a: Vec<char> = norm(a).chars().collect();
+    for a in row.answers() {
+        let a: Vec<char> = T::norm(a).chars().collect();
         let d = distance(&o, &a) as f64 / a.len().max(1) as f64;
         best = best.min(d);
     }
@@ -62,21 +91,23 @@ pub fn percentile(v: &mut [f64], p: f64) -> f64 {
 #[derive(Default)]
 pub struct Tally {
     pub n: usize,
+    pub exact: usize,
     pub right: usize,
     pub cer: f64,
 }
 
 /// Per category and over all: rows, right, summed CER; `outputs` by row id.
-pub fn tally(rows: &[Row], outputs: &BTreeMap<String, String>) -> BTreeMap<String, Tally> {
+pub fn tally<T: Scored>(rows: &[T], outputs: &BTreeMap<String, String>) -> BTreeMap<String, Tally> {
     let mut t: BTreeMap<String, Tally> = BTreeMap::new();
     for row in rows {
-        let Some(out) = outputs.get(&row.id) else {
+        let Some(out) = outputs.get(row.id()) else {
             continue;
         };
         let (ok, cer) = judge(row, out);
-        for key in [row.category.as_str(), "all"] {
+        for key in [row.category(), "all"] {
             let e = t.entry(key.to_string()).or_default();
             e.n += 1;
+            e.exact += usize::from(exact(row, out));
             e.right += usize::from(ok);
             e.cer += cer;
         }

@@ -265,7 +265,7 @@ impl Harness {
     }
 
     pub fn check_row(&mut self, row: &Row) -> Result<Option<serde_json::Value>> {
-        let Ok(keys) = crate::romaji::keys(&row.reading) else {
+        let Ok(keys) = setsuna_core::char_forms::keys(&row.reading) else {
             return Ok(None);
         };
         let mut out = String::new();
@@ -327,7 +327,7 @@ impl Harness {
     ) -> Result<Vec<Typed>> {
         let mut done = Vec::new();
         for row in rows.iter().take(self.opts.limit) {
-            let keys = match crate::romaji::keys(&row.reading) {
+            let keys = match setsuna_core::char_forms::keys(&row.reading) {
                 Ok(keys) => keys,
                 Err(c) => {
                     eprintln!("{}: cannot type {c:?}, left out", row.id);
