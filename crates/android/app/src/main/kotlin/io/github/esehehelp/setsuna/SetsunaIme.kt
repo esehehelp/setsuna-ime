@@ -205,8 +205,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
         field = fieldOf(attribute)
         // a field of no personalized learning is one whatever its kind (an email field marked so
         // too); an e-mail address's, private to the IME, still offers the clipboard
-        secret = isPassword(attribute) ||
-            (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        secret = (attribute.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         // the field's text before the caret comes with it (API 30): nothing to ask the app;
         // never read from a password, a private field or another the IME leaves alone
         before = if (Build.VERSION.SDK_INT >= 30 && field == Native.FIELD_NORMAL) {
@@ -262,9 +261,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
 
     private fun onTool(tool: CandidateBar.Tool) {
         when (tool) {
-            // no clipboard history in a password or a private field
-            CandidateBar.Tool.CLIPBOARD -> if (!secret) showPanel(if (open == tool) null else tool)
-            CandidateBar.Tool.EDIT -> showPanel(if (open == tool) null else tool)
+            CandidateBar.Tool.CLIPBOARD, CandidateBar.Tool.EDIT -> showPanel(if (open == tool) null else tool)
             CandidateBar.Tool.TRANSLATE -> {
                 if (!hasTranslator || !composing) return
                 if (open != null) showPanel(null)
@@ -274,7 +271,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
                     render()
                 }
             }
-            CandidateBar.Tool.PASTE_RECENT -> if (!secret) clips.recent(recentMs)?.let { paste(it.text) }
+            CandidateBar.Tool.PASTE_RECENT -> clips.recent(recentMs)?.let { paste(it.text) }
             CandidateBar.Tool.SETTINGS -> {
                 showPanel(null)
                 startActivity(
@@ -301,7 +298,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
     /** The chip for what was just copied, while it is recent. */
     private fun showRecent() {
         main.removeCallbacks(refreshRecent)
-        val recent = if (open == null && !secret) clips.recent(recentMs) else null
+        val recent = if (open == null) clips.recent(recentMs) else null
         bar?.setRecent(recent?.text)
         if (recent != null) {
             main.postDelayed(refreshRecent, recentMs - (System.currentTimeMillis() - recent.time) + 50)
