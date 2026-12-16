@@ -181,8 +181,10 @@ if ($manifest.schema -ne 'neo-ime-ctc-nat-export-v1' -or $manifest.proposal.prec
 $manifestDir = Split-Path -Parent $variant.manifest
 $artifacts = @($manifest.proposal.native.path, $manifest.vocab)
 if ($manifest.input_vocab) { $artifacts += @($manifest.input_vocab) }
+if ($manifest.crf) { $artifacts += @($manifest.crf.path) }
 if ($manifest.ar_decoder) { $artifacts += @($manifest.ar_decoder.native.path) }
 if ($manifest.corrector) { $artifacts += @($manifest.corrector.proposal.native.path) }
+if ($manifest.reranker) { $artifacts += @($manifest.reranker.native.path, $manifest.reranker.vocab) }
 $artifacts = @($artifacts | Where-Object { $_ } | Select-Object -Unique)
 $relativeFiles = @($artifacts | ForEach-Object {
     Assert-ArtifactPath $_

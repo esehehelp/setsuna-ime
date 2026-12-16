@@ -30,6 +30,7 @@
 use std::cell::RefCell;
 use std::cmp::Ordering;
 
+use crate::pipeline::crf::CrfTables;
 use crate::pipeline::proposal::{FrameLogProbs, ProposalOutput};
 
 const NEG_INF: f32 = f32::NEG_INFINITY;
@@ -491,7 +492,7 @@ impl BeamScratch {
     /// token its own), its score that path's. These are distinct prefixes; when more than `beam_width`, a new
     /// prefix whose path scores below the `beam_width`-th largest of them ranks below at least `beam_width`
     /// others whatever else merges, so the cut drops it: it is not built. The paths kept merge in the same order.
-    fn step_plain(&mut self, frame: &Frame, beam_width: usize) {
+    fn step_plain(&mut self, frame: &Frame, beam_width: usize, crf: Option<&CrfTables>) {
         let Self {
             trie,
             frame_list,
@@ -502,6 +503,7 @@ impl BeamScratch {
             bounds,
             ..
         } = self;
+        let transition = |last: Option<u32>, c: u32| -> f32 { crf.map_or(0.0, |t| t.log_psi(last, c)) };
         let candidates = frame.candidates;
         let n = beam.len();
         let mark = frame.mark;
@@ -546,7 +548,7 @@ impl BeamScratch {
                     if c == frame.blank_id {
                         continue;
                     }
-                    let psi = 0.0f32;
+                    let psi = transition(last, c);
                     if last == Some(c) {
                         own = own.max(pnb + c_logp);
                     }
@@ -586,7 +588,7 @@ impl BeamScratch {
                 if c == frame.blank_id {
                     continue;
                 }
-                let psi = 0.0f32;
+                let psi = transition(last, c);
                 // (a bound means the lists were made)
                 if thr > NEG_INF
                     && !child_tokens[child_start[i] as usize..child_start[i + 1] as usize]
@@ -909,8 +911,19 @@ pub fn prefix_beam_search(
     beam_width: usize,
     top_k_per_step: usize,
 ) -> Vec<BeamHypothesis> {
+    prefix_beam_search_crf(steps, blank_id, beam_width, top_k_per_step, None)
+}
+
+/// [`prefix_beam_search`] with optional CTC-CRF transition potentials.
+pub fn prefix_beam_search_crf(
+    steps: &[FrameLogProbs],
+    blank_id: u32,
+    beam_width: usize,
+    top_k_per_step: usize,
+    crf: Option<&CrfTables>,
+) -> Vec<BeamHypothesis> {
     let search = |scratch: &mut BeamScratch| {
-        prefix_beam_search_with_scratch(steps, blank_id, beam_width, top_k_per_step, scratch)
+        prefix_beam_search_with_scratch_crf(steps, blank_id, beam_width, top_k_per_step, crf, scratch)
     };
     let on_thread = SCRATCH.try_with(|cell| {
         let mut scratch = cell.try_borrow_mut().ok()?;
@@ -964,20 +977,43 @@ pub fn prefix_beam_search_with_scratch(
     top_k_per_step: usize,
     scratch: &mut BeamScratch,
 ) -> Vec<BeamHypothesis> {
+    prefix_beam_search_with_scratch_crf(steps, blank_id, beam_width, top_k_per_step, None, scratch)
+}
+
+/// [`prefix_beam_search_with_scratch`] with optional CTC-CRF transition potentials.
+pub fn prefix_beam_search_with_scratch_crf(
+    steps: &[FrameLogProbs],
+    blank_id: u32,
+    beam_width: usize,
+    top_k_per_step: usize,
+    crf: Option<&CrfTables>,
+    scratch: &mut BeamScratch,
+) -> Vec<BeamHypothesis> {
     assert!(beam_width > 0, "beam_width must be positive");
     let top_k = top_k_per_step.max(1);
     scratch.start();
     for (t, step) in steps.iter().enumerate() {
+        let candidates = &step.top[..top_k.min(step.top.len())];
+        // A fixed-blank prefix frame (e.g. skipped pre-SEP context frames in reading-only CTC)
+        // is an exact identity on the initial empty beam state.
+        if candidates.is_empty()
+            && step.blank == 0.0
+            && scratch.beam.len() == 1
+            && scratch.beam[0].node == 0
+            && scratch.beam[0].pnb == NEG_INF
+        {
+            continue;
+        }
         let frame = Frame {
             mark: t as u32 + 1,
             index: t as u32,
-            candidates: &step.top[..top_k.min(step.top.len())],
+            candidates,
             blank: step.blank,
             blank_id,
         };
         scratch.next.clear();
-        if !scratch.step_ordered(&frame, beam_width) {
-            scratch.step_plain(&frame, beam_width);
+        if crf.is_some() || !scratch.step_ordered(&frame, beam_width) {
+            scratch.step_plain(&frame, beam_width, crf);
         }
         scratch.cut(beam_width);
     }
@@ -1029,10 +1065,21 @@ pub fn hypotheses(
     beam_width: usize,
     top_k_per_step: usize,
 ) -> Vec<BeamHypothesis> {
+    hypotheses_crf(proposal, blank_id, beam_width, top_k_per_step, None)
+}
+
+/// [`hypotheses`] with optional CTC-CRF transition potentials.
+pub fn hypotheses_crf(
+    proposal: &ProposalOutput,
+    blank_id: u32,
+    beam_width: usize,
+    top_k_per_step: usize,
+    crf: Option<&CrfTables>,
+) -> Vec<BeamHypothesis> {
     if beam_width <= 1 {
         greedy_hypothesis(proposal, blank_id)
     } else {
-        prefix_beam_search(&proposal.steps, blank_id, beam_width, top_k_per_step)
+        prefix_beam_search_crf(&proposal.steps, blank_id, beam_width, top_k_per_step, crf)
     }
 }
 
@@ -2074,5 +2121,87 @@ mod tests {
                 assert_eq!(top, want, "width {width} of {n}");
             }
         }
+    }
+
+    #[test]
+    fn leading_fixed_blank_frames_preserve_scores_and_shift_frames() {
+        let blank_id = 0u32;
+        let active = vec![
+            FrameLogProbs {
+                top: vec![(1, -0.1), (2, -2.5)],
+                blank: -3.0,
+            },
+            FrameLogProbs {
+                top: vec![(2, -0.2), (1, -2.0)],
+                blank: -2.8,
+            },
+            FrameLogProbs {
+                top: vec![(1, -0.3), (2, -2.2)],
+                blank: -2.0,
+            },
+        ];
+        let mut padded = vec![
+            FrameLogProbs {
+                top: Vec::new(),
+                blank: 0.0,
+            },
+            FrameLogProbs {
+                top: Vec::new(),
+                blank: 0.0,
+            },
+            FrameLogProbs {
+                top: Vec::new(),
+                blank: 0.0,
+            },
+        ];
+        padded.extend(active.clone());
+        let h_active = prefix_beam_search_crf(&active, blank_id, 5, 4, None);
+        let h_padded = prefix_beam_search_crf(&padded, blank_id, 5, 4, None);
+        assert_eq!(h_active.len(), h_padded.len());
+        for (a, p) in h_active.iter().zip(&h_padded) {
+            assert_eq!(a.tokens, p.tokens);
+            assert!((a.score - p.score).abs() < 1e-6);
+            let shifted: Vec<u32> = a.frames.iter().map(|&f| f + 3).collect();
+            assert_eq!(p.frames, shifted);
+        }
+    }
+
+    #[test]
+    fn crf_transitions_rerank_beam_hypotheses() {
+        let blank_id = 0u32;
+        let steps = vec![
+            FrameLogProbs {
+                top: vec![(1, -0.5), (2, -0.6)],
+                blank: -4.0,
+            },
+            FrameLogProbs {
+                top: vec![(2, -0.5), (1, -0.6)],
+                blank: -4.0,
+            },
+        ];
+        // Without CRF, [1, 2] beats [2, 1] (-1.0 vs -1.2).
+        let base = prefix_beam_search_crf(&steps, blank_id, 6, 4, None);
+        assert_eq!(base[0].tokens, vec![1, 2]);
+        // Build a rank-2 CRF favoring BOS->2 and 2->1 strongly over BOS->1 and 1->2.
+        // vocab=3 (0=blank, 1, 2); a is (4 x 2), b is (3 x 2)
+        let a = [
+            0.0, 0.0, // token 0
+            -2.0, -2.0, // token 1 -> anything penalized
+            2.0, 2.0, // token 2 -> anything boosted
+            -1.0, 2.0, // BOS (row 3): slot 1 high
+        ];
+        let b = [
+            0.0, 0.0, // token 0
+            2.0, -1.0, // token 1: slot 0 high
+            -2.0, 2.0, // token 2: slot 1 high
+        ];
+        let crf = CrfTables::from_tables(&a, &b, 2, 3);
+        let with_crf = prefix_beam_search_crf(&steps, blank_id, 6, 4, Some(&crf));
+        assert_eq!(with_crf[0].tokens, vec![2, 1]);
+        // Verify exact score difference: log_psi(None, 2) + log_psi(2, 1)
+        let b21 = base.iter().find(|h| h.tokens == vec![2, 1]).unwrap();
+        let c21 = with_crf.iter().find(|h| h.tokens == vec![2, 1]).unwrap();
+        let expected_delta = crf.log_psi(None, 2) + crf.log_psi(Some(2), 1);
+        assert!(((c21.score - b21.score) - expected_delta).abs() < 1e-4);
     }
 }

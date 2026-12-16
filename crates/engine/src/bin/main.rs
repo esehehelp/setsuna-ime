@@ -125,7 +125,9 @@ fn build_session(args: &EngineArgs) -> Result<EngineSession> {
     let effective = serde_json::json!({
         "manifest": manifest.manifest_path,
         "encoder": manifest.proposal_native_path,
+        "crf": manifest.crf.as_ref().map(|(p, _)| p),
         "ar_step": manifest.ar_decoder.as_ref().map(|a| &a.native_path),
+        "reranker": manifest.reranker.as_ref().map(|r| &r.native_path),
         "corrector": session.corrector().map(|c| c.0),
         "corrector_threshold": session.corrector().map(|c| c.1).filter(|t| t.is_finite()),
         "vocab": manifest.vocab_path,
@@ -135,6 +137,7 @@ fn build_session(args: &EngineArgs) -> Result<EngineSession> {
         "max_context": cfg.max_context,
         "vocab_blacklist": cfg.vocab_blacklist,
         "symbol_token": cfg.symbol_token,
+        "symbol_rule": cfg.symbol_rule.name(),
     });
     eprintln!("[engine] effective {effective}");
     Ok(session)

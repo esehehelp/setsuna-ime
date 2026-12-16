@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
+use setsuna_artifact::SymbolRule;
 
 use crate::candidate::{Candidate, CandidateSource};
 use crate::pipeline::symtoken;
@@ -113,6 +114,24 @@ pub fn split_with_tokens(
     symbol_runs: bool,
     token_len: impl Fn(char) -> usize,
 ) -> Result<Vec<String>> {
+    split_with_tokens_by(
+        reading,
+        max_chars,
+        max_tokens,
+        symbol_runs,
+        SymbolRule::V2,
+        token_len,
+    )
+}
+
+pub fn split_with_tokens_by(
+    reading: &str,
+    max_chars: usize,
+    max_tokens: usize,
+    symbol_runs: bool,
+    symbol_rule: SymbolRule,
+    token_len: impl Fn(char) -> usize,
+) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for chunk in split(reading, max_chars) {
         // Runs as each chunk is tokenized on its own.
@@ -120,9 +139,9 @@ pub fn split_with_tokens(
         let mut text = String::new();
         let mut used = 0;
         for (i, &c) in chars.iter().enumerate() {
-            let n = if !(symbol_runs && symtoken::is_symbol_at(&chars, i)) {
-                token_len(c)
-            } else if i > 0 && symtoken::is_symbol_at(&chars, i - 1) {
+            let n = if !(symbol_runs && symtoken::is_symbol_at_by(&chars, i, symbol_rule)) {
+                token_len(symtoken::folded(c, symbol_rule))
+            } else if i > 0 && symtoken::is_symbol_at_by(&chars, i - 1, symbol_rule) {
                 0
             } else {
                 token_len(symtoken::SYMBOL_TOKEN)

@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use setsuna_artifact::SymbolRule;
+
 use crate::candidate::Candidate;
 
 /// The token a run of symbols becomes.
@@ -60,6 +62,35 @@ pub fn is_symbol_at(chars: &[char], i: usize) -> bool {
     is_symbol(c)
 }
 
+pub fn folded(c: char, rule: SymbolRule) -> char {
+    if rule == SymbolRule::V2 {
+        return c;
+    }
+    match c {
+        '！' => '!',
+        '？' => '?',
+        '（' => '(',
+        '）' => ')',
+        '［' => '[',
+        '］' => ']',
+        '｛' => '{',
+        '｝' => '}',
+        _ => c,
+    }
+}
+
+pub fn is_symbol_at_by(chars: &[char], i: usize, rule: SymbolRule) -> bool {
+    if rule == SymbolRule::V3
+        && matches!(
+            folded(chars[i], rule),
+            '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}'
+        )
+    {
+        return false;
+    }
+    is_symbol_at(chars, i)
+}
+
 /// A reading with every run of symbols as one [`SYMBOL_TOKEN`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tokenized {
@@ -76,6 +107,10 @@ pub struct Tokenized {
 
 /// `reading` with every run of symbols as one [`SYMBOL_TOKEN`], and the runs.
 pub fn tokenize(reading: &str) -> Tokenized {
+    tokenize_by(reading, SymbolRule::V2)
+}
+
+pub fn tokenize_by(reading: &str, rule: SymbolRule) -> Tokenized {
     let chars: Vec<char> = reading.chars().collect();
     let mut out = Tokenized {
         text: String::with_capacity(reading.len()),
@@ -84,10 +119,10 @@ pub fn tokenize(reading: &str) -> Tokenized {
         run_starts: Vec::new(),
     };
     for (i, &c) in chars.iter().enumerate() {
-        if !is_symbol_at(&chars, i) {
-            out.text.push(c);
+        if !is_symbol_at_by(&chars, i, rule) {
+            out.text.push(folded(c, rule));
             out.origin.push(i as u32);
-        } else if i > 0 && is_symbol_at(&chars, i - 1) {
+        } else if i > 0 && is_symbol_at_by(&chars, i - 1, rule) {
             out.runs.last_mut().expect("a run is open").push(c);
         } else {
             out.text.push(SYMBOL_TOKEN);
@@ -197,6 +232,38 @@ mod tests {
 
     fn runs(r: &[&str]) -> Vec<String> {
         r.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn rule_v3_keeps_brackets_and_marks_and_folds_their_full_width_forms() {
+        let t = tokenize_by("価格は1,000円（税込）です！", SymbolRule::V3);
+        assert_eq!(
+            (t.text.as_str(), t.runs.len()),
+            ("価格は1,000円(税込)です!", 0)
+        );
+        let t = tokenize_by("[注]100%{a}?～", SymbolRule::V3);
+        assert_eq!(
+            (t.text, t.runs),
+            ("[注]100◇{a}?◇".to_string(), runs(&["%", "～"]))
+        );
+        assert_eq!(
+            tokenize_by("あ%（い）", SymbolRule::V3).restore("亜◇(胃)"),
+            "亜%(胃)"
+        );
+        assert_eq!(
+            tokenize_by("価格(税込)", SymbolRule::V2),
+            tokenize("価格(税込)")
+        );
+        assert_eq!(tokenize("価格（税込）").text, "価格◇税込◇");
+        assert_eq!("v3".parse::<SymbolRule>(), Ok(SymbolRule::V3));
+        assert!("v4".parse::<SymbolRule>().is_err());
+        let d: setsuna_artifact::DecodeDefaults =
+            serde_json::from_str(r#"{"symbol_token":true,"symbol_rule":"v3"}"#).unwrap();
+        assert_eq!(d.symbol_rule, Some(SymbolRule::V3));
+        assert!(
+            serde_json::from_str::<setsuna_artifact::DecodeDefaults>(r#"{"symbol_rule":"v4"}"#)
+                .is_err()
+        );
     }
 
     #[test]

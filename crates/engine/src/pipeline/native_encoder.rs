@@ -28,7 +28,9 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 
-use crate::group_q::{group_moe, GroupMoe, GroupMoeScratch, GroupScratch, GroupWeights};
+use crate::group_q::{
+    group_moe_g, nibbles_from_dense, GroupMoe, GroupMoeScratch, GroupScratch, GroupWeights,
+};
 use crate::moe_op::{
     detect_isa, gelu_slice, gemm_u8i8_f32, gemm_u8i8_reduce_cols_into, merge_partial_reduce_slices,
     Epilogue, FrameReduction, Isa, MoeWeights, Packed, PartialFrameReduce,
@@ -83,6 +85,23 @@ pub struct EncoderConfig {
     /// Unset: the whole vocabulary. Below it the embedding is "own" (the cut head cannot be the input rows).
     #[serde(default)]
     pub head_rows: Option<usize>,
+    /// Dense bit-packed Linear codes (1..=4 bits, LSB-first stream in LinearQ4G block order); unset: legacy nibbles.
+    #[serde(default)]
+    pub linear_bits: Option<usize>,
+    /// CTC output frames: None or `"all"` (every frame), or `"reading"` (from the first `[SEP]` on; earlier frames
+    /// fixed to blank, skipping head quantization and GEMM on them).
+    #[serde(default)]
+    pub ctc_frames: Option<String>,
+}
+
+/// Low-bit PLE table encoding: per-row packed codes, per-row scale, per-slot codebook.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PleLowBitConfig {
+    /// Bits per component (1..=4).
+    pub bits: usize,
+    /// Bits per row scale: 8 (log2 at 1/8 steps, stored as u8 = idx + 192) or 16 (little-endian bfloat16 bytes).
+    pub scale_bits: usize,
 }
 
 /// The per-layer PLE: the hash of every slot (an n-gram order and a head), the table, and per layer a gate and a
@@ -105,6 +124,18 @@ pub struct PleConfig {
     pub salts: Vec<u64>,
     /// the table's rows
     pub rows: usize,
+    /// None or `"all"` (whole input), or `"reading"` (positions strictly after the first `[SEP]`).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// Low-bit stored PLE table (`ple.table.codes`, `ple.table.scales`, `ple.table.codebooks`); unset: 8-bit table.
+    #[serde(default)]
+    pub lowbit: Option<PleLowBitConfig>,
+    /// How slot rows combine: None or `"sum"` (`dim` wide), or `"concat_orders"` (slots / heads x `dim` wide).
+    #[serde(default)]
+    pub readout: Option<String>,
+    /// Slots summed per order under `"concat_orders"`; unset otherwise.
+    #[serde(default)]
+    pub heads: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
@@ -114,6 +145,9 @@ pub struct MoeConfig {
     pub layers: Vec<usize>,
     pub experts: usize,
     pub top_k: usize,
+    /// Dense bit-packed expert codes (1..=4 bits); unset: legacy nibbles `(E, groups, out, g / 2)`.
+    #[serde(default)]
+    pub bits: Option<usize>,
 }
 
 /// The NAT decoder on the encoder's frames (pre-norm; `decoder.*`).
@@ -277,17 +311,54 @@ struct Q4g {
 }
 
 impl Q4g {
-    fn load(w: &Weights, name: &str, bias: bool) -> Result<Self> {
-        let (codes, shape) = w.u8_any(&format!("{name}.w"))?;
-        anyhow::ensure!(
-            shape.len() == 3,
-            "{name}.w is {shape:?}, expected (K / g, N, g / 2)"
-        );
-        let (groups, n, g) = (shape[0], shape[1], shape[2] * 2);
+    fn load(
+        w: &Weights,
+        name: &str,
+        bias: bool,
+        dense_bits: Option<usize>,
+        k_expected: Option<usize>,
+    ) -> Result<Self> {
+        let (raw, shape) = w.u8_any(&format!("{name}.w"))?;
+        let unpacked;
+        let (codes, n, groups, g): (&[u8], usize, usize, usize) = match shape {
+            [groups, n, half_g] => {
+                let (groups, n, g) = (*groups, *n, *half_g * 2);
+                if let Some(ke) = k_expected {
+                    anyhow::ensure!(
+                        groups * g == ke,
+                        "{name}.w has K {}, expected {ke}",
+                        groups * g
+                    );
+                }
+                (raw, n, groups, g)
+            }
+            [_packed_len] => {
+                let bits = dense_bits.with_context(|| {
+                    format!("{name}.w is 1-D dense without config linear_bits")
+                })?;
+                let k = k_expected
+                    .with_context(|| format!("{name}.w is 1-D dense without known K"))?;
+                let (_, sshape) = w.f32_any(&format!("{name}.scales"))?;
+                anyhow::ensure!(
+                    sshape.len() == 2,
+                    "{name}.scales is {sshape:?}, expected (N, K / g)"
+                );
+                let (n, groups) = (sshape[0], sshape[1]);
+                anyhow::ensure!(
+                    groups > 0 && k % groups == 0,
+                    "{name}: K {k} not divisible by {groups} groups"
+                );
+                let g = k / groups;
+                unpacked = nibbles_from_dense(raw, bits, n * k)
+                    .map_err(|m| anyhow::anyhow!("{name}.w: {m}"))?;
+                (&unpacked, n, groups, g)
+            }
+            _ => anyhow::bail!("{name}.w is {shape:?}, expected (K / g, N, g / 2) or 1-D dense"),
+        };
         let scales = w.f32(&format!("{name}.scales"), &[n, groups])?;
-        let zeros = w.f32(&format!("{name}.zeros"), &[n, groups])?;
+        let zeros = w.zeros_f32(&format!("{name}.zeros"), &[n, groups])?;
         // the weights keep their own copy of the codes
-        let gw = GroupWeights::in_place(codes, scales, zeros, n, groups * g, g)
+        let gw = GroupWeights::in_place(codes, scales, &zeros, n, groups * g, g)
             .map_err(|m| anyhow::anyhow!("{name}: {m}"))?;
         let bias = if bias {
             Some(w.f32(&format!("{name}.bias"), &[n])?.to_vec())
@@ -565,11 +636,19 @@ enum Linear {
 }
 
 impl Linear {
-    fn load(isa: Isa, int8: bool, w: &Weights, name: &str, bias: bool) -> Result<Self> {
+    fn load(
+        isa: Isa,
+        int8: bool,
+        dense_bits: Option<usize>,
+        k_expected: Option<usize>,
+        w: &Weights,
+        name: &str,
+        bias: bool,
+    ) -> Result<Self> {
         Ok(if int8 {
             Linear::Int8(Lin8::load_any(isa, w, name, bias)?)
         } else {
-            Linear::Q4g(Q4g::load(w, name, bias)?)
+            Linear::Q4g(Q4g::load(w, name, bias, dense_bits, k_expected)?)
         })
     }
 
@@ -696,10 +775,156 @@ fn splitmix64(x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
+/// Per-row scales for a low-bit PLE table.
+enum LowBitScales {
+    /// 8-bit log2 scale at 1/8 steps in [-24, 7.875]: byte b encodes exp2((b - 192) * 0.125).
+    Log8 { bytes: Vec<u8>, lut: Box<[f32; 256]> },
+    /// 16-bit bfloat16 scale stored as little-endian u16.
+    Bf16(Vec<u16>),
+}
+
+/// Low-bit PLE table (`ple.table.codes`, `ple.table.scales`, `ple.table.codebooks`): decoded on the fly per lookup.
+struct LowBitPleTable {
+    codes: Vec<u8>,
+    scales: LowBitScales,
+    codebooks: Vec<f32>,
+    bits: usize,
+    levels: usize,
+    dim: usize,
+    row_bytes: usize,
+}
+
+impl LowBitPleTable {
+    fn load(
+        w: &Weights,
+        rows: usize,
+        dim: usize,
+        slots: usize,
+        lc: &PleLowBitConfig,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            (1..=4).contains(&lc.bits),
+            "ple.lowbit.bits {} not in 1..=4",
+            lc.bits
+        );
+        anyhow::ensure!(
+            matches!(lc.scale_bits, 8 | 16),
+            "ple.lowbit.scale_bits {} not 8 or 16",
+            lc.scale_bits
+        );
+        let levels = 1usize << lc.bits;
+        let row_bytes = (dim * lc.bits).div_ceil(8);
+        let codes = w.u8("ple.table.codes", &[rows, row_bytes])?.to_vec();
+        let codebooks = w.f32("ple.table.codebooks", &[slots, levels])?.to_vec();
+        let scales = if lc.scale_bits == 8 {
+            let bytes = w.u8("ple.table.scales", &[rows])?.to_vec();
+            let mut lut = Box::new([0.0f32; 256]);
+            for (b, slot) in lut.iter_mut().enumerate() {
+                *slot = 2.0f32.powf((b as i32 - 192) as f32 * 0.125);
+            }
+            LowBitScales::Log8 { bytes, lut }
+        } else {
+            let raw = w.u8("ple.table.scales", &[rows, 2])?;
+            let vals = raw
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            LowBitScales::Bf16(vals)
+        };
+        Ok(LowBitPleTable {
+            codes,
+            scales,
+            codebooks,
+            bits: lc.bits,
+            levels,
+            dim,
+            row_bytes,
+        })
+    }
+
+    #[inline(always)]
+    fn row_scale(&self, r: usize) -> f32 {
+        match &self.scales {
+            LowBitScales::Log8 { bytes, lut } => lut[bytes[r] as usize],
+            LowBitScales::Bf16(raw) => f32::from_bits((raw[r] as u32) << 16),
+        }
+    }
+
+    fn row(&self, slot: usize, r: usize, out: &mut [f32]) {
+        let cb = &self.codebooks[slot * self.levels..(slot + 1) * self.levels];
+        let s = self.row_scale(r);
+        let bytes = &self.codes[r * self.row_bytes..(r + 1) * self.row_bytes];
+        if self.bits == 4 && self.dim % 2 == 0 {
+            for (k, &b) in bytes.iter().enumerate() {
+                out[2 * k] = cb[(b & 0x0f) as usize] * s;
+                out[2 * k + 1] = cb[(b >> 4) as usize] * s;
+            }
+            return;
+        }
+        let mask = (self.levels - 1) as u32;
+        for (d, o) in out.iter_mut().enumerate().take(self.dim) {
+            let bit = d * self.bits;
+            let (byte, shift) = (bit / 8, bit % 8);
+            let mut v = (bytes[byte] as u32) >> shift;
+            if shift + self.bits > 8 {
+                v |= (bytes[byte + 1] as u32) << (8 - shift);
+            }
+            *o = cb[(v & mask) as usize] * s;
+        }
+    }
+
+    fn add_row(&self, slot: usize, r: usize, out: &mut [f32]) {
+        let cb = &self.codebooks[slot * self.levels..(slot + 1) * self.levels];
+        let s = self.row_scale(r);
+        let bytes = &self.codes[r * self.row_bytes..(r + 1) * self.row_bytes];
+        if self.bits == 4 && self.dim % 2 == 0 {
+            for (k, &b) in bytes.iter().enumerate() {
+                out[2 * k] += cb[(b & 0x0f) as usize] * s;
+                out[2 * k + 1] += cb[(b >> 4) as usize] * s;
+            }
+            return;
+        }
+        let mask = (self.levels - 1) as u32;
+        for (d, o) in out.iter_mut().enumerate().take(self.dim) {
+            let bit = d * self.bits;
+            let (byte, shift) = (bit / 8, bit % 8);
+            let mut v = (bytes[byte] as u32) >> shift;
+            if shift + self.bits > 8 {
+                v |= (bytes[byte + 1] as u32) << (8 - shift);
+            }
+            *o += cb[(v & mask) as usize] * s;
+        }
+    }
+}
+
+enum PleTable {
+    Table8(Table8),
+    LowBit(LowBitPleTable),
+}
+
+impl PleTable {
+    fn row(&self, slot: usize, r: usize, out: &mut [f32]) {
+        match self {
+            PleTable::Table8(t) => t.row(r, out),
+            PleTable::LowBit(t) => t.row(slot, r, out),
+        }
+    }
+
+    fn add_row(&self, slot: usize, r: usize, out: &mut [f32]) {
+        match self {
+            PleTable::Table8(t) => t.add_row(r, out),
+            PleTable::LowBit(t) => t.add_row(slot, r, out),
+        }
+    }
+}
+
 struct Ple {
     c: PleConfig,
     max_order: usize,
-    table: Table8,
+    reading_only: bool,
+    group: usize,
+    width: usize,
+    table: PleTable,
     gates: Vec<Linear>,
     projs: Vec<Linear>,
 }
@@ -729,13 +954,29 @@ impl Ple {
         }
     }
 
-    /// The lookup (T, dim): each frame's slot rows summed, slot after slot (the graph's ReduceSum).
+    /// The lookup (T, width): each frame's slot rows summed per `group` into `dim`-wide parts.
     fn lookup(&self, rows: &[usize], t: usize, out: &mut Vec<f32>) {
-        let (slots, dim) = (self.c.orders.len(), self.c.dim);
-        out.resize(t * dim, 0.0);
+        let (slots, dim, group, width) = (self.c.orders.len(), self.c.dim, self.group, self.width);
+        out.resize(t * width, 0.0);
+        if group == slots {
+            if let PleTable::Table8(t8) = &self.table {
+                for f in 0..t {
+                    let o = &mut out[f * dim..(f + 1) * dim];
+                    t8.sum_rows(&rows[f * slots..(f + 1) * slots], o);
+                }
+                return;
+            }
+        }
         for f in 0..t {
-            let o = &mut out[f * dim..(f + 1) * dim];
-            self.table.sum_rows(&rows[f * slots..(f + 1) * slots], o);
+            let o = &mut out[f * width..(f + 1) * width];
+            for s in 0..slots {
+                let part = &mut o[s / group * dim..(s / group + 1) * dim];
+                if s % group == 0 {
+                    self.table.row(s, rows[f * slots + s], part);
+                } else {
+                    self.table.add_row(s, rows[f * slots + s], part);
+                }
+            }
         }
     }
 }
@@ -858,6 +1099,16 @@ impl NativeEncoder {
         );
         let isa = detect_isa();
         let int8 = c.int8_linears;
+        let dense_bits = c.linear_bits;
+        if let Some(b) = dense_bits {
+            anyhow::ensure!((1..=4).contains(&b), "linear_bits {b} not in 1..=4");
+        }
+        if let Some(cf) = c.ctc_frames.as_deref() {
+            anyhow::ensure!(
+                matches!(cf, "all" | "reading"),
+                "ctc_frames {cf:?}, expected \"all\" or \"reading\""
+            );
+        }
         let head_rows = c.head_rows.unwrap_or(v);
         anyhow::ensure!(
             head_rows > 0 && head_rows <= v && (head_rows == v || c.output == "ctc"),
@@ -915,15 +1166,69 @@ impl NativeEncoder {
                         }),
                     "PLE config: one order, size, offset, salt and max-order multipliers a slot, every table in the rows"
                 );
+                let reading_only = match pc.scope.as_deref() {
+                    None | Some("all") => false,
+                    Some("reading") => true,
+                    Some(other) => {
+                        anyhow::bail!("PLE scope {other:?}, expected \"all\" or \"reading\"")
+                    }
+                };
+                let group = match (pc.readout.as_deref(), pc.heads) {
+                    (None | Some("sum"), None) => slots,
+                    (Some("concat_orders"), Some(h)) if h > 0 && slots % h == 0 => h,
+                    (Some("concat_orders"), h) => {
+                        anyhow::bail!(
+                            "PLE readout \"concat_orders\" needs heads dividing the {slots} slots, got {h:?}"
+                        )
+                    }
+                    (None | Some("sum"), Some(h)) => {
+                        anyhow::bail!("PLE heads {h} without the \"concat_orders\" readout")
+                    }
+                    (Some(other), _) => {
+                        anyhow::bail!(
+                            "PLE readout {other:?}, expected \"sum\" or \"concat_orders\""
+                        )
+                    }
+                };
+                let width = pc.dim * (slots / group);
+                let table = match &pc.lowbit {
+                    None => PleTable::Table8(Table8::load(w, "ple.table", pc.rows, pc.dim)?),
+                    Some(lc) => {
+                        PleTable::LowBit(LowBitPleTable::load(w, pc.rows, pc.dim, slots, lc)?)
+                    }
+                };
                 Some(Ple {
-                    table: Table8::load(w, "ple.table", pc.rows, pc.dim)?,
+                    table,
                     gates: (0..c.layers)
-                        .map(|i| Linear::load(isa, int8, w, &format!("ple.gate.{i}"), true))
+                        .map(|i| {
+                            Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(d),
+                                w,
+                                &format!("ple.gate.{i}"),
+                                true,
+                            )
+                        })
                         .collect::<Result<_>>()?,
                     projs: (0..c.layers)
-                        .map(|i| Linear::load(isa, int8, w, &format!("ple.proj.{i}"), false))
+                        .map(|i| {
+                            Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(width),
+                                w,
+                                &format!("ple.proj.{i}"),
+                                false,
+                            )
+                        })
                         .collect::<Result<_>>()?,
                     max_order,
+                    reading_only,
+                    group,
+                    width,
                     c: pc.clone(),
                 })
             }
@@ -942,13 +1247,24 @@ impl NativeEncoder {
                 } else {
                     None
                 };
-                let lin = |part: &str| Linear::load(isa, int8, w, &format!("{n}.{part}"), true);
+                let qkv = Linear::load(isa, int8, dense_bits, Some(d), w, &format!("{n}.qkv"), true)?;
+                let out = Linear::load(isa, int8, dense_bits, Some(d), w, &format!("{n}.out"), true)?;
+                let ffn1 = Linear::load(isa, int8, dense_bits, Some(d), w, &format!("{n}.ffn1"), true)?;
+                let ffn2 = Linear::load(
+                    isa,
+                    int8,
+                    dense_bits,
+                    Some(ffn1.n()),
+                    w,
+                    &format!("{n}.ffn2"),
+                    true,
+                )?;
                 Ok(EncoderLayer {
-                    qkv: lin("qkv")?,
-                    out: lin("out")?,
+                    qkv,
+                    out,
                     norm1: Norm::load(w, &format!("{n}.norm1"), d)?,
-                    ffn1: lin("ffn1")?,
-                    ffn2: lin("ffn2")?,
+                    ffn1,
+                    ffn2,
                     norm2: Norm::load(w, &format!("{n}.norm2"), d)?,
                     moe,
                 })
@@ -971,9 +1287,9 @@ impl NativeEncoder {
         if let Some(ple) = &ple {
             anyhow::ensure!(
                 ple.gates.iter().all(|g| (g.k(), g.n()) == (d, d))
-                    && ple.projs.iter().all(|p| (p.k(), p.n()) == (ple.c.dim, d)),
+                    && ple.projs.iter().all(|p| (p.k(), p.n()) == (ple.width, d)),
                 "the PLE gates are not ({d}, {d}) or its projections ({}, {d})",
-                ple.c.dim
+                ple.width
             );
             // the lookup is quantized once for every projection (`encode_q4g`):
             // in groups of one size
@@ -1003,18 +1319,66 @@ impl NativeEncoder {
                 let dl = (0..dc.layers)
                     .map(|i| {
                         let n = format!("decoder.layers.{i}");
-                        let lin =
-                            |part: &str| Linear::load(isa, int8, w, &format!("{n}.{part}"), true);
+                        let ffn1 = Linear::load(
+                            isa,
+                            int8,
+                            dense_bits,
+                            Some(d),
+                            w,
+                            &format!("{n}.ffn1"),
+                            true,
+                        )?;
+                        let ffn2 = Linear::load(
+                            isa,
+                            int8,
+                            dense_bits,
+                            Some(ffn1.n()),
+                            w,
+                            &format!("{n}.ffn2"),
+                            true,
+                        )?;
                         let layer = DecoderLayer {
                             self_norm: Norm::load(w, &format!("{n}.self_norm"), d)?,
-                            self_qkv: lin("self_qkv")?,
-                            self_out: lin("self_out")?,
+                            self_qkv: Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(d),
+                                w,
+                                &format!("{n}.self_qkv"),
+                                true,
+                            )?,
+                            self_out: Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(d),
+                                w,
+                                &format!("{n}.self_out"),
+                                true,
+                            )?,
                             cross_norm: Norm::load(w, &format!("{n}.cross_norm"), d)?,
-                            cross_q: lin("cross_q")?,
-                            cross_out: lin("cross_out")?,
+                            cross_q: Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(d),
+                                w,
+                                &format!("{n}.cross_q"),
+                                true,
+                            )?,
+                            cross_out: Linear::load(
+                                isa,
+                                int8,
+                                dense_bits,
+                                Some(d),
+                                w,
+                                &format!("{n}.cross_out"),
+                                true,
+                            )?,
                             ffn_norm: Norm::load(w, &format!("{n}.ffn_norm"), d)?,
-                            ffn1: lin("ffn1")?,
-                            ffn2: lin("ffn2")?,
+                            ffn1,
+                            ffn2,
                         };
                         anyhow::ensure!(
                             [&layer.self_out, &layer.cross_q, &layer.cross_out]
@@ -1028,7 +1392,7 @@ impl NativeEncoder {
                         Ok(layer)
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let kv = Linear::load(isa, int8, w, "decoder.kv", true)?;
+                let kv = Linear::load(isa, int8, dense_bits, Some(d), w, "decoder.kv", true)?;
                 anyhow::ensure!(
                     (kv.k(), kv.n()) == (d, 2 * d * dc.layers) && dc.heads > 0 && d % dc.heads == 0,
                     "decoder.kv is ({}, {}), expected ({d}, {})",
@@ -1104,38 +1468,52 @@ impl NativeEncoder {
         }
     }
 
+    /// The first frame whose CTC logits are computed (`0` for `"all"`, or the first `[SEP]` index for `"reading"`).
+    pub fn active_frame_start(&self, ids: &[i64]) -> usize {
+        if self.config.ctc_frames.as_deref() == Some("reading") {
+            ids.iter()
+                .position(|&id| id == self.config.sep_id as i64)
+                .unwrap_or(0)
+        } else {
+            0
+        }
+    }
+
     /// The CTC logits (T, `logit_width`) of one row of ids.
     pub fn logits(&mut self, ids: &[i64]) -> Result<Vec<f32>> {
+        self.logits_from(ids, 0)
+    }
+
+    /// The CTC logits (T - `start`, `logit_width`) of frames `start..T` of one row of ids.
+    pub fn logits_from(&mut self, ids: &[i64], start: usize) -> Result<Vec<f32>> {
         anyhow::ensure!(
             matches!(self.output, Output::Ctc { .. }),
             "this encoder's output is {}, not CTC logits",
             self.config.output
         );
-        let mut s = self.encode(ids)?;
         let t = ids.len();
+        anyhow::ensure!(start < t, "active frame start {start} past {t} frames");
+        let mut s = self.encode(ids)?;
+        let d = self.config.hidden;
         let Output::Ctc { decoder, head } = &self.output else {
             unreachable!()
         };
-        decode(
-            self.isa,
-            decoder,
-            self.config.hidden,
-            self.config.norm_eps,
-            &mut s,
-        );
-        let sx = quantize_tensor(&s.x[..t * self.config.hidden], &mut s.q8);
+        decode(self.isa, decoder, d, self.config.norm_eps, &mut s);
+        let active = t - start;
+        let sx = quantize_tensor(&s.x[start * d..t * d], &mut s.q8);
         let mut logits = Vec::new();
-        head.forward(self.isa, &s.q8, t, sx, &mut s.acc, &mut logits);
+        head.forward(self.isa, &s.q8, active, sx, &mut s.acc, &mut logits);
         self.scratch = s;
         Ok(logits)
     }
 
-    /// Fused CTC encoder + decoder + head GEMM + online LSE + top-k reduction.
+    /// Fused CTC encoder + decoder + head GEMM + online LSE + top-k reduction on frames `start..T`.
     /// Returns `Ok(Some(frames))` when the fused path succeeded (all logits finite), or
-    /// `Ok(None)` if non-finite logits were seen (caller should fall back to `logits()`).
-    pub(crate) fn logits_reduced(
+    /// `Ok(None)` if non-finite logits were seen (caller should fall back to `logits_from()`).
+    pub(crate) fn logits_reduced_from(
         &mut self,
         ids: &[i64],
+        start: usize,
         blacklist: &[u32],
         blank_id: u32,
         top_k: usize,
@@ -1146,23 +1524,20 @@ impl NativeEncoder {
             "this encoder's output is {}, not CTC logits",
             self.config.output
         );
-        let mut s = self.encode(ids)?;
         let t = ids.len();
+        anyhow::ensure!(start < t, "active frame start {start} past {t} frames");
+        let mut s = self.encode(ids)?;
+        let d = self.config.hidden;
         let Output::Ctc { decoder, head } = &self.output else {
             unreachable!()
         };
-        decode(
-            self.isa,
-            decoder,
-            self.config.hidden,
-            self.config.norm_eps,
-            &mut s,
-        );
-        let sx = quantize_tensor(&s.x[..t * self.config.hidden], &mut s.q8);
+        decode(self.isa, decoder, d, self.config.norm_eps, &mut s);
+        let active = t - start;
+        let sx = quantize_tensor(&s.x[start * d..t * d], &mut s.q8);
         let reduced = head.forward_reduce(
             self.isa,
             &s.q8,
-            t,
+            active,
             sx,
             blacklist,
             blank_id,
@@ -1242,11 +1617,22 @@ impl NativeEncoder {
                 pt.add_row(f, &mut s.x[f * d..(f + 1) * d]);
             }
         }
+        let ple_start = match &self.ple {
+            Some(ple) if ple.reading_only => ids
+                .iter()
+                .position(|&id| id == c.sep_id as i64)
+                .map_or(0, |pos| pos + 1),
+            _ => 0,
+        };
+        let ple_len = t.saturating_sub(ple_start);
         if let Some(ple) = &self.ple {
-            s.ple_u.clear();
-            s.ple_u.extend(ids.iter().map(|&id| id as u64));
-            ple.rows(&s.ple_u, &mut s.rows);
-            ple.lookup(&s.rows, t, &mut s.lookup);
+            if ple_len > 0 {
+                s.ple_u.clear();
+                s.ple_u
+                    .extend(ids[ple_start..t].iter().map(|&id| id as u64));
+                ple.rows(&s.ple_u, &mut s.rows);
+                ple.lookup(&s.rows, ple_len, &mut s.lookup);
+            }
         }
         let mut bias = std::mem::take(&mut s.bias);
         if let Some(r) = &self.relative {
@@ -1255,7 +1641,7 @@ impl NativeEncoder {
         let rel = self.relative.as_ref().map(|_| &bias[..]);
 
         if !c.int8_linears {
-            self.encode_q4g(t, d, rel, &mut s);
+            self.encode_q4g(t, d, ple_start, ple_len, rel, &mut s);
             s.bias = bias;
             return Ok(s);
         }
@@ -1263,9 +1649,17 @@ impl NativeEncoder {
         // int8_linears path (whole-tensor activation quantization)
         for (i, layer) in self.layers.iter().enumerate() {
             if let Some(ple) = &self.ple {
-                ple.gates[i].forward(isa, &s.x, &mut s.a, &mut s.lin);
-                ple.projs[i].forward(isa, &s.lookup, &mut s.b, &mut s.lin);
-                add_gated(&mut s.x, &s.a, &s.b);
+                if ple_len > 0 {
+                    let active_x = &mut s.x[ple_start * d..t * d];
+                    ple.gates[i].forward(isa, active_x, &mut s.a, &mut s.lin);
+                    ple.projs[i].forward(
+                        isa,
+                        &s.lookup[..ple_len * ple.width],
+                        &mut s.b,
+                        &mut s.lin,
+                    );
+                    add_gated(active_x, &s.a, &s.b);
+                }
             }
             layer.qkv.forward(isa, &s.x, &mut s.qkv, &mut s.lin);
             s.a.resize(t * d, 0.0);
@@ -1335,14 +1729,29 @@ impl NativeEncoder {
 
     /// Single-threaded fused Q4G encoder stack: pre-quantizes PLE lookup once across all layers,
     /// shares post-norm1 quantization between shared FFN and MoE experts, and fuses GELU + quantization.
-    fn encode_q4g(&self, t: usize, d: usize, rel: Option<&[f32]>, s: &mut Scratch) {
+    fn encode_q4g(
+        &self,
+        t: usize,
+        d: usize,
+        ple_start: usize,
+        ple_len: usize,
+        rel: Option<&[f32]>,
+        s: &mut Scratch,
+    ) {
         let c = &self.config;
         let eps = c.norm_eps;
 
         // Pre-quantize s.lookup once for all layers' PLE projections.
         if let Some(ple) = &self.ple {
-            if let Linear::Q4g(p0) = &ple.projs[0] {
-                p0.w.quantize_rows(&s.lookup, &mut s.ple_q, &mut s.ple_xs, &mut s.ple_a);
+            if ple_len > 0 {
+                if let Linear::Q4g(p0) = &ple.projs[0] {
+                    p0.w.quantize_rows(
+                        &s.lookup[..ple_len * ple.width],
+                        &mut s.ple_q,
+                        &mut s.ple_xs,
+                        &mut s.ple_a,
+                    );
+                }
             }
         }
 
@@ -1353,15 +1762,24 @@ impl NativeEncoder {
 
         for (i, layer) in self.layers.iter().enumerate() {
             if let Some(ple) = &self.ple {
-                let Linear::Q4g(gate_q) = &ple.gates[i] else {
-                    unreachable!()
-                };
-                let Linear::Q4g(proj_q) = &ple.projs[i] else {
-                    unreachable!()
-                };
-                gate_q.forward_slice(&s.x[..t * d], &mut s.a[..t * d], &mut s.lin.group);
-                proj_q.forward_quantized(&s.ple_q, &s.ple_a, &s.ple_xs, t, &mut s.b[..t * d]);
-                add_gated(&mut s.x[..t * d], &s.a[..t * d], &s.b[..t * d]);
+                if ple_len > 0 {
+                    let Linear::Q4g(gate_q) = &ple.gates[i] else {
+                        unreachable!()
+                    };
+                    let Linear::Q4g(proj_q) = &ple.projs[i] else {
+                        unreachable!()
+                    };
+                    let active_x = &mut s.x[ple_start * d..t * d];
+                    gate_q.forward_slice(active_x, &mut s.a[..ple_len * d], &mut s.lin.group);
+                    proj_q.forward_quantized(
+                        &s.ple_q,
+                        &s.ple_a,
+                        &s.ple_xs,
+                        ple_len,
+                        &mut s.b[..ple_len * d],
+                    );
+                    add_gated(active_x, &s.a[..ple_len * d], &s.b[..ple_len * d]);
+                }
             }
             let Linear::Q4g(qkv_q) = &layer.qkv else {
                 unreachable!()
@@ -1468,39 +1886,75 @@ impl NativeEncoder {
     }
 }
 
-/// The routed experts of a layer: `<name>.router` (E, d), `.w1` (E, d / g, f, g / 2), `.s1` / `.z1` (E, f, d / g),
-/// `.b1` (E, f), `.w2` (E, f / g, d, g / 2), `.s2` / `.z2` (E, d, f / g), `.b2` (E, d) as TokenMoEQ4G's inputs.
+/// The routed experts of a layer: `<name>.router` (E, d), `.w1` (E, d / g1, f, g1 / 2) nibbles or 1-D dense codes,
+/// `.s1` / `.z1` (E, f, d / g1), `.b1` (E, f), `.w2` (E, f / g2, d, g2 / 2) nibbles or 1-D dense codes, `.s2` / `.z2`
+/// (E, d, f / g2), `.b2` (E, d).
 fn load_moe(w: &Weights, name: &str, mc: &MoeConfig, d: usize) -> Result<GroupMoe> {
     let e = mc.experts;
-    let (w1, s1shape) = w.u8_any(&format!("{name}.w1"))?;
+    let (s1, s1shape) = w.f32_any(&format!("{name}.s1"))?;
     anyhow::ensure!(
-        s1shape.len() == 4 && s1shape[0] == e,
-        "{name}.w1 is {s1shape:?}, expected (E {e}, d / g, f, g / 2)"
+        s1shape.len() == 3 && s1shape[0] == e,
+        "{name}.s1 is {s1shape:?}, expected (E {e}, f, d / g1)"
     );
-    let (f, g) = (s1shape[2], s1shape[3] * 2);
-    // the shapes below divide by the group
+    let (f, groups1) = (s1shape[1], s1shape[2]);
     anyhow::ensure!(
-        g > 0 && d % g == 0 && f % g == 0,
-        "{name}: group {g} for d {d}, f {f}"
+        groups1 > 0 && d % groups1 == 0,
+        "{name}: d {d} not divisible by {groups1} groups"
     );
-    let (w2, _) = w.u8_any(&format!("{name}.w2"))?;
-    let s1 = w.f32(&format!("{name}.s1"), &[e, f, d / g])?;
-    let z1 = w.f32(&format!("{name}.z1"), &[e, f, d / g])?;
-    let s2 = w.f32(&format!("{name}.s2"), &[e, d, f / g])?;
-    let z2 = w.f32(&format!("{name}.z2"), &[e, d, f / g])?;
+    let g1 = d / groups1;
+    let (s2, s2shape) = w.f32_any(&format!("{name}.s2"))?;
+    anyhow::ensure!(
+        s2shape.len() == 3 && s2shape[0] == e && s2shape[1] == d,
+        "{name}.s2 is {s2shape:?}, expected (E {e}, d {d}, f / g2)"
+    );
+    let groups2 = s2shape[2];
+    anyhow::ensure!(
+        groups2 > 0 && f % groups2 == 0,
+        "{name}: f {f} not divisible by {groups2} groups"
+    );
+    let g2 = f / groups2;
+    let z1 = w.zeros_f32(&format!("{name}.z1"), &[e, f, groups1])?;
+    let z2 = w.zeros_f32(&format!("{name}.z2"), &[e, d, groups2])?;
+    let (w1_raw, w1_shape) = w.u8_any(&format!("{name}.w1"))?;
+    let (w2_raw, w2_shape) = w.u8_any(&format!("{name}.w2"))?;
+    let (unpacked1, unpacked2);
+    let (w1, w2): (&[u8], &[u8]) = match (w1_shape, w2_shape) {
+        ([e1, g1n, f1, h1], [e2, g2n, d2, h2])
+            if (*e1, *g1n, *f1, *h1 * 2) == (e, groups1, f, g1)
+                && (*e2, *g2n, *d2, *h2 * 2) == (e, groups2, d, g2) =>
+        {
+            (w1_raw, w2_raw)
+        }
+        ([_], [_]) => {
+            let bits = mc
+                .bits
+                .with_context(|| format!("{name}.w1/w2 are 1-D dense without moe.bits"))?;
+            unpacked1 = nibbles_from_dense(w1_raw, bits, e * f * d)
+                .map_err(|m| anyhow::anyhow!("{name}.w1: {m}"))?;
+            unpacked2 = nibbles_from_dense(w2_raw, bits, e * d * f)
+                .map_err(|m| anyhow::anyhow!("{name}.w2: {m}"))?;
+            (&unpacked1, &unpacked2)
+        }
+        _ => anyhow::bail!(
+            "{name}.w1/w2 are {w1_shape:?} / {w2_shape:?}, expected ({e}, {groups1}, {f}, {}) / ({e}, {groups2}, {d}, {}) or 1-D dense",
+            g1 / 2,
+            g2 / 2
+        ),
+    };
     let router = w.f32(&format!("{name}.router"), &[e, d])?.to_vec();
     let b1 = w.f32(&format!("{name}.b1"), &[e, f])?.to_vec();
     let b2 = w.f32(&format!("{name}.b2"), &[e, d])?.to_vec();
     // the experts' weights keep their own copies of the codes
-    group_moe(
+    group_moe_g(
         e,
         d,
         f,
         mc.top_k,
-        g,
+        g1,
+        g2,
         router,
-        (w1, s1, z1, b1),
-        (w2, s2, z2, b2),
+        (w1, s1, &z1, b1),
+        (w2, s2, &z2, b2),
     )
     .map_err(|m| anyhow::anyhow!("{name}: {m}"))
 }
@@ -2779,17 +3233,24 @@ mod tests {
             ],
             salts: vec![0xABCD, u64::MAX],
             rows: 18,
+            scope: None,
+            lowbit: None,
+            readout: None,
+            heads: None,
         };
         let ple = Ple {
-            table: Table8 {
+            table: PleTable::Table8(Table8 {
                 q: Table8Data::U8(vec![0; 36]),
                 zero: 0,
                 scale: 1.0,
                 cols: 2,
-            },
+            }),
             gates: Vec::new(),
             projs: Vec::new(),
             max_order: 3,
+            reading_only: false,
+            group: 2,
+            width: 2,
             c: c.clone(),
         };
         let ids = [5u64, 9, 7, 3];
@@ -2831,5 +3292,37 @@ mod tests {
         t.add_row(1, &mut row);
         assert_eq!(row, [-64.0 + 63.5, -59.0]);
         assert!(Table8::load(&w, "t", 4, 1).is_err());
+    }
+
+    #[test]
+    fn lowbit_ple_table_4bit_log8_decodes_rows() {
+        let mut w = Weights::default();
+        // 2 rows, dim=4, bits=4 -> row_bytes=2; 2 slots, 16 levels
+        // row 0: codes [1, 2, 3, 4] -> bytes [0x21, 0x43], scale byte 192 -> 2^0 = 1.0
+        // row 1: codes [0, 15, 5, 10] -> bytes [0xf0, 0xa5], scale byte 200 -> 2^1 = 2.0
+        w.0.insert(
+            "ple.table.codes".into(),
+            Weight::U8(vec![0x21, 0x43, 0xf0, 0xa5].into(), vec![2, 2]),
+        );
+        w.0.insert(
+            "ple.table.scales".into(),
+            Weight::U8(vec![192, 200].into(), vec![2]),
+        );
+        let mut cb = vec![0.0f32; 32];
+        for i in 0..16 {
+            cb[i] = i as f32 * 0.5;
+            cb[16 + i] = -(i as f32);
+        }
+        w.0.insert("ple.table.codebooks".into(), Weight::F32(cb, vec![2, 16]));
+        let lc = PleLowBitConfig {
+            bits: 4,
+            scale_bits: 8,
+        };
+        let tbl = LowBitPleTable::load(&w, 2, 4, 2, &lc).unwrap();
+        let mut out = [0.0f32; 4];
+        tbl.row(0, 0, &mut out);
+        assert_eq!(out, [0.5, 1.0, 1.5, 2.0]);
+        tbl.add_row(1, 1, &mut out);
+        assert_eq!(out, [0.5, 1.0 - 30.0, 1.5 - 10.0, 2.0 - 20.0]);
     }
 }

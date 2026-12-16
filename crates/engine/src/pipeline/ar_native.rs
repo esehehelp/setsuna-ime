@@ -108,11 +108,47 @@ impl Weights<'_> {
         }
     }
 
+    /// A uint8 tensor of expected shape.
+    pub(crate) fn u8(&self, name: &str, shape: &[usize]) -> Result<&[u8]> {
+        match self.0.get(name) {
+            Some(Weight::U8(v, s)) if s == shape => Ok(v.as_ref()),
+            Some(Weight::U8(_, s)) => anyhow::bail!("{name} is {s:?}, expected {shape:?}"),
+            Some(w) => anyhow::bail!("{name} is {}, expected uint8", w.kind()),
+            None => anyhow::bail!("{name} missing"),
+        }
+    }
+
     /// A uint8 tensor of any shape, with its shape.
     pub(crate) fn u8_any(&self, name: &str) -> Result<(&[u8], &[usize])> {
         match self.0.get(name) {
             Some(Weight::U8(v, s)) => Ok((v.as_ref(), s)),
             Some(w) => anyhow::bail!("{name} is {}, expected uint8", w.kind()),
+            None => anyhow::bail!("{name} missing"),
+        }
+    }
+
+    /// An f32 (or converted f16) tensor of any shape, with its shape.
+    pub(crate) fn f32_any(&self, name: &str) -> Result<(&[f32], &[usize])> {
+        match self.0.get(name) {
+            Some(Weight::F32(v, s)) => Ok((v.as_slice(), s)),
+            Some(w) => anyhow::bail!("{name} is {}, expected f32", w.kind()),
+            None => anyhow::bail!("{name} missing"),
+        }
+    }
+
+    /// A zero-point tensor as f32 of `shape`: F32 (or converted F16) or I8 of `shape`,
+    /// or a 1-element scalar broadcast to `shape`.
+    pub(crate) fn zeros_f32(&self, name: &str, shape: &[usize]) -> Result<Vec<f32>> {
+        let n: usize = shape.iter().product();
+        match self.0.get(name) {
+            Some(Weight::F32(v, s)) if s == shape => Ok(v.clone()),
+            Some(Weight::F32(v, s)) if s[..] == [1] => Ok(vec![v[0]; n]),
+            Some(Weight::I8(v, s)) if s == shape => Ok(v.iter().map(|&z| z as f32).collect()),
+            Some(Weight::I8(v, s)) if s[..] == [1] => Ok(vec![v[0] as f32; n]),
+            Some(Weight::F32(_, s)) | Some(Weight::I8(_, s)) => {
+                anyhow::bail!("{name} is {s:?}, expected {shape:?} or [1]")
+            }
+            Some(w) => anyhow::bail!("{name} is {}, expected f32 or int8", w.kind()),
             None => anyhow::bail!("{name} missing"),
         }
     }

@@ -543,8 +543,9 @@ function Get-ManifestFiles {
     } catch {
         return @()
     }
-    @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
-      $j.corrector.proposal.native.path, $j.dictionary.path) |
+    @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.crf.path, $j.ar_decoder.native.path,
+      $j.corrector.proposal.native.path, $j.reranker.native.path, $j.reranker.vocab,
+      $j.dictionary.path) |
         ForEach-Object { $_ } | Where-Object { $_ -is [string] -and $_ }
 }
 
@@ -803,8 +804,10 @@ $ManifestItem = Get-Item -LiteralPath $Manifest
 $ManifestJson = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
 $ArtifactFiles = @($ManifestJson.proposal.native.path, $ManifestJson.vocab)
 if ($ManifestJson.input_vocab) { $ArtifactFiles += @($ManifestJson.input_vocab) }
+if ($ManifestJson.crf) { $ArtifactFiles += @($ManifestJson.crf.path) }
 if ($ManifestJson.ar_decoder) { $ArtifactFiles += @($ManifestJson.ar_decoder.native.path) }
 if ($ManifestJson.corrector) { $ArtifactFiles += @($ManifestJson.corrector.proposal.native.path) }
+if ($ManifestJson.reranker) { $ArtifactFiles += @($ManifestJson.reranker.native.path, $ManifestJson.reranker.vocab) }
 $ArtifactFiles = @($ArtifactFiles | Where-Object { $_ } | Select-Object -Unique)
 foreach ($rel in $ArtifactFiles) {
     Assert-InsideDir -Rel $rel -Dir $ManifestItem.Directory.FullName -What 'manifest'
