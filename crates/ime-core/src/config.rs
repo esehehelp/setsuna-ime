@@ -199,6 +199,7 @@ impl Config {
         e.engine_exe = i.engine_exe.clone();
         on(&mut e.analyzer_manifest, &i.analyzer_manifest, no_path);
         on(&mut e.corrector_manifest, &i.corrector_manifest, no_path);
+        on(&mut e.reranker_manifest, &i.reranker_manifest, no_path);
         on(&mut e.translator_manifest, &i.translator_manifest, no_path);
         let (f, i) = (&mut self.frontend, &installed.frontend);
         // a built-in romaji table by its name; a file is the installer's
@@ -232,6 +233,7 @@ impl Config {
         fill(&mut e.engine_exe, &i.engine_exe);
         fill(&mut e.analyzer_manifest, &i.analyzer_manifest);
         fill(&mut e.corrector_manifest, &i.corrector_manifest);
+        fill(&mut e.reranker_manifest, &i.reranker_manifest);
         fill(&mut e.translator_manifest, &i.translator_manifest);
         let (f, i) = (&mut self.frontend, &installed.frontend);
         fill(&mut f.mixed_model, &i.mixed_model);
@@ -264,6 +266,9 @@ impl Config {
         }
         if !e.corrector {
             e.corrector_manifest = Some(PathBuf::new());
+        }
+        if !e.reranker {
+            e.reranker_manifest = Some(PathBuf::new());
         }
     }
 
@@ -338,6 +343,9 @@ pub struct EngineCfg {
     /// corrector reads it, the reading as typed offered too. Empty = none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub corrector_manifest: Option<PathBuf>,
+    /// Optional standalone Stage-2 neural reranker manifest (`--reranker`). Empty = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reranker_manifest: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translator_manifest: Option<PathBuf>,
     /// How much surer of its reading than of the one typed the reading
@@ -351,6 +359,8 @@ pub struct EngineCfg {
     pub corrector_threshold: Option<f32>,
     pub analyzer: bool,
     pub corrector: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub reranker: bool,
     pub translator: bool,
     pub context_reading: bool,
     pub context_chars: usize,
@@ -378,10 +388,12 @@ impl Default for EngineCfg {
             emit_frames: Default::default(),
             analyzer_manifest: None,
             corrector_manifest: None,
+            reranker_manifest: None,
             translator_manifest: None,
             corrector_threshold: None,
             analyzer: true,
             corrector: true,
+            reranker: true,
             translator: true,
             context_reading: true,
             context_chars: DEFAULT_CONTEXT_CHARS,
@@ -720,6 +732,10 @@ pub struct ExternalDictCfg {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 /// `[frontend] toggle_keys` where config.toml names none. On Linux a bare

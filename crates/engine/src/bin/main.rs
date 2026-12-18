@@ -83,6 +83,11 @@ struct EngineArgs {
     #[arg(long)]
     translator: Option<PathBuf>,
 
+    /// Optional standalone Stage-2 neural reranker manifest (`neo-ime-charlm-export-v1`).
+    /// Overrides any reranker bundled in `--manifest`.
+    #[arg(long)]
+    reranker: Option<PathBuf>,
+
     /// A reading corrector's manifest, run before each conversion: a reading with a slip is converted as it
     /// reads it, the reading as typed offered too. Default: the model's own
     /// corrector, if its manifest carries one.
@@ -115,10 +120,11 @@ struct EngineArgs {
 fn build_session(args: &EngineArgs) -> Result<EngineSession> {
     let manifest = CtcNatManifest::load(&args.manifest)
         .with_context(|| format!("load manifest {}", args.manifest.display()))?;
-    let session = EngineSession::from_manifest_with_corrector(
+    let session = EngineSession::from_manifest_with_options(
         &manifest,
         args.corrector.as_deref(),
         args.corrector_threshold,
+        args.reranker.as_deref(),
     )
     .with_context(|| format!("load engine from {}", args.manifest.display()))?;
     let cfg = &session.config;
@@ -127,7 +133,7 @@ fn build_session(args: &EngineArgs) -> Result<EngineSession> {
         "encoder": manifest.proposal_native_path,
         "crf": manifest.crf.as_ref().map(|(p, _)| p),
         "ar_step": manifest.ar_decoder.as_ref().map(|a| &a.native_path),
-        "reranker": manifest.reranker.as_ref().map(|r| &r.native_path),
+        "reranker": session.reranker(),
         "corrector": session.corrector().map(|c| c.0),
         "corrector_threshold": session.corrector().map(|c| c.1).filter(|t| t.is_finite()),
         "vocab": manifest.vocab_path,

@@ -100,8 +100,9 @@ pub struct EngineSession {
     model: Model,
     /// Optional CTC-CRF transition table loaded from `manifest.crf`.
     crf: Option<CrfTables>,
-    /// Optional Stage-2 neural reranker loaded from `manifest.reranker`.
+    /// Optional Stage-2 neural reranker loaded from `--reranker` or `manifest.reranker`.
     reranker: Option<NativeReranker>,
+    reranker_source: Option<PathBuf>,
     /// Positional-table size of the model (manifest `max_seq_len`).
     pub seq_len: usize,
     pub config: DecodeConfig,
@@ -191,10 +192,25 @@ impl EngineSession {
         corrector: Option<&Path>,
         corrector_threshold: Option<f32>,
     ) -> Result<Self> {
+        Self::from_manifest_with_options(manifest, corrector, corrector_threshold, None)
+    }
+
+    pub fn from_manifest_with_options(
+        manifest: &CtcNatManifest,
+        corrector: Option<&Path>,
+        corrector_threshold: Option<f32>,
+        reranker_manifest: Option<&Path>,
+    ) -> Result<Self> {
         if corrector_threshold.is_some_and(f32::is_nan) {
             bail!("the reading corrector's threshold is not a number");
         }
         let mut session = Self::build(manifest)?;
+        if let Some(path) = reranker_manifest {
+            let r = setsuna_artifact::Reranker::load(path)
+                .with_context(|| format!("load the reranker's manifest {}", path.display()))?;
+            session.reranker = Some(NativeReranker::load(&r)?);
+            session.reranker_source = Some(path.to_path_buf());
+        }
         session.corrector = if let Some(path) = corrector {
             let m = CtcNatManifest::load(path).with_context(|| {
                 format!("load the reading corrector's manifest {}", path.display())
@@ -213,6 +229,11 @@ impl EngineSession {
             None
         };
         Ok(session)
+    }
+
+    /// The Stage-2 reranker's source (its standalone manifest, or bundled weights path), when loaded.
+    pub fn reranker(&self) -> Option<&Path> {
+        self.reranker_source.as_deref()
     }
 
     /// The reading corrector's source (its manifest, or the bundled corrector's graph) and threshold, when there is one.
@@ -248,6 +269,7 @@ impl EngineSession {
             .as_ref()
             .map(|(path, rank)| CrfTables::load(path, *rank, tokenizer.vocab_size()))
             .transpose()?;
+        let reranker_source = manifest.reranker.as_ref().map(|r| r.native_path.clone());
         let reranker = manifest
             .reranker
             .as_ref()
@@ -258,6 +280,7 @@ impl EngineSession {
             model,
             crf,
             reranker,
+            reranker_source,
             seq_len: manifest.max_seq_len,
             config,
             chunk_cache: HashMap::new(),

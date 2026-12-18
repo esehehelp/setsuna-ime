@@ -235,6 +235,55 @@ pub struct Reranker {
     pub decode_defaults: RerankerDefaults,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandaloneRerankerManifestFile {
+    schema: String,
+    model_family: String,
+    native: NativeRerankerArtifact,
+    vocab: PathBuf,
+    #[serde(default)]
+    decode_defaults: RerankerDefaults,
+}
+
+impl Reranker {
+    /// Load a standalone Stage-2 neural reranker manifest (`neo-ime-charlm-export-v1`).
+    pub fn load(manifest_path: &Path) -> Result<Self> {
+        let path = std::fs::canonicalize(manifest_path)
+            .with_context(|| format!("resolve reranker manifest {}", manifest_path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("read reranker manifest {}", path.display()))?;
+        let file: StandaloneRerankerManifestFile = serde_json::from_str(&text)
+            .with_context(|| format!("parse reranker manifest {}", path.display()))?;
+        anyhow::ensure!(
+            file.schema == "neo-ime-charlm-export-v1" && file.model_family == "charlm",
+            "manifest {}: expected schema \"neo-ime-charlm-export-v1\" and model_family \"charlm\", \
+             got ({:?}, {:?})",
+            path.display(),
+            file.schema,
+            file.model_family
+        );
+        anyhow::ensure!(
+            matches!(file.native.precision.as_str(), "qg" | "int8"),
+            "manifest {}: reranker precision {:?}, expected \"qg\" or \"int8\"",
+            path.display(),
+            file.native.precision
+        );
+        file.decode_defaults.validate(&path)?;
+        let resolve = |p: &Path, what: &str| -> Result<PathBuf> {
+            let full = file_within(&path, p, what)?;
+            std::fs::canonicalize(&full)
+                .with_context(|| format!("manifest {}: {what} {}", path.display(), full.display()))
+        };
+        Ok(Self {
+            native_path: resolve(&file.native.path, "reranker weights")?,
+            precision: file.native.precision,
+            vocab_path: resolve(&file.vocab, "reranker vocab")?,
+            decode_defaults: file.decode_defaults,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SymbolRule {
@@ -1304,6 +1353,26 @@ mod tests {
             "rr-unknown.json",
             r#","reranker":{"native":{"path":"m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv","decode_defaults":{"bogus":1}}"#
         )
+        .is_err());
+
+        // Standalone Stage-2 reranker manifest (`neo-ime-charlm-export-v1`)
+        let standalone = write(
+            &dir,
+            "r.manifest.json",
+            r#"{"schema":"neo-ime-charlm-export-v1","model_family":"charlm","native":{"path":"m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv","decode_defaults":{"early_gate":3.2,"cand_margin":4.0,"max_beam_cands":10,"diff_win_left":28,"diff_win_right":10,"max_fwd_nodes":64,"w_fwd":0.55}}"#,
+        );
+        let sr = Reranker::load(&standalone).expect("standalone reranker manifest");
+        assert_eq!(sr.precision, "qg");
+        assert_eq!(sr.decode_defaults.w_fwd, Some(0.55));
+        assert_eq!(
+            sr.native_path,
+            std::fs::canonicalize(dir.join("m.reranker.safetensors")).unwrap()
+        );
+        assert!(Reranker::load(&write(
+            &dir,
+            "r_bad.manifest.json",
+            r#"{"schema":"neo-ime-charlm-export-v1","model_family":"charlm","native":{"path":"../m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv"}"#
+        ))
         .is_err());
     }
 }
