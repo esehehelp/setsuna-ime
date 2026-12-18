@@ -131,30 +131,30 @@
       ]
     },
     "reranker": {
-      "repository": "esehe/Primula-v1.0-small",
-      "revision": "9865fe802ef8b8c1fd001c5cb1369b6310e54f64",
+      "repository": "esehe/Primula-v1.1-small",
+      "revision": "dbb9eba030595d020800cbf339e3c6bfd15d7bd0",
       "license": "Apache-2.0",
-      "entry": "Primula-v1.0-small.manifest.json",
+      "entry": "Primula-v1.1-small.manifest.json",
       "files": [
         {
-          "path": "Primula-v1.0-small.manifest.json",
-          "size": 409,
-          "sha256": "ff8ead1f8571e2b41192535f8b044a5c11e0fe975e9bf8dfe68801d01155f3a1"
+          "path": "Primula-v1.1-small.manifest.json",
+          "size": 408,
+          "sha256": "29f9c2078e2bf9df9fac020c7bf99bffb133588427de829b5559051af2ea206e"
         },
         {
-          "path": "Primula-v1.0-small.reranker.safetensors",
-          "size": 16623080,
-          "sha256": "b2c10a8a707c86e3b38d928fa12e333fb14646eabf60d06b1a4753a4ececd63b"
+          "path": "Primula-v1.1-small.reranker.safetensors",
+          "size": 22575928,
+          "sha256": "d619b6e9357f1e8d008f26e7d2f3d5086fbc87b3caa49b0fca325ba356f1b01a"
         },
         {
-          "path": "Primula-v1.0-small.vocab.hex.tsv",
+          "path": "Primula-v1.1-small.vocab.hex.tsv",
           "size": 500749,
           "sha256": "4885b6d220da45fbfd0538ca18a2291e7ea5c46f0ce7b7f8a4f90441a10899a7"
         },
         {
           "path": "config.json",
           "size": 110,
-          "sha256": "f1058c2e2260c70444c2d6235986626bb417eb804933bc3564ae5cee7c0af01d"
+          "sha256": "f05dd1bb9468a23f4396ffc70cb6e1737de38cdfe52c7c44477f358b2b3c65b8"
         }
       ]
     }
