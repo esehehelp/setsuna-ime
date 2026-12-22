@@ -3141,7 +3141,7 @@ fn the_lexicon_scores_the_candidates_and_drops_the_near_misses() {
     answer_scored(
         &mock,
         &["続頭", "続当", "続投", "続騰"],
-        &[-0.5, -0.6, -1.0, -1.5],
+        &[-0.5, -5.6, -1.0, -1.5],
     );
     bridge.apply_async_result();
     let (list, _) = shown(&bridge.handle_space().actions).unwrap();
@@ -3152,6 +3152,25 @@ fn the_lexicon_scores_the_candidates_and_drops_the_near_misses() {
     assert_eq!(list[1], "続投");
     assert!(!list.contains(&"続当".to_string()), "{list:?}");
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn what_the_model_scores_near_its_first_stays_whatever_the_lexicon_costs_it() {
+    let table = "百\tひゃく\t9.0\tnoun\n回\tかい\t8.0\tsuff\n百回\tひゃっかい\t10.0\tnoun\n";
+    let lexicon = crate::lexicon::Lexicon::from_table(table);
+    let listed = |score: f32| {
+        let mut r = EngineResult {
+            reading: "ひゃっかい".into(),
+            candidates: v(&["百回", "100回"]),
+            scores: vec![-0.1, score],
+            ..EngineResult::default()
+        };
+        super::order_candidates(Some(&lexicon), &mut r);
+        r.candidates.contains(&"100回".to_string())
+    };
+    // 100回 costs far over MARGIN: the lexicon reads no digits as ひゃっ
+    assert!(listed(-0.1) && listed(-2.0));
+    assert!(!listed(-2.2) && !listed(-6.0));
 }
 
 #[test]
@@ -3172,7 +3191,7 @@ fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list(
     answer_scored(
         &mock,
         &["続頭", "続当", "続投", "続騰"],
-        &[-0.5, -0.6, -2.1, -2.5],
+        &[-0.5, -5.6, -2.1, -2.5],
     );
     let actions = bridge.apply_async_result();
     // the preview: the engine's first, which the lexicon's order keeps first
@@ -4516,7 +4535,7 @@ fn a_list_leaves_out_what_takes_more_words_than_the_models_first() {
         (
             "asahayaito",
             &["朝早いと", "朝は灸", "朝速いと"][..],
-            &[-0.1, -2.0, -3.0][..],
+            &[-0.1, -7.0, -6.0][..],
             &["朝早いと", "朝速いと"][..],
             &["朝は灸"][..],
         ),

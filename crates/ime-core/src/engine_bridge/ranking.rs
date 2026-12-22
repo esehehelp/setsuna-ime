@@ -20,6 +20,19 @@ pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut 
     order_candidates_with(lexicon, result, Order::Whole, true);
 }
 
+/// An engine's candidate the model scores no more than this (nats) below its
+/// best stays in the list, whatever the lexicon makes of it: the lexicon
+/// costs 80 for はちじゅう as chars it cannot read, and a name or a kanji
+/// numeral in more pieces, so what the model held level with its first went
+/// (一万円札を五枚 beside 1万円札を5枚, 100回 beside 百回, 藩校明新館). Answers
+/// dropped from Diphylleia-v1.1-flash's candidates (with Primula-v1.1): 83
+/// to 53 of the standard sets' 5,935 and 17 to 3 of 3,000 readings of a word
+/// or two, the lists 9.9 candidates to 10.3 and 9.6 to 9.6; of
+/// Cymbidium-v1.3's, 46 to 28 and 5 to 0. At 3 the short readings gain
+/// nothing more and get は約 for はやく; what the lexicon is to drop (だ際 for
+/// ださい, 続当 for ぞくとう) lies 4 to 12 below.
+const NEAR_TOP: f32 = 2.0;
+
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
 
@@ -207,6 +220,7 @@ pub(super) fn order_candidates_with(
         let best = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         if best.is_finite() {
             let worst = best + crate::lexicon::MARGIN;
+            let near = result.scores.iter().copied().fold(f32::MIN, f32::max) - NEAR_TOP;
             // the engine's top stays whatever it costs, and so does a
             // one-char word of a reading of a kana or two (`char_words`)
             let chars: Vec<String> = lex.char_words(&r).into_iter().map(|(w, _)| w).collect();
@@ -214,6 +228,7 @@ pub(super) fn order_candidates_with(
                 *i == 0
                     || Some(*i) == model_top
                     || *i >= words_from
+                    || result.scores.get(*i).is_some_and(|&s| s >= near)
                     || found.contains(i)
                     || costs[*i].is_some_and(|c| c <= worst) && plain(shapes[*i], costs[*i])
                     || chars

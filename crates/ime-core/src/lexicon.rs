@@ -57,7 +57,7 @@ mod packed;
 /// reranker at lambda 0.8; AJIMEE 72.0 -> 75.5 and 81.5 -> 83.0.
 pub const WEIGHT: f32 = 0.4;
 /// A candidate whose cost is this far above the cheapest of its list is
-/// dropped, the engine's top kept: 59% / 54% of the candidates of
+/// dropped, the engine's top and those it scores near it (`NEAR_TOP`) kept: 59% / 54% of the candidates of
 /// wiki_fresh_v2 / AJIMEE go, and none of their golds.
 pub const MARGIN: f32 = 10.0;
 /// The lexicon's own conversions (`convert`) tried for the engine's list:
