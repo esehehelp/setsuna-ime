@@ -1861,7 +1861,7 @@ impl EngineBridge {
             return;
         }
         if let Some(p) = self.predictor.as_ref() {
-            if let Err(e) = p.borrow_mut().record(reading, text, &self.ctx.last_commit) {
+            if let Err(e) = p.borrow_mut().record(reading, text, self.commit_before()) {
                 tracing::warn!("prediction record failed: {e}");
             }
         }

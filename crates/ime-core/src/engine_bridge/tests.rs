@@ -744,6 +744,32 @@ fn commits_are_predicted_and_down_opens_them() {
 }
 
 #[test]
+fn the_commit_before_is_the_one_the_caret_is_after() {
+    let dir = temp_dir("commit-before");
+    let path = dir.join("prediction.jsonl");
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_predictor(Some(crate::predict::Predictor::at(path.clone())));
+    let mut write = |before: Option<&str>| {
+        bridge.set_app_context(before);
+        type_str(&mut bridge, "kasano");
+        mock.set_result("かさの", &["傘の"]);
+        bridge.apply_async_result();
+        bridge.handle_space();
+        assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の"]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        let last: serde_json::Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        last["p"].as_str().unwrap_or("").to_string()
+    };
+    assert_eq!(write(Some("雨の日。")), "");
+    assert_eq!(write(None), "傘の");
+    assert_eq!(write(Some("雨の日。傘の")), "傘の");
+    assert_eq!(write(Some("雨の日。\n傘の\n")), "傘の");
+    assert_eq!(write(Some("雨の日。")), "");
+    assert_eq!(write(Some("雨の日。傘")), "");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn emoji_join_the_list() {
     let (mut bridge, mock) = bridge_with_mock();
     bridge.cfg.emoji_enabled = true;

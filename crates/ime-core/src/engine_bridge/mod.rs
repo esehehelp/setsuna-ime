@@ -805,6 +805,17 @@ impl EngineBridge {
         &self.ctx.context
     }
 
+    fn commit_before(&self) -> &str {
+        let last = self.ctx.last_commit.as_str();
+        let from = last.char_indices().rev().nth(19).map_or(0, |(i, _)| i);
+        let text = &self.ctx.raw_context;
+        if text.is_empty() || text.ends_with(&last[from..]) {
+            last
+        } else {
+            ""
+        }
+    }
+
     fn append_context(&mut self, text: &str) {
         if text.is_empty() || self.ctx.private_field {
             return;
@@ -869,7 +880,7 @@ impl EngineBridge {
         let reading = self.composing.live_reading();
         let mut out = self.predictor.as_ref().map_or_else(Vec::new, |p| {
             p.borrow_mut()
-                .complete(&reading, &self.ctx.last_commit, PREDICTIONS)
+                .complete(&reading, self.commit_before(), PREDICTIONS)
         });
         if let Some(d) = self.external_dict() {
             for (reading, surface) in d.completions(&reading, PREDICTIONS) {
