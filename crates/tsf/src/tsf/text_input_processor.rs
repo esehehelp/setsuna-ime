@@ -36,7 +36,7 @@ use crate::tsf::mode_popup::ModePopup;
 use crate::ui::gdi_window::GdiCandidateUi;
 use setsuna_core::child_daemon;
 use setsuna_core::config::{AppCfg, Config};
-use setsuna_core::engine_bridge::EngineBridge;
+use setsuna_core::engine_bridge::{Action, EngineBridge};
 use setsuna_core::engine_client::{EngineClient, Notify};
 use setsuna_core::rewrite_client::{self, RewriteClient};
 
@@ -103,6 +103,7 @@ pub(crate) struct Inner {
     /// repaint the composition on every SetText even when the content is
     /// identical, which shows up as visible flicker.
     pub(crate) last_preedit: String,
+    pub(crate) late: Option<(ITfContext, Vec<Action>)>,
     /// Floating candidate window. None until ActivateEx creates one.
     pub(crate) candidate_window: Option<Rc<RefCell<GdiCandidateUi>>>,
     /// Configurable symbol outputs keyed by names such as `slash` or
@@ -210,6 +211,7 @@ impl SetsunaTextService {
                 atom_converted: 0,
                 atom_uncertain: 0,
                 last_preedit: String::new(),
+                late: None,
                 candidate_window: None,
                 symbols: setsuna_core::config::default_symbol_map(),
                 on_off_keys: OnOffKeys::default(),
@@ -680,6 +682,7 @@ impl SetsunaTextService_Impl {
                     inner.config_stamp = None;
                 }
                 inner.last_preedit.clear();
+                inner.late = None;
                 (inner.composition.take(), inner.candidate_window.clone())
             };
             if let Some(cw) = window {
@@ -1218,6 +1221,7 @@ impl SetsunaTextService_Impl {
         let (thread_mgr, client_id, advised, preserved, window) = {
             let mut inner = self.inner.borrow_mut();
             inner.composition = None;
+            inner.late = None;
             let window = inner.candidate_window.take();
             inner.window_made = None;
             let advised = inner.keystroke_advised;

@@ -180,12 +180,9 @@ mod dll_exports {
             };
             let service: &crate::tsf::text_input_processor::SetsunaTextService =
                 unsafe { tip.as_impl() };
-            BOOL::from(
-                service
-                    .inner
-                    .try_borrow()
-                    .map_or(true, |inner| inner.composition.is_some()),
-            )
+            BOOL::from(service.inner.try_borrow().map_or(true, |inner| {
+                inner.composition.is_some() || inner.late.is_some()
+            }))
         })
     }
 
