@@ -84,6 +84,7 @@ pub struct Predictor {
     lines: usize,
     seq: u64,
     stats: HashMap<(String, String), Stat>,
+    appends: crate::private_file::Appender,
 }
 
 /// Bytes of the file's start kept to tell a file replaced (compacted).
@@ -137,6 +138,7 @@ impl Predictor {
             lines: 0,
             seq: 0,
             stats: HashMap::new(),
+            appends: Default::default(),
         }
     }
 
@@ -157,6 +159,7 @@ impl Predictor {
     /// went away was cleared, and one that starts otherwise than it did was
     /// compacted (by another process): start over.
     fn sync(&mut self) {
+        self.appends.settle();
         let (len, stamp) = match std::fs::metadata(&self.path) {
             Ok(m) => (m.len(), m.modified().ok()),
             Err(_) => {
@@ -261,18 +264,42 @@ impl Predictor {
                 .rev()
                 .collect()
         };
-        self.append(&Record {
+        let line = Self::line_of(&Record {
             r: reading.to_string(),
             s: surface.to_string(),
             p: prev,
             ..Record::default()
-        })
+        })?;
+        self.appends.send(&self.path, line);
+        #[cfg(test)]
+        self.appends.settle_all();
+        self.compact_when_due();
+        Ok(())
+    }
+
+    fn line_of(record: &Record) -> std::io::Result<Vec<u8>> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        Ok(line)
+    }
+
+    fn compact_when_due(&mut self) {
+        if self.lines < COMPACT_LINES {
+            return;
+        }
+        self.appends.settle_all();
+        self.sync();
+        if self.lines > COMPACT_LINES && self.lines > 2 * self.stats.len() + 1 {
+            // a failure leaves the log as it was
+            let _ = self.compact();
+        }
     }
 
     /// Forget the commits of `surface` for `reading`: it is no longer
     /// predicted (here and in every process, which read the line appended).
     /// False when there was none.
     pub fn forget(&mut self, reading: &str, surface: &str) -> std::io::Result<bool> {
+        self.appends.settle_all();
         self.sync();
         if !self
             .stats
@@ -293,14 +320,9 @@ impl Predictor {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
-        crate::private_file::append_locked(&self.path, &line)?;
+        crate::private_file::append_locked(&self.path, &Self::line_of(record)?)?;
         self.sync();
-        if self.lines > COMPACT_LINES && self.lines > 2 * self.stats.len() + 1 {
-            // a failure leaves the log as it was
-            let _ = self.compact();
-        }
+        self.compact_when_due();
         Ok(())
     }
 
@@ -425,6 +447,7 @@ mod tests {
         std::fs::write(&path, line.repeat(COMPACT_LINES)).unwrap();
         let mut other = Predictor::at(path.clone());
         let mut p = Predictor::at(path.clone());
+        p.sync();
         p.record("よろこび", "喜び", "").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("{\"compacted\":"), "{text}");
@@ -442,6 +465,7 @@ mod tests {
         for i in 0..AFTER_CAP + 4 {
             p.record("よろしく", "宜しく", &format!("前{i}")).unwrap();
         }
+        p.sync();
         assert_eq!(p.stats[&key].after.len(), AFTER_CAP);
         assert!(p.stats[&key].after.contains_key("では"));
         let _ = std::fs::remove_file(&path);

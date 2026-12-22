@@ -7,7 +7,10 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 #[cfg(unix)]
 fn narrow(file: &File) -> std::io::Result<()> {
@@ -121,6 +124,96 @@ pub fn append_locked(path: &Path, line: &[u8]) -> std::io::Result<()> {
     written
 }
 
+const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 30 });
+const SETTLE_ALL: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 1 });
+
+struct Append {
+    path: PathBuf,
+    line: Vec<u8>,
+    written: Arc<Written>,
+}
+
+#[derive(Default)]
+struct Written {
+    lines: Mutex<u64>,
+    more: Condvar,
+}
+
+impl Append {
+    fn run(self) {
+        let made = self.path.parent().map_or(Ok(()), create_dir_all);
+        if let Err(e) = made.and_then(|()| append_locked(&self.path, &self.line)) {
+            tracing::warn!("append failed: {e}");
+        }
+        *self.written.lines.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.written.more.notify_all();
+    }
+}
+
+fn writer() -> Option<&'static Sender<Append>> {
+    static WRITER: OnceLock<Option<Sender<Append>>> = OnceLock::new();
+    WRITER
+        .get_or_init(|| {
+            let (queue, appends) = std::sync::mpsc::channel::<Append>();
+            std::thread::Builder::new()
+                .name("setsuna-history".into())
+                .spawn(move || appends.into_iter().for_each(Append::run))
+                .ok()
+                .map(|_| queue)
+        })
+        .as_ref()
+}
+
+#[derive(Default)]
+pub struct Appender {
+    sent: u64,
+    waited: u64,
+    written: Arc<Written>,
+}
+
+impl Appender {
+    pub fn send(&mut self, path: &Path, line: Vec<u8>) {
+        self.sent += 1;
+        let append = Append {
+            path: path.to_path_buf(),
+            line,
+            written: self.written.clone(),
+        };
+        let left = match writer() {
+            Some(queue) => queue.send(append).err().map(|e| e.0),
+            None => Some(append),
+        };
+        if let Some(append) = left {
+            append.run();
+        }
+    }
+
+    pub fn settle(&mut self) {
+        if self.waited < self.sent {
+            self.wait(SETTLE);
+        }
+    }
+
+    pub fn settle_all(&mut self) {
+        self.wait(SETTLE_ALL);
+    }
+
+    fn wait(&mut self, timeout: Duration) {
+        self.waited = self.sent;
+        let lines = self.written.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .written
+            .more
+            .wait_timeout_while(lines, timeout, |lines| *lines < self.sent);
+    }
+}
+
+impl Drop for Appender {
+    fn drop(&mut self) {
+        self.settle_all();
+    }
+}
+
 /// `f` run under `path`'s lock when no other process holds it (`None`
 /// when one does): a compaction's check that nothing was appended and its
 /// replacing the file are then one step to every appender.
@@ -179,6 +272,32 @@ mod tests {
         super::append_locked(&path, b"x\n").unwrap();
         assert_eq!(super::try_locked(&path, || Ok(3)).unwrap(), Some(3));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_sent_waits_for_the_lock_off_the_callers_thread() {
+        let dir = std::env::temp_dir().join(format!("setsuna-appender-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        let mut appender = super::Appender::default();
+        let sending = super::try_locked(&path, || {
+            let start = std::time::Instant::now();
+            appender.send(&path, b"1\n".to_vec());
+            appender.send(&path, b"2\n".to_vec());
+            let took = start.elapsed();
+            assert!(!path.exists(), "the lock is held");
+            Ok(took)
+        })
+        .unwrap()
+        .unwrap();
+        assert!(sending < super::APPEND_WAIT / 2, "{sending:?}");
+        appender.settle();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n2\n");
+        let deep = dir.join("made").join("b.jsonl");
+        appender.send(&deep, b"3\n".to_vec());
+        drop(appender);
+        assert_eq!(std::fs::read_to_string(&deep).unwrap(), "3\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

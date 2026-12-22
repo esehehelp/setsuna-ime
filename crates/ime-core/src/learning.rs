@@ -206,6 +206,7 @@ pub struct Learning {
     words: Vec<WordEntry>,
     word_key: HashMap<words::Word, usize>,
     loaded: bool,
+    appends: crate::private_file::Appender,
 }
 
 impl Learning {
@@ -236,6 +237,7 @@ impl Learning {
             words: Vec::new(),
             word_key: HashMap::new(),
             loaded: false,
+            appends: Default::default(),
         }
     }
 
@@ -269,6 +271,7 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
+        self.appends.settle();
         self.read_log();
         if !self.loaded {
             self.loaded = true;
@@ -535,6 +538,7 @@ impl Learning {
     /// Forget what was learned to put `surface` up for `reading`; false
     /// when nothing was.
     pub fn forget(&mut self, reading: &str, surface: &str) -> std::io::Result<bool> {
+        self.appends.settle_all();
         self.sync();
         if reading.is_empty() || surface.is_empty() || self.learned(reading, surface).is_empty() {
             return Ok(false);
@@ -562,20 +566,29 @@ impl Learning {
         {
             return Ok(());
         }
-        self.append(&Record {
+        let line = Self::line_of(&Record {
             reading: reading.to_string(),
             chosen: chosen.to_string(),
             rejected: rejected.to_string(),
             ..Record::default()
-        })
+        })?;
+        self.appends.send(&self.path, line);
+        #[cfg(test)]
+        self.appends.settle_all();
+        Ok(())
+    }
+
+    fn line_of(record: &Record) -> std::io::Result<Vec<u8>> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        Ok(line)
     }
 
     fn append(&mut self, record: &Record) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
+        let line = Self::line_of(record)?;
         // One append-mode write per line keeps lines from different
         // processes whole; the lock keeps them out of a compaction's way.
         crate::private_file::append_locked(&self.path, &line)?;
@@ -1166,6 +1179,23 @@ mod tests {
         );
         // where it applies, it goes
         assert!(l.forget("かさのしたで", "傘の下で").unwrap());
+    }
+
+    #[test]
+    fn a_choice_still_being_written_is_in_effect_for_the_next_list_and_forgotten_after() {
+        let t = TempFile::new("queued");
+        std::fs::create_dir_all(t.0.parent().unwrap()).unwrap();
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let held = crate::private_file::try_locked(&t.0, || {
+            l.appends
+                .send(&t.0, line("かんじ", "感じ", "漢字").into_bytes());
+            Ok(t.0.exists())
+        });
+        assert_eq!(held.unwrap(), Some(false));
+        let shown = list(&["漢字", "感じ"]);
+        assert_eq!(l.rerank("かんじ", shown.clone())[0], "感じ");
+        assert!(l.forget("かんじ", "感じ").unwrap());
+        assert_eq!(l.rerank("かんじ", shown)[0], "漢字");
     }
 
     #[test]
