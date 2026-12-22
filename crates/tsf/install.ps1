@@ -339,6 +339,11 @@ function Copy-InstallFile {
         Write-Log INFO "copied $Source -> $Destination"
         return $Destination
     } catch {
+        $same = try { Test-SameContent -Source $Source -Destination $Destination } catch { $false }
+        if ($same) {
+            Write-Log INFO "skip (unchanged, in use) $Destination"
+            return $Destination
+        }
         if (-not $AllowLockedFallback) {
             throw
         }
@@ -1277,7 +1282,7 @@ Write-Log INFO "registered Uninstall entry: $UninstReg"
 # one starts the new engine before it converts again (its client tries a
 # broken pipe once more anyway), and their files go with the rest below.
 function Stop-ReplacedEngines {
-    param([string[]]$Dirs, [string]$Engine, [string[]]$Files)
+    param([string[]]$Dirs, [string]$Engine, [string[]]$Files, [datetime]$InstalledAt)
     $norm = { param([string]$p) $p.Replace('\', '/').TrimEnd('/') }
     $session = (Get-Process -Id $PID).SessionId
     $engineNorm = & $norm $Engine
@@ -1290,7 +1295,7 @@ function Stop-ReplacedEngines {
         if (-not @($roots | Where-Object { $exe.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
         $cmd = & $norm ([string]$p.CommandLine)
         $missing = @($want | Where-Object { $cmd.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -lt 0 })
-        if ($exe -eq $engineNorm -and $missing.Count -eq 0) { continue }
+        if ($exe -eq $engineNorm -and ($missing.Count -eq 0 -or $p.CreationDate -gt $InstalledAt)) { continue }
         try {
             Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop
             $stopped += $p.ProcessId
@@ -1305,7 +1310,7 @@ function Stop-ReplacedEngines {
 # (files-only installs, as the tests run them, leave the running ones be)
 if (-not $NoElevate) {
     try {
-        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled, $RerankerInstalled, $TranslatorInstalled)
+        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled, $RerankerInstalled, $TranslatorInstalled) -InstalledAt (Get-Item -LiteralPath (Join-Path $InstallDir 'installed.toml')).LastWriteTime
     } catch {
         Write-Log WARN "could not stop the engines this install replaced: $_"
     }
