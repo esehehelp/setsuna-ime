@@ -646,6 +646,10 @@ pub fn drop_lone_katakana(candidates: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn flips_script(text: &str) -> bool {
+    has_script_flip(text) || has_lone_katakana(text)
+}
+
 fn has_lone_katakana(text: &str) -> bool {
     let hira = |c: char| matches!(c, '\u{3041}'..='\u{3096}');
     let kata = |c: char| matches!(c, '\u{30A1}'..='\u{30FA}') && !matches!(c, 'ヵ' | 'ヶ');

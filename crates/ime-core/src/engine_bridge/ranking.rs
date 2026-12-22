@@ -36,7 +36,13 @@ const NEAR_TOP: f32 = 2.0;
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
 
-fn repaired(top: usize, order: &[usize], costs: &[Option<f32>], model: &[f32]) -> Option<usize> {
+fn repaired(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
     let dear = costs.get(top).copied().flatten()?;
     let at_top = *model.get(top)?;
     order
@@ -44,6 +50,7 @@ fn repaired(top: usize, order: &[usize], costs: &[Option<f32>], model: &[f32]) -
         .copied()
         .filter(|&i| i != top && i < model.len() && at_top - model[i] <= BROKEN_WITHIN)
         .filter(|&i| costs[i].is_some_and(|c| dear - c >= BROKEN_GAP))
+        .filter(|&i| !crate::postprocess::flips_script(&candidates[i]))
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
 }
 
@@ -119,6 +126,31 @@ pub(super) fn order_candidates_with(
     if any_mixed {
         order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     }
+    let r: String = reading.iter().collect();
+    let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
+    let judge = |lex: &crate::lexicon::Lexicon, c: &str| {
+        let c: String = c.nfkc().collect();
+        lex.cost_and_shape(&c, &r)
+            .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
+    };
+    if let (Some(lex), true) = (
+        ranking.filter(|_| mode == Order::Quick && mend && scored),
+        order.len() > 1,
+    ) {
+        let top = order[0];
+        let near = |i: usize| result.scores[top] - result.scores[i] <= BROKEN_WITHIN;
+        if order[1..].iter().any(|&i| near(i)) {
+            let mut costs: Vec<Option<f32>> = vec![None; n];
+            for &i in order.iter().filter(|&&i| i == top || near(i)) {
+                costs[i] = judge(lex, &result.candidates[i]).map(|(c, _, _)| c);
+            }
+            if let Some(t) = repaired(&result.candidates, top, &order, &costs, &result.scores) {
+                order.retain(|&i| i != t);
+                scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
+                order.insert(0, t);
+            }
+        }
+    }
     if let (Some(lex), true) = (ranking.filter(|_| mode != Order::Quick), scored) {
         // the model's top as ordered so far stays first: the lexicon's costs
         // read no context, and putting their cheapest first lost more than
@@ -128,17 +160,8 @@ pub(super) fn order_candidates_with(
         // it put more golds in the first 20 (AJIMEE 87.9 -> 91.2, its proper
         // nouns 78.3 -> 83.3) either way.
         let model_top = order.first().copied();
-        let r: String = reading.iter().collect();
-        let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
-        let judged: Vec<Option<(f32, usize, usize)>> = result
-            .candidates
-            .iter()
-            .map(|c| {
-                let c: String = c.nfkc().collect();
-                lex.cost_and_shape(&c, &r)
-                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
-            })
-            .collect();
+        let judged: Vec<Option<(f32, usize, usize)>> =
+            result.candidates.iter().map(|c| judge(lex, c)).collect();
         let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _, _)| c)).collect();
         let mut shapes: Vec<Option<(usize, usize)>> =
             judged.iter().map(|j| j.map(|(_, p, b)| (p, b))).collect();
@@ -245,7 +268,7 @@ pub(super) fn order_candidates_with(
             }
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
             let first = model_top.map(|t| {
-                mend.then(|| repaired(t, &order, &costs, &result.scores))
+                mend.then(|| repaired(&result.candidates, t, &order, &costs, &result.scores))
                     .flatten()
                     .unwrap_or(t)
             });

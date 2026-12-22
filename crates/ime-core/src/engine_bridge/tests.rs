@@ -1855,6 +1855,45 @@ fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_bette
 }
 
 #[test]
+fn the_quick_order_and_the_whole_one_have_the_same_first_candidate() {
+    use super::ranking::{order_candidates_with, Order};
+    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\n\
+                 カ\tか\t20.0\tnoun\nじ\tじ\t0.5\tparticle\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-same-first-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let lex = crate::lexicon::Lexicon::open(&path).unwrap();
+    let first = |candidates: &[&str], scores: &[f32], order: Order, mend: bool| {
+        let mut r = EngineResult {
+            reading: "かじ".into(),
+            candidates: candidates.iter().map(|c| c.to_string()).collect(),
+            scores: scores.to_vec(),
+            ..Default::default()
+        };
+        order_candidates_with(Some(&lex), &mut r, order, mend);
+        assert_eq!(r.scores.len(), r.candidates.len());
+        assert!(r.scores.iter().all(|s| *s <= r.scores[0]), "{r:?}");
+        r.candidates[0].clone()
+    };
+    for (candidates, scores, mend, want) in [
+        (&["カ事", "家事"][..], &[-1.3, -2.3][..], true, "家事"),
+        (&["カ事", "家事"], &[-1.3, -2.3], false, "カ事"),
+        (&["カ事", "家事"], &[-0.1, -2.3], true, "カ事"),
+        (&["カ事", "カじ", "家事"], &[-1.3, -1.5, -2.3], true, "家事"),
+        (&["家事", "カ事"], &[-1.3, -1.4], true, "家事"),
+        (&["カ事"], &[-1.3], true, "カ事"),
+        (&["カ事", "ヵ事", "家事"], &[-1.3, -1.4, -2.7], true, "家事"),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            assert_eq!(first(candidates, scores, order, mend), want, "{order:?}");
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn the_live_conversion_starts_at_the_length_set() {
     let (mut bridge, mock) = bridge_with_mock();
     bridge.set_live_conversion(true);
@@ -3275,7 +3314,7 @@ fn the_lexicon_scores_the_candidates_and_drops_the_near_misses() {
     answer_scored(
         &mock,
         &["続頭", "続当", "続投", "続騰"],
-        &[-0.5, -5.6, -1.0, -1.5],
+        &[-0.5, -5.6, -2.1, -2.5],
     );
     bridge.apply_async_result();
     let (list, _) = shown(&bridge.handle_space().actions).unwrap();
@@ -3352,7 +3391,7 @@ fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list(
 }
 
 #[test]
-fn a_broken_preview_is_mended_once_the_idle_makes_the_list() {
+fn a_broken_first_candidate_is_mended_before_the_preview_shows_it() {
     let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\nカ\tか\t20.0\tnoun\n\
                  の\tの\t3.0\tparticle\n";
     let path = std::env::temp_dir().join(format!(
@@ -3369,14 +3408,10 @@ fn a_broken_preview_is_mended_once_the_idle_makes_the_list() {
     answer_scored(&mock, &["カ事の", "家事の"], &[-1.3, -2.3]);
     let actions = bridge.apply_async_result();
     assert!(
-        matches!(actions.last(), Some(Action::UpdatePreedit { text }) if text == "カ事の"),
-        "{actions:?}"
-    );
-    let actions = bridge.tick();
-    assert!(
         matches!(actions.last(), Some(Action::UpdatePreedit { text }) if text == "家事の"),
         "{actions:?}"
     );
+    assert!(bridge.tick().is_empty());
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["家事の"]);
     let _ = std::fs::remove_file(&path);
 }
@@ -4894,7 +4929,7 @@ fn the_lexicon_keeps_the_corrected_readings_candidates() {
     answer_scored(
         &mock,
         &["有りがと", "有難う", "有り難う"],
-        &[-0.5, -0.7, -1.2],
+        &[-0.5, -2.1, -2.4],
     );
     mock.state
         .next
