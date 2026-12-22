@@ -6,7 +6,7 @@ CPU だけで 1 文あたり約 1 ms で変換できる、非自己回帰ニュ�
 | プラットフォーム | フロントエンド | 対応環境 | ステータス |
 |---|---|---|---|
 | **Windows** | TSF | Windows 10 / 11（x64） | 利用可能 |
-| **Linux** | fcitx5 | x86_64・fcitx5 5.1 以上・glibc 2.39 以上 | 利用可能 |
+| **Linux** | fcitx5 | x86_64・fcitx5 5.1.12 以上・glibc 2.39 以上 | 利用可能 |
 | **Android** | Android IME | arm64・Android 8（API 26）以降 | 開発中 |
 
 ## どんな IME か
@@ -49,7 +49,16 @@ irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1 
 
 ### Linux（fcitx5）
 
-Arch Linux・Fedora 40+・Ubuntu 24.04+ などの x86_64 環境向けです。既定モデルと辞書を取得し、fcitx5 への登録・再起動まで行います。
+x86_64 で、次のバージョン以上のライブラリがある環境向けです（検証は Arch Linux で行っています）。
+
+- fcitx5 5.1.12
+- glibc 2.39
+- libstdc++ 6.0.32（GCC 13.2）
+- WebKitGTK 4.1（設定画面を使う場合）
+
+fcitx5 が古いとインストールは完了しますが、アドオンが読み込まれません。バージョンは `fcitx5 --version` で確認できます。
+
+既定モデルと辞書を取得し、fcitx5 への登録・再起動まで行います。
 
 ```sh
 curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/install.sh | sudo bash
@@ -130,7 +139,7 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 Rust（stable）があれば、モデルファイル未配置でも `cargo build --release` と `cargo test` を実行できます。
 
 - **Windows**: `cargo build --release` のあと `pwsh crates/tsf/install.ps1` で公開モデル・辞書を取得して導入できます（リリース zip・`setup.ps1` の作成は `pwsh crates/tsf/package.ps1`）。
-- **Linux（fcitx5）**: fcitx5 開発パッケージ・WebKitGTK 4.1 開発パッケージ・C/C++ コンパイラ・`cmake`・`curl`・`jq` を用意し、`crates/linux/package.sh` を実行したあと `sudo bash target/dist/install.sh --archive target/dist/setsuna-ime-*.tar.gz` で導入できます。
+- **Linux（fcitx5）**: fcitx5 開発パッケージ（5.1.12 以上）・WebKitGTK 4.1 開発パッケージ・C/C++ コンパイラ・`cmake`・`curl`・`jq` を用意し、`crates/linux/package.sh` を実行したあと `sudo bash target/dist/install.sh --archive target/dist/setsuna-ime-*.tar.gz` で導入できます。
 - **Android**: Android SDK（platform 35 + NDK）・JDK 17+・`rustup target add aarch64-linux-android`・`cargo install cargo-ndk` を用意し、`pwsh crates/android/build.ps1 -Install` でビルド・インストールできます（リリースビルドは `-Release`）。
 
 ## ライセンス

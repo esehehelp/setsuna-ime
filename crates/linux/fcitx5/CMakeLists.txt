@@ -27,7 +27,9 @@ project(fcitx5-setsuna VERSION ${CMAKE_MATCH_1} LANGUAGES CXX)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(GNUInstallDirs)
-find_package(Fcitx5Core 5.1 REQUIRED)
+# 5.1.12: FCITX_ADDON_FACTORY_V2 (5.1.11: showCustomInputMethodInformation,
+# 5.1.9: CandidateWord::setComment)
+find_package(Fcitx5Core 5.1.12 REQUIRED)
 include("${FCITX_INSTALL_CMAKECONFIG_DIR}/Fcitx5Utils/Fcitx5CompilerSettings.cmake")
 
 set(SETSUNA_MODULE_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/setsuna-ime" CACHE PATH
