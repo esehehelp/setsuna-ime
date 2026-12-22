@@ -485,17 +485,18 @@ impl SetsunaTextService_Impl {
     /// reached it), show the mode on the taskbar and by the caret (not for
     /// the IME's own change at a field's start).
     pub(crate) fn set_mode(&self, on: bool, pic: Option<&ITfContext>) {
-        let (actions, changed, quiet, converts, client_id) = {
+        let (actions, changed, quiet, converts, client_id, mode) = {
             let mut inner = self.inner.borrow_mut();
+            let mode = inner.engine.input_mode();
             let quiet = std::mem::take(&mut inner.quiet_mode_change);
             let converts = inner.engine.has_client();
             if inner.enabled == on {
-                (Vec::new(), false, quiet, converts, inner.client_id)
+                (Vec::new(), false, quiet, converts, inner.client_id, mode)
             } else {
                 let flush = inner.engine.handle_enter();
                 inner.enabled = on;
                 inner.engine.forget_context();
-                (flush.actions, true, quiet, converts, inner.client_id)
+                (flush.actions, true, quiet, converts, inner.client_id, mode)
             }
         };
         tracing::info!("IME mode: enabled={on}");
@@ -520,7 +521,7 @@ impl SetsunaTextService_Impl {
             // then put back unless a new one took its place meanwhile
             let popup = self.inner.borrow_mut().mode_popup.take();
             if let Some(mut popup) = popup {
-                popup.show(on, converts, at);
+                popup.show(on, mode, converts, at);
                 let mut inner = self.inner.borrow_mut();
                 if inner.mode_popup.is_none() {
                     inner.mode_popup = Some(popup);
