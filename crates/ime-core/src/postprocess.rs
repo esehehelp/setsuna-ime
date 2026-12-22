@@ -805,8 +805,12 @@ pub fn auto_width(cand: &str, context: &str) -> String {
         let inside = a < i && i + 1 < b;
         inside || {
             let before: String = context.chars().chain(chars[..i].iter().copied()).collect();
-            !crate::mixed::sentence_of(&before).0
-                && !(half[i] == ':' && crate::mixed::colon_is_japanese(&before))
+            let sentence = crate::mixed::sentence_of(&before);
+            match half[i] {
+                ':' => sentence.is_english() && !crate::mixed::colon_is_japanese(&before),
+                '!' | '?' | '(' | ')' => sentence.is_english(),
+                _ => !sentence.japanese,
+            }
         }
     };
     (0..chars.len())
@@ -1214,6 +1218,8 @@ mod tests {
         );
         assert_eq!(auto("My DSL:", "My DSL:", "書けない。"), "My DSL：");
         assert_eq!(auto("My DSL:", "My DSL:", ""), "My DSL:");
+        assert_eq!(auto("My DSL!", "My DSL!", "書けない。"), "My DSL！");
+        assert_eq!(auto("My DSL!", "My DSL!", ""), "My DSL!");
         assert_eq!(auto("See http://a", "See http://a", "あ："), "See http://a");
         // full-width letters: their symbols too
         assert_eq!(auto("Ｏｋ！", "Ok!", "ＸＹＺ"), "Ｏｋ！");

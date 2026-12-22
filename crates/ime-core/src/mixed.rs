@@ -2171,6 +2171,13 @@ fn english_sentence(chars: &[char], spans: &[Span], before: Option<&str>) -> usi
         end += 1;
     }
     let words = spans[..end].iter().filter(|s| s.lang == Lang::En).count();
+    let mut sentence = sentence_of(before.unwrap_or(""));
+    for s in spans[..end].iter().filter(|s| s.lang == Lang::En) {
+        sentence.add(chars[s.start..s.end].iter().copied());
+    }
+    if !sentence.is_english() {
+        return 0;
+    }
     let last = spans[end - 1];
     let complete =
         end == spans.len() || last.lang == Lang::Ja && ends_sentence(&chars[last.start..last.end]);
@@ -2278,7 +2285,7 @@ fn is_japanese(c: char) -> bool {
 /// The sentence the text `before` the caret ends in: whether it has
 /// Japanese in it, its English words, and whether the sentence before it
 /// was Japanese (its end a 。 or kana).
-pub(crate) fn sentence_of(before: &str) -> (bool, usize, bool) {
+pub(crate) fn sentence_of(before: &str) -> Sentence {
     let chars: Vec<char> = before.chars().collect();
     // the end of the last sentence: 。！？ or a line break, or `.` `!` `?`
     // before a space (not example.com)
@@ -2292,16 +2299,45 @@ pub(crate) fn sentence_of(before: &str) -> (bool, usize, bool) {
         .map_or(0, |i| i + 1);
     let tail: String = chars[end..].iter().collect();
     let japanese = tail.chars().any(is_japanese);
-    let words = tail
-        .split_whitespace()
-        .filter(|w| w.chars().any(|c| c.is_ascii_alphabetic()))
-        .count();
-    let prev_ja = chars[..end]
+    let after_japanese = chars[..end]
         .iter()
         .rev()
         .find(|c| !c.is_whitespace())
         .is_some_and(|&c| is_japanese(c));
-    (japanese, words, prev_ja)
+    let mut sentence = Sentence {
+        japanese,
+        after_japanese,
+        ..Sentence::default()
+    };
+    for word in tail.split_whitespace() {
+        if word.chars().any(|c| c.is_ascii_alphabetic()) {
+            sentence.add(word.chars());
+        }
+    }
+    sentence
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sentence {
+    pub(crate) japanese: bool,
+    words: usize,
+    lowercase: usize,
+    pub(crate) after_japanese: bool,
+}
+
+impl Sentence {
+    fn add(&mut self, mut word: impl Iterator<Item = char>) {
+        self.words += 1;
+        self.lowercase += usize::from(!word.any(|c| c.is_ascii_uppercase()));
+    }
+
+    fn is_name(&self) -> bool {
+        self.lowercase == 0 || self.words < 2
+    }
+
+    pub(crate) fn is_english(&self) -> bool {
+        !self.japanese && !(self.after_japanese && self.is_name())
+    }
 }
 
 /// Whether the sentence punctuation typed right after `before` is English
@@ -2312,8 +2348,7 @@ pub fn english_after(before: &str) -> bool {
     if !before.ends_with(|c: char| c.is_ascii_alphabetic()) {
         return false;
     }
-    let (japanese, words, prev_ja) = sentence_of(before);
-    !japanese && (words >= 2 || !prev_ja)
+    sentence_of(before).is_english()
 }
 
 pub fn english_mark_after(mark: char, before: &str) -> bool {
@@ -2322,7 +2357,7 @@ pub fn english_mark_after(mark: char, before: &str) -> bool {
 
 pub(crate) fn colon_is_japanese(before: &str) -> bool {
     let last = before.chars().rev().find(|c| matches!(c, ':' | '：'));
-    last == Some('：') || last.is_none() && sentence_of(before).2
+    last == Some('：') || last.is_none() && sentence_of(before).after_japanese
 }
 
 fn japanese_colon(chars: &[char], mark: Span, before: &str) -> bool {
@@ -2337,7 +2372,7 @@ fn japanese_colon(chars: &[char], mark: Span, before: &str) -> bool {
 /// before it read as one text): `this is a pen.`, `hello, world.`, `.`
 /// after an English text committed; これはgoogle。 stays.
 fn english_punctuation(chars: &[char], spans: &mut [Span], before: &str) {
-    let (mut japanese, mut words, mut prev_ja) = sentence_of(before);
+    let mut sentence = sentence_of(before);
     let after_before = before.ends_with(|c: char| c.is_ascii_alphabetic());
     for k in 0..spans.len() {
         let s = spans[k];
@@ -2349,28 +2384,34 @@ fn english_punctuation(chars: &[char], spans: &mut [Span], before: &str) {
             } else {
                 k > 0 && spans[k - 1].end == s.start && spans[k - 1].lang == Lang::En
             };
+            let spaced_colon = text == [':'] && chars.get(s.end) == Some(&' ');
             let english = s.lang == Lang::En
                 || after_word
-                    && !japanese
-                    && (words >= 2 || !prev_ja)
-                    && !japanese_colon(chars, s, before);
+                    && (sentence.is_english() && !japanese_colon(chars, s, before)
+                        || spaced_colon && !sentence.japanese && sentence.words >= 2);
             if english {
                 spans[k].lang = Lang::En;
             }
             if text.iter().any(ends) {
-                (japanese, words, prev_ja) = (false, 0, !english);
+                sentence = Sentence {
+                    after_japanese: !english,
+                    ..Sentence::default()
+                };
             }
         } else if s.lang == Lang::En {
-            words += 1;
+            sentence.add(text.iter().copied());
         } else if let Some(last) = text.iter().rposition(ends) {
             // a Japanese span with a sentence's end in it (けんさく。)
-            japanese = text[last + 1..].iter().any(|c| c.is_ascii_alphabetic());
-            (words, prev_ja) = (0, true);
+            sentence = Sentence {
+                japanese: text[last + 1..].iter().any(|c| c.is_ascii_alphabetic()),
+                after_japanese: true,
+                ..Sentence::default()
+            };
         } else if text
             .iter()
             .any(|&c| c.is_ascii_alphabetic() || is_japanese(c))
         {
-            japanese = true;
+            sentence.japanese = true;
         }
     }
 }
@@ -3536,6 +3577,13 @@ pub(crate) mod tests {
         // Japanese in the sentence, or one word after a Japanese one
         assert!(!english_after("これはGoogle"));
         assert!(!english_after("ありがとう。OK"));
+        for name in ["Claude Code", "GitHub Actions", "iPhone Pro", "OK Google"] {
+            assert!(!english_after(&format!("使うのはこれ。{name}")), "{name}");
+            assert!(!english_after(&format!("- 使う\n- {name}")), "{name}");
+            assert!(english_after(&format!("I use this. {name}")), "{name}");
+            assert!(english_after(name), "{name}");
+        }
+        assert!(english_after("使うのはこれ。Claude Code is good"));
         // not right after a word
         assert!(!english_after("Hello "));
         assert!(!english_after("100"));

@@ -5390,8 +5390,15 @@ fn a_colon_after_english_words_is_the_documents() {
         let out = bridge.handle_punctuation("：");
         assert_eq!(out.actions, [commit(":")], "{before}");
     }
-    bridge.set_app_context(Some("もう書けない。Python DSL"));
+    bridge.set_app_context(Some("もう書けない。Thank you"));
     assert_eq!(bridge.handle_punctuation("。").actions, [commit(".")]);
+
+    bridge.set_app_context(Some("もう書けない。Claude Code"));
+    assert_eq!(
+        bridge.handle_punctuation("。").actions,
+        [preedit_action("。")]
+    );
+    bridge.handle_escape();
 
     let (mut bridge, _mock) = mixed_bridge();
     bridge.set_app_context(Some("もう書けない。"));
