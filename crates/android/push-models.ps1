@@ -155,10 +155,9 @@ $pushed = @{}
 foreach ($f in $Files) { $pushed[$f[1]] = $true }
 foreach ($top in @($Files | ForEach-Object { $_[1].Split('/')[0] } | Sort-Object -Unique)) {
     if ($top -eq 'names') { continue }
-    # analyzer/<name>/... and translator/<name>/...: other directories; elsewhere the files
-    $depth = if ($top -in @('analyzer', 'translator')) { 2 } else { 1 }
+    # what is right under $top: a file, or a directory (analyzer/<name>/..., translator/<name>/...)
     $kept = @($pushed.Keys | Where-Object { $_.StartsWith("$top/") } | ForEach-Object {
-        ($_.Split('/')[0..($depth - 1)]) -join '/'
+        ($_.Split('/')[0..1]) -join '/'
     } | Sort-Object -Unique)
     $there = & $Adb shell "run-as $Package sh -c 'cd files/models/$top 2>/dev/null && ls -1'"
     foreach ($name in @($there | ForEach-Object { "$_".Trim() } | Where-Object { $_ })) {
