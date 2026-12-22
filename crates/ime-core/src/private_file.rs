@@ -8,9 +8,10 @@
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
+
+use crate::worker::{Refused, Worker};
 
 #[cfg(unix)]
 fn narrow(file: &File) -> std::io::Result<()> {
@@ -150,19 +151,13 @@ impl Append {
     }
 }
 
-fn writer() -> Option<&'static Sender<Append>> {
-    static WRITER: OnceLock<Option<Sender<Append>>> = OnceLock::new();
-    WRITER
-        .get_or_init(|| {
-            let (queue, appends) = std::sync::mpsc::channel::<Append>();
-            std::thread::Builder::new()
-                .name("setsuna-history".into())
-                .spawn(move || appends.into_iter().for_each(Append::run))
-                .ok()
-                .map(|_| queue)
-        })
-        .as_ref()
-}
+static WRITER: Worker<Append> = Worker::new(
+    "setsuna-history",
+    usize::MAX,
+    Duration::from_secs(60),
+    Append::run,
+    || {},
+);
 
 #[derive(Default)]
 pub struct Appender {
@@ -179,11 +174,7 @@ impl Appender {
             line,
             written: self.written.clone(),
         };
-        let left = match writer() {
-            Some(queue) => queue.send(append).err().map(|e| e.0),
-            None => Some(append),
-        };
-        if let Some(append) = left {
+        if let Err(Refused::Full(append) | Refused::NoThread(append)) = WRITER.send(append) {
             append.run();
         }
     }

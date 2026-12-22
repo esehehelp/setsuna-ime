@@ -164,7 +164,7 @@ pub const UNKNOWN_COST: f32 = 30.0;
 enum Bytes {
     Mapped {
         map: memmap2::Mmap,
-        _file: std::fs::File,
+        file: std::fs::File,
     },
     Owned(Vec<u8>),
 }
@@ -296,6 +296,10 @@ fn pad8(n: usize) -> usize {
 
 impl Lexicon {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, crate::config::cache_dir().as_deref())
+    }
+
+    fn open_with(path: &Path, cache: Option<&Path>) -> Result<Self> {
         let file =
             crate::data_file::open(path).with_context(|| format!("open {}", path.display()))?;
         if crate::data_file::may_change(path) {
@@ -303,14 +307,32 @@ impl Lexicon {
                 .with_context(|| format!("read {}", path.display()))?;
             return Self::from_bytes(Bytes::Owned(bytes));
         }
+        let mark = cache.and_then(|cache| {
+            crate::data_file::mark(cache, "lexicon", packed::CHECKS, path, &file)
+        });
+        let sound = mark.as_deref().is_some_and(Path::exists);
         // SAFETY: the lexicon is a read-only data file the IME installs; it
         // is not written while mapped.
         let map = unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("map {}", path.display()))?;
-        Self::from_bytes(Bytes::Mapped { map, _file: file })
+        let lexicon = Self::from_checked(Bytes::Mapped { map, file }, sound)?;
+        if let Some(mark) = mark.filter(|_| !sound) {
+            crate::data_file::leave(&mark);
+        }
+        Ok(lexicon)
+    }
+
+    fn warm(&self) {
+        if let Bytes::Mapped { file, .. } = &self.bytes {
+            crate::data_file::warm(file);
+        }
     }
 
     fn from_bytes(bytes: Bytes) -> Result<Self> {
+        Self::from_checked(bytes, false)
+    }
+
+    fn from_checked(bytes: Bytes, sound: bool) -> Result<Self> {
         ensure!(
             bytes.len() >= HEADER && &bytes[..8] == MAGIC,
             "not a lexicon"
@@ -324,7 +346,7 @@ impl Lexicon {
         );
         let id = NEXT_LEXICON_ID.fetch_add(1, Ordering::Relaxed);
         if version == packed::VERSION {
-            let p = packed::Packed::open(&bytes)?;
+            let p = packed::Packed::open(&bytes, sound)?;
             return Ok(Self {
                 id,
                 keys: p.keys(),
@@ -1488,7 +1510,9 @@ impl Shared {
             let _ = std::thread::Builder::new()
                 .name("setsuna-lexicon".into())
                 .spawn(move || {
-                    ahead.opened();
+                    if let Some(lexicon) = ahead.opened() {
+                        lexicon.warm();
+                    }
                 });
         }
         shared
@@ -2016,6 +2040,51 @@ mod tests {
         .unwrap();
         assert!(packed.partial());
         assert_eq!(packed.len(), 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lexicon_found_sound_is_not_read_through_again_until_it_changes() {
+        let dir = std::env::temp_dir().join(format!("setsuna-lex-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, cache) = (dir.join("a.lexicon"), dir.join("cache"));
+        let table = "今日\tきょう\t8.0\tnoun\n京\tきょう\t11.0\tnoun\n会\tかい\t9.0\tnoun\n";
+        let sound = Lexicon::build_packed(table, None, None).unwrap();
+        let mut damaged = sound.clone();
+        let entries = u32::from_le_bytes(sound[48 + 8 * 9..][..4].try_into().unwrap()) as usize;
+        damaged[entries..entries + 4].fill(0xff);
+        let marks = || {
+            std::fs::read_dir(&cache)
+                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let at = |secs: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        std::fs::write(&path, &damaged).unwrap();
+        at(1_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_err());
+        assert!(marks().is_empty());
+        std::fs::write(&path, &sound).unwrap();
+        at(2_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        let first = marks();
+        assert_eq!(first.len(), 1);
+        std::fs::write(&path, &damaged).unwrap();
+        at(2_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        assert!(Lexicon::open_with(&path, None).is_err());
+        at(3_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_err());
+        std::fs::write(&path, &sound).unwrap();
+        at(4_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        assert_eq!(marks().len(), 1);
+        assert_ne!(marks(), first);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a lexicon answers, to compare one file with another: its

@@ -26,9 +26,11 @@ use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+use crate::worker::{Refused, Worker};
 
 static LOG_NAME: OnceLock<&'static str> = OnceLock::new();
 /// Cached resolved log file path for `LOG_NAME` (its parent directory ensured
@@ -105,59 +107,69 @@ enum Entry {
     Flush(SyncSender<()>),
 }
 
+impl Entry {
+    fn take(self, write: impl FnOnce(&str)) {
+        match self {
+            Self::Line(line) => write(&line),
+            Self::Flush(done) => {
+                let _ = done.try_send(());
+            }
+        }
+    }
+}
+
 /// Lines waiting for the writer: past this (a disk that stands still for
 /// some hundred keys) lines are dropped, and counted.
 const QUEUE: usize = 4096;
 
 /// The queue to the writing thread; lines dropped since the last one taken.
-struct Writer {
-    queue: SyncSender<Entry>,
+struct Writer<F = fn(Entry)> {
+    worker: Worker<Entry, F>,
     dropped: AtomicUsize,
 }
 
-impl Writer {
-    /// A writer giving each line to `write`, on a thread of its own.
-    fn start(size: usize, mut write: impl FnMut(&str) + Send + 'static) -> Option<Self> {
-        let (queue, entries) = mpsc::sync_channel(size);
-        std::thread::Builder::new()
-            .name("setsuna-log".into())
-            .spawn(move || {
-                for entry in entries {
-                    match entry {
-                        Entry::Line(line) => write(&line),
-                        Entry::Flush(done) => {
-                            let _ = done.try_send(());
-                        }
-                    }
-                }
-            })
-            .ok()?;
-        Some(Self {
-            queue,
+impl<F: Fn(Entry) + Send + Sync + 'static> Writer<F> {
+    const fn new(size: usize, take: F, rest: fn()) -> Self {
+        Self {
+            worker: Worker::new("setsuna-log", size, WRITER_IDLE, take, rest),
             dropped: AtomicUsize::new(0),
-        })
+        }
     }
 
     /// Hand `line` over, never waiting.
-    fn send(&self, mut line: String) {
+    fn send(&'static self, mut line: String) {
         let dropped = self.dropped.swap(0, Ordering::Relaxed);
         if dropped > 0 {
             line = format!("({dropped} lines dropped here: the disk was too slow)\n{line}");
         }
-        if let Err(TrySendError::Full(_)) = self.queue.try_send(Entry::Line(line)) {
-            self.dropped.fetch_add(dropped + 1, Ordering::Relaxed);
+        match self.worker.send(Entry::Line(line)) {
+            Ok(()) => {}
+            Err(Refused::Full(_)) => {
+                self.dropped.fetch_add(dropped + 1, Ordering::Relaxed);
+            }
+            Err(Refused::NoThread(entry)) => self.worker.run_here(entry),
         }
     }
 
-    fn flush(&self, timeout: Duration) {
+    fn flush(&'static self, timeout: Duration) {
         let (done, wait) = mpsc::sync_channel(1);
-        if self.queue.try_send(Entry::Flush(done)).is_ok() {
+        if self.worker.running() && self.worker.send(Entry::Flush(done)).is_ok() {
             let _ = wait.recv_timeout(timeout);
         }
     }
 }
 
-static WRITER: OnceLock<Option<Writer>> = OnceLock::new();
+const WRITER_IDLE: Duration = Duration::from_secs(60);
+
+static WRITER: Writer = Writer::new(QUEUE, take, close_log);
+
+fn take(entry: Entry) {
+    entry.take(write_line);
+}
+
+fn close_log() {
+    *OPEN_LOG.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 pub fn log(message: impl AsRef<str>) {
     if LOG_NAME.get().is_none() {
@@ -169,19 +181,13 @@ pub fn log(message: impl AsRef<str>) {
         std::process::id(),
         message.as_ref()
     );
-    match WRITER.get_or_init(|| Writer::start(QUEUE, write_line)) {
-        Some(writer) => writer.send(line),
-        // no thread to be had
-        None => write_line(&line),
-    }
+    WRITER.send(line);
 }
 
 /// Wait, `timeout` at most, for the lines logged so far to be in the file:
 /// before the process may end (a panic).
 pub fn flush(timeout: Duration) {
-    if let Some(Some(writer)) = WRITER.get() {
-        writer.flush(timeout);
-    }
+    WRITER.flush(timeout);
 }
 
 fn write_line(line: &str) {
@@ -305,17 +311,18 @@ mod tests {
     fn a_disk_that_stands_still_holds_up_no_one_who_logs() {
         let (gate, open) = mpsc::channel::<()>();
         let written = std::sync::Arc::new(Mutex::new(Vec::new()));
-        let writer = {
+        let writer: &'static _ = {
             let written = written.clone();
-            let mut waited = false;
-            Writer::start(4, move |line| {
-                if !waited {
-                    open.recv().unwrap();
-                    waited = true;
-                }
-                written.lock().unwrap().push(line.to_string());
-            })
-            .unwrap()
+            let open = Mutex::new(Some(open));
+            let take = move |entry: Entry| {
+                entry.take(|line| {
+                    if let Some(open) = open.lock().unwrap().take() {
+                        open.recv().unwrap();
+                    }
+                    written.lock().unwrap().push(line.to_string());
+                })
+            };
+            Box::leak(Box::new(Writer::new(4, take, || {})))
         };
         let t = Instant::now();
         for i in 0..100 {
