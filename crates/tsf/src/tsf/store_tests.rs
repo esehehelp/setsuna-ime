@@ -332,7 +332,12 @@ impl Typing {
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
             let threads: ITfThreadMgr =
                 CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER).unwrap();
-            let client = threads.Activate().unwrap();
+            let mut client = 0;
+            threads
+                .cast::<ITfThreadMgrEx>()
+                .unwrap()
+                .ActivateEx(&mut client, TF_TMAE_NOACTIVATETIP)
+                .unwrap();
             let document = threads.CreateDocumentMgr().unwrap();
             let mut context = None;
             let mut cookie = 0;

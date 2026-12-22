@@ -1211,13 +1211,12 @@ fn left_on_a_live_conversion_ending_in_english_types_no_space() {
 fn mixed_candidates_keep_the_english_as_typed() {
     let (mut bridge, mock) = mixed_bridge();
     type_str(&mut bridge, "googlede");
-    mock.set_result("googleで", &["Googleで", "googleで"]);
+    mock.set_result("googleで", &["Googleで", "goggleで", "googleで"]);
     bridge.apply_async_result();
-    let out = bridge.handle_space();
-    assert!(out.actions.iter().any(|a| matches!(
-        a,
-        Action::ShowCandidates { list, .. } if list[0] == "googleで" && !list.iter().any(|c| c == "Googleで")
-    )));
+    let (list, selected) = shown(&bridge.handle_space().actions).unwrap();
+    assert_eq!((list[0].as_str(), selected), ("googleで", 0));
+    assert!(!list.contains(&"goggleで".to_string()), "{list:?}");
+    assert_eq!(list.iter().filter(|c| *c == "Googleで").count(), 1);
 }
 
 #[test]
@@ -5475,5 +5474,51 @@ fn the_other_readings_late_list_leaves_the_predictions_open() {
     });
     assert!(bridge.apply_async_result().is_empty());
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_english_words_other_cases_are_offered_learned_and_hidden() {
+    let dir = std::env::temp_dir().join(format!("setsuna-bridge-cases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut bridge, mock) = mixed_bridge();
+    let cfg = crate::config::LearningCfg::default();
+    bridge.set_learning(Some(Learning::at(dir.join("learning.jsonl"), &cfg)));
+    bridge.set_hidden(Some(crate::hidden::Hidden::at(dir.join("hidden.jsonl"))));
+    let twice = |bridge: &mut EngineBridge| {
+        type_str(bridge, "google");
+        mock.set_result("google", &["google"]);
+        bridge.apply_async_result();
+        bridge.handle_space();
+        shown(&bridge.handle_space().actions).unwrap().0
+    };
+    let pick = |bridge: &mut EngineBridge, list: &[String], word: &str| {
+        for _ in 0..list.iter().position(|c| c == word).unwrap() {
+            bridge.handle_down();
+        }
+    };
+    let list = twice(&mut bridge);
+    assert_eq!(list, v(&["google ", "google", "GOOGLE", "Google"]));
+    pick(&mut bridge, &list, "GOOGLE");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["GOOGLE"]);
+    let list = twice(&mut bridge);
+    assert_eq!(list[0], "GOOGLE");
+    pick(&mut bridge, &list, "Google");
+    let out = bridge.handle_forget_candidate();
+    assert_eq!(status(&out.actions), Some("候補を非表示にしました"));
+    bridge.handle_escape();
+    bridge.handle_escape();
+    let list = twice(&mut bridge);
+    assert_eq!(list, v(&["GOOGLE", "google ", "google"]));
+    bridge.handle_escape();
+    bridge.handle_escape();
+    type_str(&mut bridge, "googlewotukau");
+    mock.set_result("googleをつかう", &["googleを使う", "googleを遣う"]);
+    bridge.apply_async_result();
+    let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+    assert_eq!(list[..2], v(&["googleを使う", "googleを遣う"])[..]);
+    for word in ["GOOGLEを使う", "Googleを使う"] {
+        assert!(list.contains(&word.to_string()), "{word} not in {list:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

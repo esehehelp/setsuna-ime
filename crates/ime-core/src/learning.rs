@@ -699,7 +699,8 @@ impl Learning {
             .map(|&(i, _)| &self.entries[i])
             .filter(|e| e.reading_text == reading)
             .max_by_key(|e| e.last)
-            .filter(|_| self.strength > 0.0 && reading_chars.len() >= SAME_READING)
+            .filter(|_| self.strength > 0.0)
+            .filter(|_| reading_chars.len() >= SAME_READING || reading.is_ascii())
             .map(|e| e.chosen_text.as_str());
         let mut candidates =
             with_learned_forms(&reading_chars, candidates, &exact, &word_hits, fits);
@@ -1313,6 +1314,17 @@ mod tests {
             },
         );
         assert_eq!(off.rerank(reading, shown.clone())[0], shown[0]);
+    }
+
+    #[test]
+    fn a_word_in_letters_comes_as_last_written_however_short_or_low() {
+        let t = TempFile::new("letters");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let shown = list(&["api ", "アピ", "api", "亜日", "あぴ", "API", "Api"]);
+        l.record("api", "API", "api ").unwrap();
+        assert_eq!(l.rerank("api", shown.clone())[0], "API");
+        l.record("api", "api", "API").unwrap();
+        assert_eq!(l.rerank("api", shown.clone())[0], "api");
     }
 
     #[test]

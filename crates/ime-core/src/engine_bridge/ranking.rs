@@ -419,6 +419,7 @@ impl EngineBridge {
     /// with the other reading's candidates and the input as typed (see
     /// `AltList`). Unchanged without one.
     fn mixed_list(&mut self, main: Vec<String>) -> Vec<String> {
+        let forms = self.word_forms(&main);
         let Some(alt) = self.comp.alt.as_mut() else {
             return main;
         };
@@ -439,11 +440,15 @@ impl EngineBridge {
         if alt.ends_english {
             list.extend(main.first().map(|top| format!("{top} ")));
             list.extend(other_early.iter().cloned());
-            list.extend(main);
+            let (first, late) = main.split_at(main.len().min(1));
+            list.extend(first.iter().cloned());
+            list.extend(forms);
+            list.extend(late.iter().cloned());
         } else {
             let (early, late) = main.split_at(main.len().min(ALT_EARLY));
             list.extend(early.iter().cloned());
             list.extend(other_early.iter().cloned());
+            list.extend(forms);
             list.extend(late.iter().cloned());
         }
         list.extend(other_late.iter().cloned());
@@ -459,6 +464,12 @@ impl EngineBridge {
         // the mixed reading's would, which `finish_list` reranked alone
         let reading = self.composing.hiragana().to_string();
         list = self.rerank_learned(&reading, list);
+        if let Some(hidden) = self.hidden.as_mut() {
+            let left = hidden.filter(&reading, list.clone());
+            if !left.is_empty() {
+                list = left;
+            }
+        }
         if let Some(first) = self.pinned.as_ref().and_then(|p| p.first_of(&reading)) {
             if let Some(i) = list
                 .iter()
@@ -476,6 +487,25 @@ impl EngineBridge {
             }
         }
         list
+    }
+
+    fn word_forms(&self, main: &[String]) -> Vec<String> {
+        if self.comp.alt.is_none() {
+            return Vec::new();
+        }
+        let (Some(top), Some((word, forms))) = (main.first(), self.composing.english_word_forms())
+        else {
+            return Vec::new();
+        };
+        let mut found = top.match_indices(word.as_str());
+        let (Some((at, _)), None) = (found.next(), found.next()) else {
+            return Vec::new();
+        };
+        let (before, after) = (&top[..at], &top[at + word.len()..]);
+        forms
+            .iter()
+            .map(|form| format!("{before}{form}{after}"))
+            .collect()
     }
 
     /// The engine's candidates for `reading` as the IME lists them:

@@ -708,6 +708,39 @@ impl ComposingText {
         .unwrap_or(false)
     }
 
+    pub fn english_word_forms(&self) -> Option<(String, Vec<String>)> {
+        let (word, ends) = self.with_cased_mixed(&self.raw, true, |chars, spans| {
+            let mut english = spans.iter().filter(|s| s.lang == Lang::En);
+            let span = english.next().filter(|_| english.next().is_none())?;
+            let word = &chars[span.start..span.end];
+            word.iter()
+                .all(char::is_ascii_alphabetic)
+                .then(|| (word.iter().collect::<String>(), span.end == chars.len()))
+        })??;
+        let lower = word.to_ascii_lowercase();
+        let capitalized = lower[..1].to_ascii_uppercase() + &lower[1..];
+        let mut forms = vec![word.to_ascii_uppercase(), capitalized, lower];
+        if ends {
+            let done = self.full_reading();
+            let typing = self.convert(&self.raw, false);
+            let typing = typing.text + &typing.pending;
+            forms.extend(
+                done.strip_suffix(word.as_str())
+                    .and_then(|before| typing.strip_prefix(before))
+                    .filter(|t| t.contains(|c: char| c.is_ascii_alphabetic()))
+                    .filter(|t| t.contains(crate::reading_align::is_kana))
+                    .map(str::to_string),
+            );
+        }
+        let mut seen = vec![word.clone()];
+        forms.retain(|f| {
+            let new = !seen.contains(f);
+            seen.push(f.clone());
+            new
+        });
+        Some((word, forms))
+    }
+
     /// Whether the composition ends in a lone `i`, which the word after it
     /// may make English (`i think`: `mixed::ends_in_lone_i`).
     pub fn ends_in_lone_i(&self) -> bool {
@@ -2112,6 +2145,39 @@ mod tests {
             c.input_char(ch);
         }
         assert_eq!(c.commit(), "かじ");
+    }
+
+    #[test]
+    fn an_english_words_forms_are_its_cases_and_what_typing_it_showed() {
+        let model = Arc::new(crate::mixed::tests::model());
+        let forms = |typed: &str| {
+            let mut c = ComposingText::new();
+            c.set_mixed(
+                Some(model.clone()),
+                &crate::config::default_symbol_map(),
+                crate::mixed::Casing::default(),
+            );
+            for ch in typed.chars() {
+                c.input_char(ch);
+            }
+            c.english_word_forms()
+        };
+        let of = |word: &str, forms: &[&str]| {
+            Some((
+                word.to_string(),
+                forms.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(forms("google"), of("google", &["GOOGLE", "Google"]));
+        assert_eq!(
+            forms("GitHub"),
+            of("GitHub", &["GITHUB", "Github", "github"])
+        );
+        assert_eq!(forms("googlewo"), of("google", &["GOOGLE", "Google"]));
+        assert_eq!(forms("made"), None);
+        assert_eq!(forms("hello google"), None);
+        assert_eq!(forms("example.com"), None);
+        assert_eq!(forms("how"), of("how", &["HOW", "How", "ほw"]));
     }
 
     #[test]
