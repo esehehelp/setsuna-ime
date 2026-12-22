@@ -47,6 +47,7 @@ pub(crate) fn group_moe(
     if k == 0 || k > e {
         return Err(format!("top {k} of {e} experts"));
     }
+    let (g1, g2) = (d / g, f / g);
     if router.len() != e * d
         || w1.len() != e * f * d / 2
         || w2.len() != e * d * f / 2
@@ -55,7 +56,15 @@ pub(crate) fn group_moe(
     {
         return Err(format!("weights not shaped for E {e}, d {d}, f {f}"));
     }
-    let (g1, g2) = (d / g, f / g);
+    if s1.len() != e * f * g1
+        || z1.len() != e * f * g1
+        || s2.len() != e * d * g2
+        || z2.len() != e * d * g2
+    {
+        return Err(format!(
+            "scales or zero points not shaped for E {e}, d {d}, f {f}, group {g}"
+        ));
+    }
     let mut experts = Vec::with_capacity(e);
     for ex in 0..e {
         let l1 = GroupWeights::in_place(
@@ -2110,6 +2119,146 @@ mod tests {
             );
         }
         drop(keep);
+    }
+
+    #[test]
+    fn group_moe_built_from_the_flat_weights_is_the_one_built_by_hand() {
+        let mut seed = 77u64;
+        let (e, d, f, k, g) = (3usize, 64usize, 128usize, 2usize, 64usize);
+        let router: Vec<f32> = (0..e * d).map(|_| rnd(&mut seed) * 2.0 - 1.0).collect();
+        let layer = |n: usize, kk: usize, seed: &mut u64| {
+            let codes: Vec<u8> = (0..n * kk).map(|_| (rnd(seed) * 16.0) as u8 % 16).collect();
+            let scales: Vec<f32> = (0..n * kk / g).map(|_| 0.01 + rnd(seed) * 0.05).collect();
+            let zeros: Vec<f32> = (0..n * kk / g)
+                .map(|_| (rnd(seed) * 16.0).floor())
+                .collect();
+            (pack(&codes, n, kk, g), scales, zeros)
+        };
+        let parts: Vec<_> = (0..e)
+            .map(|_| (layer(f, d, &mut seed), layer(d, f, &mut seed)))
+            .collect();
+        let (mut w1, mut s1, mut z1) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut w2, mut s2, mut z2) = (Vec::new(), Vec::new(), Vec::new());
+        for (p1, p2) in &parts {
+            w1.extend_from_slice(&p1.0);
+            s1.extend_from_slice(&p1.1);
+            z1.extend_from_slice(&p1.2);
+            w2.extend_from_slice(&p2.0);
+            s2.extend_from_slice(&p2.1);
+            z2.extend_from_slice(&p2.2);
+        }
+        let b1: Vec<f32> = (0..e * f).map(|_| rnd(&mut seed) * 0.2 - 0.1).collect();
+        let b2: Vec<f32> = (0..e * d).map(|_| rnd(&mut seed) * 0.2 - 0.1).collect();
+        let built = group_moe(
+            e,
+            d,
+            f,
+            k,
+            g,
+            router.clone(),
+            (&w1, &s1, &z1, b1.clone()),
+            (&w2, &s2, &z2, b2.clone()),
+        )
+        .unwrap();
+        assert_eq!(
+            (built.num_experts(), built.d(), built.f(), built.g()),
+            (e, d, f, g)
+        );
+        let by_hand = GroupMoe {
+            e,
+            d,
+            f,
+            k,
+            router: router.clone(),
+            experts: parts
+                .iter()
+                .map(|(p1, p2)| {
+                    (
+                        GroupWeights::in_place(&p1.0, &p1.1, &p1.2, f, d, g).unwrap(),
+                        GroupWeights::in_place(&p2.0, &p2.1, &p2.2, d, f, g).unwrap(),
+                    )
+                })
+                .collect(),
+            b1: b1.clone(),
+            b2: b2.clone(),
+        };
+        let n = 9;
+        let x: Vec<f32> = (0..n * d).map(|_| rnd(&mut seed) * 2.0 - 1.0).collect();
+        let (mut a, mut b) = (vec![0f32; n * d], vec![0f32; n * d]);
+        built.forward(&x, &mut a, &mut GroupMoeScratch::default());
+        by_hand.forward(&x, &mut b, &mut GroupMoeScratch::default());
+        assert_eq!(
+            a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            b.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+        assert!(a.iter().all(|v| v.is_finite()));
+        assert!(a.iter().any(|&v| v != 0.0));
+
+        let make = |e: usize, d: usize, f: usize, k: usize, g: usize, r: usize, b1n: usize| {
+            group_moe(
+                e,
+                d,
+                f,
+                k,
+                g,
+                vec![0.0; r],
+                (&w1, &s1, &z1, vec![0.0; b1n]),
+                (&w2, &s2, &z2, b2.clone()),
+            )
+            .err()
+        };
+        assert!(make(e, d, f, k, 0, e * d, e * f)
+            .unwrap()
+            .contains("group 0"));
+        assert!(make(e, d, f, k, 48, e * d, e * f)
+            .unwrap()
+            .contains("group 48"));
+        assert_eq!(
+            make(e, d, f, 0, g, e * d, e * f).unwrap(),
+            "top 0 of 3 experts"
+        );
+        assert_eq!(
+            make(e, d, f, 4, g, e * d, e * f).unwrap(),
+            "top 4 of 3 experts"
+        );
+        assert_eq!(
+            make(e, d, f, k, g, e * d - 1, e * f).unwrap(),
+            "weights not shaped for E 3, d 64, f 128"
+        );
+        assert!(make(e, d, f, k, g, e * d, e * f - 1).is_some());
+        assert!(make(e, d, f, k, g, e * d, e * f).is_none());
+        let shaped = "scales or zero points not shaped for E 3, d 64, f 128, group 64";
+        for (which, cut) in [(0, 1), (1, 1), (2, 1), (3, 1), (0, s1.len())] {
+            let mut parts = [s1.clone(), z1.clone(), s2.clone(), z2.clone()];
+            let n = parts[which].len();
+            parts[which].truncate(n - cut);
+            let err = group_moe(
+                e,
+                d,
+                f,
+                k,
+                g,
+                router.clone(),
+                (&w1, &parts[0], &parts[1], b1.clone()),
+                (&w2, &parts[2], &parts[3], b2.clone()),
+            )
+            .err();
+            assert_eq!(err.as_deref(), Some(shaped), "{which}");
+        }
+        let mut long = s2.clone();
+        long.push(1.0);
+        let err = group_moe(
+            e,
+            d,
+            f,
+            k,
+            g,
+            router,
+            (&w1, &s1, &z1, b1),
+            (&w2, &long, &z2, b2),
+        )
+        .err();
+        assert_eq!(err.as_deref(), Some(shaped));
     }
 
     #[test]

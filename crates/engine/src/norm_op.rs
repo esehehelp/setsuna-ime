@@ -280,6 +280,63 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    #[test]
+    fn the_detected_path_is_the_one_add_layer_norm_here_takes() {
+        let isa = Isa::detect();
+        #[cfg(target_arch = "x86_64")]
+        {
+            use crate::cpu::{level, Level};
+            let want = match level() {
+                Level::Avx512 => Isa::Avx512,
+                Level::Avx2 | Level::AvxVnni => Isa::Avx2,
+                Level::Avx => Isa::Avx,
+                _ => Isa::Plain,
+            };
+            assert_eq!(format!("{isa:?}"), format!("{want:?}"));
+        }
+        let h = 77;
+        let n = 3;
+        let (x, skip) = (rows(13, n * h), rows(17, n * h));
+        let (gamma, beta) = (rows(19, h), rows(23, h));
+        for with_skip in [false, true] {
+            let skip = with_skip.then_some(&skip[..]);
+            let (mut here, mut sum_here) = (vec![0f32; n * h], vec![0f32; n * h]);
+            add_layer_norm_here(
+                &x,
+                skip,
+                &gamma,
+                &beta,
+                1e-5,
+                &mut here,
+                Some(&mut sum_here),
+            );
+            let (mut direct, mut sum_direct) = (vec![0f32; n * h], vec![0f32; n * h]);
+            add_layer_norm(
+                isa,
+                &x,
+                skip,
+                &gamma,
+                &beta,
+                1e-5,
+                &mut direct,
+                Some(&mut sum_direct),
+            );
+            assert_eq!(
+                here.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                direct.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(sum_here, sum_direct);
+            let mut plain = vec![0f32; n * h];
+            add_layer_norm(Isa::Plain, &x, skip, &gamma, &beta, 1e-5, &mut plain, None);
+            for (a, b) in here.iter().zip(&plain) {
+                assert!((a - b).abs() <= 1e-4 * (1.0 + b.abs()), "{a} {b}");
+            }
+            let mut only = vec![0f32; n * h];
+            add_layer_norm_here(&x, skip, &gamma, &beta, 1e-5, &mut only, None);
+            assert_eq!(only, here);
+        }
+    }
+
     /// The kernel on an int4 MoE model's rows against ONNX Runtime's (1.28, one thread, measured apart: SkipLayerNormalization
     /// 32 us on (1, 60, 512), 14 us on (1, 20, 512)).
     /// cargo test -p setsuna-engine --release --lib norm_op::tests::norm_time -- --ignored --nocapture
