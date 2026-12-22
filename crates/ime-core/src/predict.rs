@@ -211,9 +211,8 @@ impl Predictor {
                     self.stats.remove(&(r.r, r.s));
                     continue;
                 }
-                // nor one recorded before such commits were kept out
                 let n = r.n.unwrap_or(1);
-                if n == 0 || sensitive(&r.r, &r.s) {
+                if n == 0 {
                     continue;
                 }
                 self.seq += 1;
@@ -340,7 +339,11 @@ impl Predictor {
             .map_or(0, |d| d.as_nanos());
         let mut out = serde_json::to_vec(&Compacted { compacted: now })?;
         out.push(b'\n');
-        let mut entries: Vec<(&(String, String), &Stat)> = self.stats.iter().collect();
+        let mut entries: Vec<(&(String, String), &Stat)> = self
+            .stats
+            .iter()
+            .filter(|((r, s), _)| !sensitive(r, s))
+            .collect();
         entries.sort_unstable_by_key(|&(_, s)| s.last);
         for ((r, s), stat) in entries {
             serde_json::to_writer(
@@ -414,7 +417,7 @@ impl Predictor {
         scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         let mut out: Vec<Prediction> = Vec::new();
         for (_, (r, s)) in scored {
-            if out.iter().any(|p| &p.surface == s) {
+            if out.iter().any(|p| &p.surface == s) || sensitive(r, s) {
                 continue;
             }
             out.push(Prediction {
@@ -473,6 +476,29 @@ mod tests {
         p.sync();
         assert_eq!(p.stats[&key].after.len(), AFTER_CAP);
         assert!(p.stats[&key].after.contains_key("では"));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
+    }
+
+    #[test]
+    fn a_number_recorded_before_is_not_offered_and_goes_with_the_next_compaction() {
+        let path = temp("recorded-before");
+        std::fs::write(
+            &path,
+            "{\"r\":\"ばんごうは\",\"s\":\"番号は090-1234-5678\"}\n\
+             {\"r\":\"ばんごうを\",\"s\":\"番号を\"}\n",
+        )
+        .unwrap();
+        let mut p = Predictor::at(path.clone());
+        let offered: Vec<String> = p
+            .complete("ばんご", "", 5)
+            .into_iter()
+            .map(|p| p.surface)
+            .collect();
+        assert_eq!(offered, ["番号を"]);
+        assert!(p.compact().unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("番号を") && !text.contains("090"), "{text}");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
     }
