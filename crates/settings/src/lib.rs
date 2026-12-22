@@ -204,6 +204,36 @@ fn symbol_keys() -> Value {
         .collect()
 }
 
+fn with_changes(shown: &Config, sent: &Config, now: &Config) -> serde_json::Result<Config> {
+    fn change(shown: &Value, sent: &Value, now: &mut Value) {
+        if sent == shown {
+            return;
+        }
+        let (Some(was), Some(new), true) = (shown.as_object(), sent.as_object(), now.is_object())
+        else {
+            *now = sent.clone();
+            return;
+        };
+        for (key, value) in new {
+            match was.get(key) {
+                Some(before) if before == value => {}
+                Some(before) => change(before, value, &mut now[key.as_str()]),
+                None => now[key.as_str()] = value.clone(),
+            }
+        }
+        if let Some(now) = now.as_object_mut() {
+            now.retain(|key, _| new.contains_key(key) || !was.contains_key(key));
+        }
+    }
+    let mut out = serde_json::to_value(now)?;
+    change(
+        &serde_json::to_value(shown)?,
+        &serde_json::to_value(sent)?,
+        &mut out,
+    );
+    serde_json::from_value(out)
+}
+
 struct Settings {
     path: Option<PathBuf>,
     cfg: Config,
@@ -246,6 +276,13 @@ impl Settings {
             .learning
             .clone()
             .map(|p| Learning::at(p, &self.cfg.learning).len())
+    }
+
+    fn has_history(&self) -> bool {
+        [&self.files.learning, &self.files.prediction]
+            .into_iter()
+            .flatten()
+            .any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
     }
 
     /// The candidates hidden with Ctrl+Delete, as `[reading, surface]`.
@@ -403,6 +440,7 @@ impl Settings {
             "load_error": self.load_error,
             "config": self.cfg,
             "learned": self.learned(),
+            "history": self.has_history(),
             "hidden": self.hidden(),
             "pinned": self.pinned(),
             "symbol_keys": symbol_keys(),
@@ -419,12 +457,19 @@ impl Settings {
         let Some(path) = self.path.clone() else {
             return Err("設定ファイルの保存先が見つかりません。".into());
         };
-        let mut cfg: Config = serde_json::from_value(config.clone())
+        let sent: Config = serde_json::from_value(config.clone())
+            .map_err(|e| format!("設定の保存に失敗しました: {e}"))?;
+        let now = if path.exists() {
+            Config::load_from_path(&path).map_err(|e| format!("設定の保存に失敗しました: {e:#}"))?
+        } else {
+            self.cfg.clone()
+        };
+        let mut cfg = with_changes(&self.cfg, &sent, &now)
             .map_err(|e| format!("設定の保存に失敗しました: {e}"))?;
         // the programs the IME runs are not the page's to name: they stay
         // as the file has them, whatever a page (or a script in it) sends
-        cfg.engine.engine_exe = self.cfg.engine.engine_exe.clone();
-        cfg.rewriter.exe = self.cfg.rewriter.exe.clone();
+        cfg.engine.engine_exe = now.engine.engine_exe.clone();
+        cfg.rewriter.exe = now.rewriter.exe.clone();
         // AppContainers may read the new file before it takes the old one's
         // place, so that none finds it unreadable in between
         cfg.save_to_path_then(&path, setsuna_core::config::grant_app_containers)
@@ -547,6 +592,54 @@ mod tests {
     }
 
     #[test]
+    fn saving_keeps_what_changed_in_the_file_since_the_page_opened() {
+        let dir = scratch("since");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[frontend]\nlive_conversion = true\nprediction = true\n[frontend.symbols]\nslash = \"・\"\n",
+        )
+        .unwrap();
+        let mut s = settings_in(&dir, false);
+        let mut sent = s.handle("init", &json!({}))["config"].clone();
+        std::fs::write(
+            &path,
+            "[engine]\nengine_exe = \"C:/ime/new.exe\"\n[frontend]\nlive_conversion = false\nprediction = false\n[frontend.symbols]\nslash = \"/\"\n[[apps]]\nprocess = \"a.exe\"\n",
+        )
+        .unwrap();
+        sent["frontend"]["prediction"] = json!(true);
+        sent["frontend"]["mark_uncertain"] = json!(false);
+        sent["frontend"]["symbols"]["tilde"] = json!("〜");
+        let reply = s.handle("save", &json!({"config": sent}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let back = Config::load_from_path(&path).unwrap();
+        assert_eq!(back.frontend.live_conversion, Some(false));
+        assert!(!back.frontend.prediction);
+        assert!(!back.frontend.mark_uncertain);
+        assert_eq!(back.frontend.symbols["slash"], "/");
+        assert_eq!(back.frontend.symbols["tilde"], "〜");
+        assert_eq!(back.apps.len(), 1);
+        assert_eq!(
+            back.engine.engine_exe,
+            Some(PathBuf::from("C:/ime/new.exe"))
+        );
+        assert_eq!(reply["config"]["frontend"]["live_conversion"], false);
+        assert_eq!(reply["config"]["apps"][0]["process"], "a.exe");
+        let mut again = reply["config"].clone();
+        again["frontend"]["live_conversion"] = json!(true);
+        again["apps"] = json!([]);
+        assert_eq!(s.handle("save", &json!({"config": again}))["ok"], true);
+        let back = Config::load_from_path(&path).unwrap();
+        assert_eq!(back.frontend.live_conversion, Some(true));
+        assert!(back.apps.is_empty());
+        std::fs::write(&path, "not = [valid").unwrap();
+        let err = s.save(&again).unwrap_err();
+        assert!(err.starts_with("設定の保存に失敗しました: "), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not = [valid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn saving_is_refused_without_a_readable_file_or_a_place_for_it() {
         let dir = scratch("refuse");
         let path = dir.join("config.toml");
@@ -648,10 +741,23 @@ mod tests {
             .hide("かさ", "笠")
             .unwrap();
         let mut s = settings_in(&dir, false);
+        assert_eq!(s.handle("init", &json!({}))["history"], false);
+        std::fs::write(
+            dir.join("prediction.jsonl"),
+            "{\"r\":\"きょう\",\"s\":\"今日\"}\n",
+        )
+        .unwrap();
+        let reply = s.handle("init", &json!({}));
+        assert_eq!(
+            (&reply["learned"], &reply["history"]),
+            (&json!(0), &json!(true))
+        );
+        assert!(include_str!("../web/index.html").contains("disabled: !hasHistory"));
         assert_eq!(
             s.clear_learning().unwrap(),
             "学習履歴（予測変換の履歴を含む）を消去しました。"
         );
+        assert_eq!(s.handle("init", &json!({}))["history"], false);
         assert!(!dir.join("learning.jsonl").exists());
         assert!(!dir.join("prediction.jsonl").exists());
         assert!(dir.join("hidden.jsonl").exists());

@@ -1052,6 +1052,7 @@ let cfg = null;        // the config being edited
 let saved = "";        // JSON of the config as last loaded / saved
 let canSave = false;   // false while the file could not be read
 let learned = null;
+let hasHistory = false;
 let dict = [];
 const DICT_POS = ["名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "抑制単語"];
 let hidden = [];
@@ -1540,7 +1541,7 @@ function renderLearned() {
     no.addEventListener("click", () => { confirmClear = false; renderLearned(); });
     box.replaceChildren(el("span", { textContent: "学習履歴をすべて消去しますか？" }), yes, no);
   } else {
-    const clear = el("button", { textContent: "学習履歴を消去", disabled: !(learned > 0) });
+    const clear = el("button", { textContent: "学習履歴を消去", disabled: !hasHistory });
     clear.addEventListener("click", () => { confirmClear = true; renderLearned(); });
     box.replaceChildren(clear);
   }
@@ -1864,6 +1865,7 @@ window.setsuna = {
     }
     symbolKeys = msg.symbol_keys ?? [];
     learned = msg.learned;
+    hasHistory = msg.history === true;
     renderLearned();
     hidden = msg.hidden ?? [];
     renderHidden();
