@@ -19,7 +19,7 @@ CPU だけで 1 文あたり約 1 ms で変換できる、非自己回帰ニュ�
 - **配列と便利変換**: 標準ローマ字（`zh` / `zj` / `zk` / `zl` での矢印入力にも対応）のほか、AZIK・Simplified-AZIK・新月配列・せおと配列・せおと配列 Plus・JIS かな入力、Mozc 形式のカスタムローマ字表に対応します。日付や時刻（`きょう`、`らいしゅうのすいようび`、`ようび`、`30ぷんまえ`）、数字・和暦・簡単な計算（`1+2=`）・文字コード（`U+3042`）、絵文字・顔文字・記号変換、AI ツール向けの `/コマンド`・`$スキル`・`@ファイル` 透過（設定でオン）も使えます。
 - **学習・予測・辞書**: 選んだ候補は文単位・単語単位・文節編集時のいずれも学習されてアプリ間で共有されます。変換中の `Ctrl+Delete` で学習取り消しや候補の非表示化、予測表示中の `Ctrl+Delete` で予測履歴からの削除もできます。入力中に `↓` を押すと確定履歴から予測候補が出ます（入力中に勝手にポップアップは出しません）。ユーザー辞書は Google 日本語入力 / Mozc 互換形式で、Mozc・MS-IME・ATOK・Gboard からのインポートに対応しています。
 - **カスタマイズ機能**: 共通の設定画面（デスクトップでは `setsuna-settings`、Android ではアプリ内）から変換挙動・記号の全角半角・ユーザー辞書・学習・アプリごとのオン／オフや機能切替を行えます。「詳細設定」ページでは、各機能やモデル（英日混在・英訳・形態素解析器・読み補正・文脈考慮変換など）のオン／オフ、候補 1 ページの件数、ライブ変換の開始文字数や各種待ち時間、解析器／英訳モデルのアイドル解放時間、入力文字の診断ログ記録まで細かく調整できます。デスクトップ版ではさらに、候補ウィンドウの外観調整（Windows）・オン／オフ切替キーや英訳キーの変更・外部 TSV 辞書（自動再読み込み・前方一致予測対応）・辞書検索・候補の右クリック先頭固定（Windows）も用意しています。また、`こまんど` と単独で打って変換すると、ライブ変換・紛らわしい箇所の下線・予測変換をその場で切り替えられます。
-- **ローカル英訳（任意・翻訳モデル別途配置）**: ローカルの `setsuna-ja2en-v1` 翻訳モデルを配置すると（`[engine] translator_manifest`、Windows では `install.ps1 -Translator`、Android では `push-models.ps1 -Translator`）、入力・変換中の文を `F11`（Android は候補バーの英訳ボタン）でオフライン CPU 推論により英訳してそのまま確定できます（文単位分割・ビーム探索対応、デスクトップでは入力停止後に先読み英訳）。
+- **ローカル英訳（任意・翻訳モデル別途配置）**: 公開している翻訳モデル [Ginnan-v1.0-medium](https://huggingface.co/esehe/Ginnan-v1.0-medium)（Apache-2.0、約 155 MB、0.3.2 より後のエンジンが必要）を配置すると（`[engine] translator_manifest`、Windows では `install.ps1 -Translator`、Android では `push-models.ps1 -Translator`）、入力・変換中の文を `F11`（Android は候補バーの英訳ボタン）でオフライン CPU 推論により英訳してそのまま確定できます（文単位分割・ビーム探索対応、デスクトップでは入力停止後に先読み英訳）。
 - **LLM による書き直し（任意・Windows / Linux）**: OpenAI（Sign in with ChatGPT / API キー）または OpenAI 互換 API を使い、変換時に自然な日本語へ整えた候補を先頭に出せます（有効時は入力モード表示が `直` になります）。パスワード欄や、URL・メール・パス・API キー・長い数字・機密語を含む文脈は送信しません。
 
 ## インストール
@@ -140,4 +140,4 @@ Rust（stable）があれば、モデルファイル未配置でも `cargo build
   - [vibrato](https://github.com/daac-tools/vibrato)（MIT / Apache-2.0、`crates/vibrato-packed` に辞書レイアウト変更等を加えて同梱。詳細は [crates/vibrato-packed/VENDORED.md](crates/vibrato-packed/VENDORED.md)）
   - 英日混在入力モデル（[crates/ime-core/data/mixed/README.md](crates/ime-core/data/mixed/README.md)）: FineWeb2-edu-japanese / FineWeb 由来、ODC-By 1.0
   - その他の Rust クレート・辞書データ・配列プリセットの帰属は `Cargo.lock` および [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
-- **公開モデル・辞書**: 変換モデル（Cymbidium / Diphylleia）、読み補正モデル（Nandina）およびリランカー（Primula）は Apache-2.0、配布辞書（[esehe/setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)）は CC BY-SA 4.0 です。モデルの重みおよび辞書ファイル本体はこのリポジトリに含まれません。
+- **公開モデル・辞書**: 変換モデル（Cymbidium / Diphylleia）、翻訳モデル（Ginnan）、読み補正モデル（Nandina）およびリランカー（Primula）は Apache-2.0、配布辞書（[esehe/setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)）は CC BY-SA 4.0 です。モデルの重みおよび辞書ファイル本体はこのリポジトリに含まれません。
