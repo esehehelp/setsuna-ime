@@ -312,10 +312,7 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, notify: &Notify) {
             };
             release();
             // the text is the user's: only the outcome goes to the log
-            crate::diagnostics::log(format!(
-                "rewrite response id={} ms={:.0} code={:?} error={:?}",
-                resp.id, resp.ms, resp.code, resp.error
-            ));
+            crate::diagnostics::log(response_line(&resp, crate::diagnostics::log_typed_text()));
             let code = match (&resp.text, resp.code) {
                 (Some(_), _) => None,
                 (None, c) => Some(c.unwrap_or_else(|| "error".into())),
@@ -331,6 +328,18 @@ fn reader_loop(shared: &Shared, stdout: ChildStdout, notify: &Notify) {
             }
         },
     );
+}
+
+fn response_line(resp: &Response, typed: bool) -> String {
+    let error = match &resp.error {
+        None => "error=none".to_string(),
+        Some(e) if typed => format!("error={e:?}"),
+        Some(e) => format!("error_len={}", e.chars().count()),
+    };
+    format!(
+        "rewrite response id={} ms={:.0} code={:?} {error}",
+        resp.id, resp.ms, resp.code
+    )
 }
 
 /// Spawn the rewriter `cfg` describes, or `None` when it is off, the binary
@@ -421,5 +430,104 @@ mod tests {
         assert!(a.contains(&"--api=responses".to_string()));
         assert!(a.contains(&"--reasoning-effort=low".to_string()));
         assert!(!a.iter().any(|x| x.starts_with("--instructions")));
+    }
+
+    #[test]
+    fn instructions_go_to_the_daemon_as_given() {
+        let cfg = RewriterCfg {
+            model: "m".into(),
+            instructions: Some("丁寧に".into()),
+            base_url: Some(String::new()),
+            reasoning_effort: Some(String::new()),
+            ..RewriterCfg::default()
+        };
+        let args: Vec<String> = daemon_args(&cfg, Path::new("d"))
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args.last().map(String::as_str),
+            Some("--instructions=丁寧に")
+        );
+        assert!(!args
+            .iter()
+            .any(|a| a.starts_with("--base-url") || a.starts_with("--reasoning-effort")));
+    }
+
+    #[test]
+    fn every_failure_code_has_a_message_and_others_a_general_one() {
+        let general = failure_message("anything else");
+        assert_eq!(general, "書き直しに失敗しました");
+        let codes = [
+            "not_signed_in",
+            "signed_out",
+            "no_plan_usage",
+            "no_api_key",
+            "no_model",
+            "usage_limit",
+            "not_eligible",
+            "unavailable",
+            "unsupported",
+            "not_found",
+            "auth",
+            "forbidden",
+            "network",
+            "incomplete",
+        ];
+        for code in codes {
+            let m = failure_message(code);
+            assert!(m.starts_with("書き直し: "), "{code}: {m}");
+            assert_ne!(m, general);
+        }
+        assert_eq!(
+            failure_message("signed_out"),
+            failure_message("not_signed_in")
+        );
+        assert_eq!(failure_message("forbidden"), failure_message("auth"));
+        assert_eq!(failure_message("not_found"), failure_message("unsupported"));
+        assert_eq!(failure_message(""), general);
+    }
+
+    #[test]
+    fn no_rewriter_starts_when_it_is_off_or_its_binary_is_missing() {
+        let notify = || -> Notify { Box::new(|_| {}) };
+        let dir = std::env::temp_dir().join(format!(
+            "setsuna-rewrite-client-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = crate::config::Config::default();
+        cfg.rewriter.enabled = false;
+        cfg.rewriter.exe = Some(std::env::current_exe().unwrap());
+        assert!(spawn_with_config(&cfg, notify()).is_none());
+        cfg.rewriter.enabled = true;
+        cfg.rewriter.exe = Some(dir.join("missing").join(REWRITE_EXE));
+        assert!(spawn_with_config(&cfg, notify()).is_none());
+        cfg.rewriter.exe = None;
+        assert!(spawn_with_config(&cfg, notify()).is_none());
+        cfg.rewriter.exe = Some(dir.clone());
+        assert!(spawn_with_config(&cfg, notify()).is_none());
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn a_response_logs_its_error_text_only_when_what_is_typed_is_logged() {
+        let resp: Response = serde_json::from_str(
+            r#"{"id":4,"code":"http","error":"refused: 今日の会議","ms":12.4}"#,
+        )
+        .unwrap();
+        let line = response_line(&resp, false);
+        assert_eq!(
+            line,
+            "rewrite response id=4 ms=12 code=Some(\"http\") error_len=14"
+        );
+        assert!(!line.contains("会議"));
+        assert!(response_line(&resp, true).ends_with("error=\"refused: 今日の会議\""));
+        let ok: Response = serde_json::from_str(r#"{"id":5,"text":"今日","ms":3}"#).unwrap();
+        assert_eq!(
+            response_line(&ok, false),
+            "rewrite response id=5 ms=3 code=None error=none"
+        );
     }
 }
