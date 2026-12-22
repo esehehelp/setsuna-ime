@@ -536,7 +536,8 @@ fn calculation(reading: &str) -> Option<Vec<String>> {
     let expr = ascii
         .strip_suffix('=')
         .or_else(|| ascii.strip_prefix('='))?;
-    if !expr.chars().any(|c| "+-*/^".contains(c))
+    let operates = |w: &[u8]| (w[0].is_ascii_digit() || w[0] == b')') && b"+-*/^".contains(&w[1]);
+    if !expr.as_bytes().windows(2).any(operates)
         || !expr
             .chars()
             .all(|c| c.is_ascii_digit() || "+-*/^().".contains(c))
@@ -929,6 +930,15 @@ mod tests {
 
     fn has(reading: &str, c: &str) -> bool {
         candidates(reading).iter().any(|x| x == c)
+    }
+
+    #[test]
+    fn a_sign_alone_is_no_calculation() {
+        for reading in ["=-1", "＝-1", "＝ー5", "-5=", "=-(3)"] {
+            assert!(!is_calculation(reading), "{reading}");
+        }
+        assert_eq!(candidates("=-1+3")[0], "2");
+        assert_eq!(candidates("(1+2)*3=")[0], "9");
     }
 
     #[test]

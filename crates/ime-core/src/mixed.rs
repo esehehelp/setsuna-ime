@@ -1400,6 +1400,7 @@ impl MixedModel {
             };
             let mark = match read.kind {
                 _ if !opens || pos > 0 && is_sentence_punct(chars[pos - 1]) => None,
+                _ if !chars[pos..].iter().all(|&c| is_sentence_punct(c)) => None,
                 UnitKind::Char('.') if is_decimal_point(chars, pos) => None,
                 UnitKind::Char('.' | '!' | '?') => Some('。'),
                 UnitKind::Char(c) if is_sentence_punct(c) => Some('、'),
@@ -2484,7 +2485,19 @@ pub fn render_parts(
                         text.extend(&part[unit.start..unit.end]);
                         continue;
                     }
+                    let digit_next = part.get(unit.end).is_some_and(char::is_ascii_digit);
+                    let last = text.chars().next_back();
+                    let in_number = digit_next && last.is_some_and(|c| c.is_ascii_digit());
                     match &unit.kind {
+                        UnitKind::Kana(k) if k == "ー" && digit_next && !lengthens(last) => {
+                            text.push('-')
+                        }
+                        UnitKind::Char(',') if in_number => text.push(','),
+                        UnitKind::Char('/')
+                            if in_number && symbols.get(&'/').is_some_and(|s| s == "・") =>
+                        {
+                            text.push('/')
+                        }
                         // a hyphen after a digit or a Latin letter is one
                         // (3-5-2, NEWS-), not ー (らーめん)
                         UnitKind::Kana(k) if k == "ー" && after_latin => text.push('-'),
@@ -2517,6 +2530,10 @@ pub fn render_parts(
     }
     text.extend(&chars[pos..]);
     (text, pending)
+}
+
+fn lengthens(before: Option<char>) -> bool {
+    before.is_some_and(|c| crate::reading_align::is_kana(c) && !matches!(c, 'は' | 'を'))
 }
 
 /// Units a number is written with, of two letters or more (lowercase).
@@ -2968,11 +2985,48 @@ pub(crate) mod tests {
         assert_eq!(shown(&m, "so.", Some("I think ")), "so。");
         assert_eq!(shown(&m, "I think so, demo", None), "I think so、 demo");
         assert_eq!(shown(&m, "test.", None), "test。");
-        assert_eq!(shown(&m, "example.com", None), "example.com");
+        for name in ["example.com", "main.rs", "node.js", "size.py", "game.json"] {
+            assert_eq!(shown(&m, name, None), name);
+        }
         assert_eq!(
             shown(&m, "dokonohosutonoE?????", None),
             "どこのほすとのE？？？？？"
         );
+    }
+
+    #[test]
+    fn signs_and_marks_beside_digits_stay_as_typed() {
+        let symbols: HashMap<char, String> = [('/', "・"), ('=', "＝"), ('(', "（"), (')', "）")]
+            .map(|(c, s)| (c, s.to_string()))
+            .into();
+        let ja = |typed: &str| {
+            let chars: Vec<char> = typed.chars().collect();
+            let span = Span {
+                lang: Lang::Ja,
+                start: 0,
+                end: chars.len(),
+            };
+            let (text, pending) = render_parts(&chars, &[span], true, &symbols);
+            text + &pending
+        };
+        for (typed, want) in [
+            ("-5do", "-5ど"),
+            ("kionha-5do", "きおんは-5ど"),
+            ("=-1", "＝-1"),
+            ("(-5)", "（-5）"),
+            ("sa-ba-2dai", "さーばー2だい"),
+            ("nanba-1", "なんばー1"),
+            ("ra-men", "らーめん"),
+            ("-", "ー"),
+            ("-ka", "ーか"),
+            ("2024/10/1", "2024/10/1"),
+            ("dai3/sihanki", "だい3・しはんき"),
+            ("ringo/mikann", "りんご・みかん"),
+            ("1,000en", "1,000えん"),
+            ("3,sore", "3、それ"),
+        ] {
+            assert_eq!(ja(typed), want);
+        }
     }
 
     #[test]

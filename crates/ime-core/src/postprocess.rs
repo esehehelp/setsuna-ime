@@ -665,6 +665,36 @@ impl WidthHint {
     }
 }
 
+pub fn insert_listed_numbers(reading: &str, mut list: Vec<String>) -> Vec<String> {
+    let listed = |s: &str| -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let digit = |j: Option<usize>| {
+            j.and_then(|j| chars.get(j))
+                .is_some_and(|&c| to_half(c).is_ascii_digit())
+        };
+        let form = |(i, &c): (usize, &char)| match c {
+            '/' | ',' if digit(i.checked_sub(1)) && digit(Some(i + 1)) => {
+                if c == '/' {
+                    '・'
+                } else {
+                    '、'
+                }
+            }
+            c => c,
+        };
+        chars.iter().enumerate().map(form).collect()
+    };
+    if listed(reading) == reading {
+        return list;
+    }
+    if let Some(text) = list.first().map(|top| listed(top)) {
+        if !list.contains(&text) {
+            list.insert(list.len().min(2), text);
+        }
+    }
+    list
+}
+
 const WIDTH_TABLE: &str = include_str!("../data/symbol_width.tsv");
 
 /// Whether Japanese text writes ASCII symbol `c` full-width with `beside`
@@ -977,6 +1007,22 @@ impl CharRules {
 mod tests {
     use super::*;
     use crate::config::{PunctuationStyle, Replacement};
+
+    #[test]
+    fn numbers_with_a_slash_or_a_comma_offer_the_listed_form_too() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            insert_listed_numbers("1/2がっき", v(&["1/2学期", "1/2楽器", "1/2がっき"])),
+            v(&["1/2学期", "1/2楽器", "1・2学期", "1/2がっき"])
+        );
+        assert_eq!(
+            insert_listed_numbers("1,2", v(&["1,2"])),
+            v(&["1,2", "1、2"])
+        );
+        for plain in ["りんご・みかん", "3.5", "and/or"] {
+            assert_eq!(insert_listed_numbers(plain, v(&["x1/2"])), v(&["x1/2"]));
+        }
+    }
 
     #[test]
     fn numbers_beside_a_symbol_are_written_in_digits() {

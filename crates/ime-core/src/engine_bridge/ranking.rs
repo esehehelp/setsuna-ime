@@ -559,6 +559,7 @@ impl EngineBridge {
             arranged =
                 crate::numbers::insert(reading, arranged, crate::numbers::candidates(reading));
         }
+        let arranged = crate::postprocess::insert_listed_numbers(reading, arranged);
         let mut list = self.cfg.char_rules.apply(arranged);
         // after the symbol widths: a kaomoji stays as it is drawn
         if self.cfg.emoji_enabled {
