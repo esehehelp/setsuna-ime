@@ -857,6 +857,10 @@ impl MixedModel {
             Lang::En => EN,
         });
         let context_spaced = before.is_some_and(|b| b.ends_with(char::is_whitespace));
+        let goes_on_in_japanese = context_spaced
+            && opens_with_particle(&chars)
+            && before.is_some_and(words_inside_japanese);
+        let only_a_particle = goes_on_in_japanese && is_particle_alone(&chars);
         // The context's last two chars as the kana model reads them: the
         // odds of `@` after them, and the kana that go on from them.
         let context_kana: [char; 2] = {
@@ -971,6 +975,7 @@ impl MixedModel {
                     // after a space Japanese starts over
                     Some(JA) if first || spaced => (0.0, 0),
                     Some(EN) if spaced && chars[start].is_ascii_digit() => (0.0, 0),
+                    Some(EN) if first && goes_on_in_japanese => (0.0, 0),
                     Some(EN) => (p.switch_out, if spaced { 0 } else { 1 }),
                     // Japanese right after Japanese is one span; JA_EN
                     // is followed by English
@@ -1012,6 +1017,9 @@ impl MixedModel {
                         update(end, JA_EN, cost + to_latin, prev);
                     }
                 }
+            }
+            if first && only_a_particle {
+                continue;
             }
             // English spans.
             let mut en_costs: Option<Vec<(usize, f64)>> = None;
@@ -2368,6 +2376,49 @@ fn context_lang(before: &str) -> Option<Lang> {
     }
 }
 
+const WORDS_INSIDE_JAPANESE: usize = 3;
+
+fn words_inside_japanese(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or(before);
+    let Some((at, last)) = line.char_indices().rev().find(|(_, c)| !c.is_ascii()) else {
+        return false;
+    };
+    let words = line[at + last.len_utf8()..]
+        .split_ascii_whitespace()
+        .count();
+    let most = if matches!(last, '。' | '！' | '？') {
+        1
+    } else {
+        WORDS_INSIDE_JAPANESE
+    };
+    (1..=most).contains(&words)
+}
+
+const PARTICLES_AFTER_A_SPACE: &[&str] = &["ya", "ne", "ka", "nara", "da", "made", "tte"];
+
+fn particles_after_a_space() -> impl Iterator<Item = &'static str> {
+    PARTICLES
+        .iter()
+        .chain(PARTICLES_AFTER_A_SPACE)
+        .copied()
+        .filter(|p| !p.starts_with("ra"))
+}
+
+fn opens_with_particle(chars: &[char]) -> bool {
+    particles_after_a_space().any(|p| {
+        let mut typed = chars.iter();
+        p.chars().all(|c| typed.next() == Some(&c))
+    })
+}
+
+fn is_particle_alone(chars: &[char]) -> bool {
+    let end = chars
+        .iter()
+        .rposition(|&c| !is_sentence_punct(c))
+        .map_or(0, |k| k + 1);
+    particles_after_a_space().any(|p| p.chars().eq(chars[..end].iter().copied()))
+}
+
 /// A char of the context as the kana model sees it: katakana as hiragana,
 /// a Latin word's letter as `@`.
 fn context_class(c: char) -> char {
@@ -2748,6 +2799,34 @@ pub(crate) mod tests {
 
     fn shown(model: &MixedModel, typed: &str, before: Option<&str>) -> String {
         render(typed, &model.segment(typed, before, true), true)
+    }
+
+    #[test]
+    fn a_particle_goes_on_from_an_english_word_and_a_space_inside_japanese() {
+        let m = model();
+        for before in ["これは Google ", "これは Google Hello ", "それで。Google "] {
+            for (typed, want) in [
+                ("de", "で"),
+                ("de.", "で。"),
+                ("wo", "を"),
+                ("no", "の"),
+                ("made", "まで"),
+                ("dekensakushita", "でけんさくした"),
+                ("google", "google"),
+                ("hello", "hello"),
+                ("go", "go"),
+            ] {
+                assert_eq!(shown(&m, typed, Some(before)), want, "{before}|{typed}");
+            }
+        }
+        for before in [
+            "Google ",
+            "これは。Google Hello ",
+            "これは Google Hello GitHub Go ",
+            "これは\nGoogle ",
+        ] {
+            assert_eq!(shown(&m, "made", Some(before)), "made", "{before}");
+        }
     }
 
     #[test]
