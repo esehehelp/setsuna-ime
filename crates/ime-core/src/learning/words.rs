@@ -32,7 +32,7 @@ pub(super) struct Word {
 /// Reading chars of context kept on each side of a word.
 const CONTEXT: usize = 2;
 
-use crate::reading_align::{align, is_free};
+use crate::reading_align::{align, is_free, is_kanji};
 
 /// The longest pair of texts diffed (chars of one times chars of the
 /// other): longer ones learn no words.
@@ -151,9 +151,15 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
     }
     let left: Vec<char> = w.left.chars().collect();
     let right: Vec<char> = w.right.chars().collect();
+    let mut chosen = w.chosen.chars();
+    let stem = chosen.next().is_some_and(is_kanji) && chosen.next().is_none();
+    let whole = |kept: usize, from: usize| kept == CONTEXT || from + kept == reading.len();
     (0..=reading.len() - n)
         .filter(|&p| {
             if reading[p..p + n] != span[..] {
+                return false;
+            }
+            if stem && !(reading[p + n..].starts_with(&right) && whole(right.len(), p + n)) {
                 return false;
             }
             let left = !left.is_empty() && reading[..p].ends_with(&left);
@@ -161,6 +167,35 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
             n >= CONTEXT_FREE || (n >= 2 && (left || right)) || (left && right)
         })
         .collect()
+}
+
+pub(super) fn all_kana(s: &str) -> bool {
+    s.chars().all(crate::reading_align::is_kana)
+}
+
+pub(super) fn both_sides(w: &Word, reading: &[char], p: usize) -> bool {
+    let left: Vec<char> = w.left.chars().collect();
+    let right: Vec<char> = w.right.chars().collect();
+    let after = &reading[p + w.span.chars().count()..];
+    let before = &reading[..p];
+    (if left.is_empty() {
+        before.is_empty()
+    } else {
+        before.ends_with(&left)
+    }) && (if right.is_empty() {
+        after.is_empty()
+    } else {
+        after.starts_with(&right)
+    })
+}
+
+pub(super) fn turns_to_a_numeral(shown: &str, other: &str) -> bool {
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    let numeral = |c: &char| crate::postprocess::numeral(*c);
+    hunks(&a, &b)
+        .into_iter()
+        .any(|(a0, a1, b0, b1)| !a[a0..a1].iter().any(numeral) && b[b0..b1].iter().any(numeral))
 }
 
 /// The chars of `surface` (aligned to the reading as `ranges`) that write

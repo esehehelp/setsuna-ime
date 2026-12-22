@@ -620,12 +620,26 @@ impl Learning {
             return candidates;
         }
         let reading_chars: Vec<char> = reading.chars().collect();
+        let top: Vec<char> = candidates[0].chars().collect();
+        let top_ranges = crate::reading_align::align(&top, &reading_chars);
+        let in_question = |w: &words::Word, p: usize| {
+            let Some(ranges) = top_ranges.as_deref() else {
+                return true;
+            };
+            let e = p + w.span.chars().count();
+            words::both_sides(w, &reading_chars, p)
+                || match words::form_at(&top, ranges, p, e) {
+                    Some(f) => f == w.chosen || f != w.span,
+                    None => words::writes(&top, Some(ranges), p, e, &w.rejected),
+                }
+        };
         let word_hits: Vec<(&WordEntry, Vec<usize>)> = self
             .words
             .iter()
             .filter(|w| self.use_words && w.count > 0)
             .filter_map(|w| {
-                let places = words::places(&w.word, &reading_chars);
+                let mut places = words::places(&w.word, &reading_chars);
+                places.retain(|&p| in_question(&w.word, p));
                 (!places.is_empty()).then_some((w, places))
             })
             .collect();
@@ -672,6 +686,11 @@ impl Learning {
             })
             .collect();
         let score = |rank: usize| -(rank as f32) / n + self.strength * SCALE * learned[rank];
+        let counted = |s: &str| s.chars().any(crate::postprocess::numeral);
+        let numerals_chosen = word_hits.iter().any(|(w, _)| counted(&w.word.chosen))
+            || hits
+                .iter()
+                .any(|&(i, _)| counted(&self.entries[i].chosen_text));
         // First index of the highest score: ties keep the engine's order. Only
         // a candidate the choices favour moves: the rejected form's penalty
         // alone is no reason to put up what lies below it (赤い神を刻む over
@@ -681,6 +700,8 @@ impl Learning {
             .filter(|&i| {
                 exact.contains(&candidates[i].as_str())
                     || !words::counts_for_kana(&candidates[0], &candidates[i])
+                        && (numerals_chosen
+                            || !words::turns_to_a_numeral(&candidates[0], &candidates[i]))
             })
             .fold(0, |b, i| if score(i) > score(b) { i } else { b });
         let mut candidates = candidates;
@@ -1034,6 +1055,74 @@ mod tests {
         assert_eq!(l.rerank(reading, far.clone())[0], "赤い髪を刻む");
         l.record("かみをきる", "紙を切る", "髪を切る").unwrap();
         assert_eq!(l.rerank(reading, far)[0], "赤い紙を刻む");
+    }
+
+    #[test]
+    fn a_word_shown_in_kana_takes_a_kanji_between_the_same_kana_only() {
+        let t = TempFile::new("kana-shown");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("せっしょんないの", "セッション内の", "セッションないの")
+            .unwrap();
+        let kept = list(&[
+            "最低限しかないので",
+            "最低限しか無いので",
+            "サイテイゲンシカナイノデ",
+        ]);
+        assert_eq!(l.rerank("さいていげんしかないので", kept.clone()), kept);
+        let kept = list(&["まだできてない能力", "まだ出来てない能力"]);
+        assert_eq!(l.rerank("まだできてないのうりょく", kept.clone()), kept);
+        let got = l.rerank(
+            "せっしょんないの",
+            list(&["セッションないの", "セッション無いの", "せっしょんないの"]),
+        );
+        assert_eq!(got[0], "セッション内の");
+
+        l.record(
+            "べつにやってももんだいない",
+            "別にヤッても問題ない",
+            "別にやっても問題ない",
+        )
+        .unwrap();
+        let kept = list(&["どうやっても無理", "同やっても無理", "どうヤッても無理"]);
+        assert_eq!(l.rerank("どうやってもむり", kept.clone()), kept);
+
+        l.record("ように", "様に", "用に").unwrap();
+        let kept = list(&["動くようにする", "動く用にする", "動く様にする"]);
+        assert_eq!(l.rerank("うごくようにする", kept.clone()), kept);
+    }
+
+    #[test]
+    fn a_verb_stem_is_written_before_its_own_ending_only() {
+        let t = TempFile::new("stem");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("におくれるように", "に送れるように", "に遅れるように")
+            .unwrap();
+        l.record("がかえる", "が帰る", "が変える").unwrap();
+        for (reading, kept) in [
+            ("におくだけで", list(&["に置くだけで", "に措くだけで"])),
+            (
+                "いれかえるために",
+                list(&["入れ替えるために", "入れ換えるために"]),
+            ),
+            ("かえるとなると", list(&["変えるとなると", "帰るとなると"])),
+        ] {
+            assert_eq!(l.rerank(reading, kept.clone()), kept);
+        }
+        l.record("すすめて", "進めて", "勧めて").unwrap();
+        let got = l.rerank(
+            "をすすめてくれ",
+            list(&["を勧めてくれ", "を進めてくれ", "を薦めてくれ"]),
+        );
+        assert_eq!(got[0], "を進めてくれ");
+    }
+
+    #[test]
+    fn a_kana_is_not_made_a_number_by_a_choice_without_one() {
+        let t = TempFile::new("no-number");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("はなに", "はなに", "は何に").unwrap();
+        let shown = list(&["は何をする", "はなにをする", "はな2をする", "花にをする"]);
+        assert_eq!(l.rerank("はなにをする", shown.clone())[0], "は何をする");
     }
 
     #[test]
