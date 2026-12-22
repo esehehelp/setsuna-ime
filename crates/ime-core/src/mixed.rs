@@ -958,6 +958,7 @@ impl MixedModel {
             };
             // Japanese spans, read from a reading's start or, right after
             // English, from a Latin word.
+            let opens = first && context != Some(EN);
             let mut fresh = None;
             let mut after_latin = None;
             let mut after_context = None;
@@ -987,12 +988,15 @@ impl MixedModel {
                 };
                 let at = start - *base;
                 let costs: &Vec<(usize, f64, f64)> = match read {
-                    1 => after_latin
-                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, ['@', '@'])),
-                    2 => after_context
-                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, context_kana)),
-                    _ => fresh
-                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, ['^', '^'])),
+                    1 => after_latin.get_or_insert_with(|| {
+                        self.ja_costs(part, at, seg_end == n, ['@', '@'], opens)
+                    }),
+                    2 => after_context.get_or_insert_with(|| {
+                        self.ja_costs(part, at, seg_end == n, context_kana, opens)
+                    }),
+                    _ => fresh.get_or_insert_with(|| {
+                        self.ja_costs(part, at, seg_end == n, ['^', '^'], opens)
+                    }),
                 };
                 for &(len, cost, to_latin) in costs {
                     let end = start + len;
@@ -1297,6 +1301,7 @@ impl MixedModel {
         from: usize,
         last: bool,
         ctx: [char; 2],
+        opens: bool,
     ) -> Vec<(usize, f64, f64)> {
         let p = &self.params;
         let fin = part.fin;
@@ -1393,8 +1398,20 @@ impl MixedModel {
                     -odds.max(f64::MIN_POSITIVE).ln() + if small { p.pending_small } else { 0.0 }
                 }
             };
+            let mark = match read.kind {
+                _ if !opens || pos > 0 && is_sentence_punct(chars[pos - 1]) => None,
+                UnitKind::Char('.') if is_decimal_point(chars, pos) => None,
+                UnitKind::Char('.' | '!' | '?') => Some('。'),
+                UnitKind::Char(c) if is_sentence_punct(c) => Some('、'),
+                _ => None,
+            };
+            let step = mark.map_or(step, |m| step.min(self.tables.kana_cost('@', '@', m)));
             cost += step;
             to_latin = self.tables.kana_cost(ctx[0], ctx[1], '@');
+            if opens && from == 0 && pos == 0 && chars[0] == '/' {
+                ctx = ['^', '^'];
+                to_latin = to_latin.min(p.start_en - p.switch_in);
+            }
             let by_ctx_alone = match read.kind {
                 UnitKind::Kana(_) => true,
                 UnitKind::Pending => !fin,
@@ -2771,10 +2788,16 @@ pub(crate) mod tests {
         let m = model();
         let cost = |s: &str| {
             let chars: Vec<char> = s.chars().collect();
-            m.ja_costs(&mut RomajiCosts::new(&chars, true), 0, true, ['^', '^'])
-                .last()
-                .unwrap()
-                .1
+            m.ja_costs(
+                &mut RomajiCosts::new(&chars, true),
+                0,
+                true,
+                ['^', '^'],
+                false,
+            )
+            .last()
+            .unwrap()
+            .1
         };
         // The kana after 。 cost what they cost at a reading's start: the
         // model read one sentence per reading, and 。こ was a rare pair
@@ -2800,7 +2823,7 @@ pub(crate) mod tests {
         let m = model();
         let cost = |s: &str, ctx: [char; 2]| {
             let chars: Vec<char> = s.chars().collect();
-            m.ja_costs(&mut RomajiCosts::new(&chars, true), 0, true, ctx)
+            m.ja_costs(&mut RomajiCosts::new(&chars, true), 0, true, ctx, false)
                 .last()
                 .unwrap()
                 .1
@@ -2922,6 +2945,46 @@ pub(crate) mod tests {
         assert_eq!(shown(&m, "Windows 11ni", None), "Windows 11に");
         assert_eq!(shown(&m, "Llama3.1wotsukau", None), "Llama3.1をつかう");
         assert_eq!(shown(&m, "2.5baino", None), "2.5ばいの");
+    }
+
+    #[test]
+    fn a_mark_after_kana_leaves_them_kana() {
+        let m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        for before in [None, Some(""), Some("それで"), Some("よし。")] {
+            for (typed, want) in [
+                ("de.", "で。"),
+                ("ya.", "や。"),
+                ("i.", "い。"),
+                ("so.", "そ。"),
+                ("e?", "え？"),
+                ("e,", "え、"),
+                ("be,", "べ、"),
+                ("ne...", "ね..."),
+            ] {
+                assert_eq!(shown(&m, typed, before), want, "after {before:?}");
+            }
+        }
+        assert_eq!(shown(&m, "so.", Some("I think ")), "so。");
+        assert_eq!(shown(&m, "I think so, demo", None), "I think so、 demo");
+        assert_eq!(shown(&m, "test.", None), "test。");
+        assert_eq!(shown(&m, "example.com", None), "example.com");
+        assert_eq!(
+            shown(&m, "dokonohosutonoE?????", None),
+            "どこのほすとのE？？？？？"
+        );
+    }
+
+    #[test]
+    fn a_word_after_an_opening_slash_reads_as_alone() {
+        let m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        for word in ["loop", "help", "config", "review", "init", "model"] {
+            assert_eq!(shown(&m, &format!("/{word}"), None), format!("／{word}"));
+        }
+        assert_eq!(shown(&m, "/ringo", None), "／りんご");
+        assert_eq!(shown(&m, "/shiryouwotukuru", None), "／しりょうをつくる");
+        assert_eq!(shown(&m, "/usr/bin", None), "/usr/bin");
     }
 
     #[test]
