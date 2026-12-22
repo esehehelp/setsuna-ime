@@ -32,11 +32,11 @@ PowerShell 5.1 または PowerShell 7（`pwsh`）で以下を実行します。I
 irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1 | iex
 ```
 
-モデルを `Diphylleia-v1.0-flash` に変えたい場合や、辞書なしで試したい場合はオプションを付けます。
+モデルを `Diphylleia-v1.1-flash` に変えたい場合や、辞書なしで試したい場合はオプションを付けます。
 
 ```powershell
 # モデルを変更
-& ([scriptblock]::Create((irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1))) -Model Diphylleia-v1.0-flash
+& ([scriptblock]::Create((irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1))) -Model Diphylleia-v1.1-flash
 
 # 読み辞書・形態素解析器なしで導入
 & ([scriptblock]::Create((irm https://github.com/esehehelp/setsuna-ime/releases/latest/download/setup.ps1))) -NoDictionaries
@@ -66,7 +66,7 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 
 ```sh
 # モデルを変更
-curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/install.sh | sudo bash -s -- --model Diphylleia-v1.0-flash
+curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/install.sh | sudo bash -s -- --model Diphylleia-v1.1-flash
 
 # 辞書なし／fcitx5 への自動登録をしない場合（読み補正モデルなしは --no-corrector）
 curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/install.sh | sudo bash -s -- --no-dictionaries --no-register
