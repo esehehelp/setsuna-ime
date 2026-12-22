@@ -69,6 +69,29 @@ fn lock_file(path: &Path) -> std::io::Result<File> {
         .open(path.with_file_name(name))
 }
 
+/// `file` locked for this process alone.
+#[cfg(not(target_os = "android"))]
+fn try_lock(file: &File) -> Result<(), std::fs::TryLockError> {
+    file.try_lock()
+}
+
+/// The same by flock itself: the standard library's locks are "unsupported"
+/// on Android (`unlock` too: the lock goes as the file is closed), so that no
+/// log there was ever compacted.
+#[cfg(target_os = "android")]
+fn try_lock(file: &File) -> Result<(), std::fs::TryLockError> {
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    Err(if e.kind() == std::io::ErrorKind::WouldBlock {
+        std::fs::TryLockError::WouldBlock
+    } else {
+        std::fs::TryLockError::Error(e)
+    })
+}
+
 /// How long an append waits for the lock: it runs on the app's thread as a
 /// commit is made, and a process that holds the lock and does not go on
 /// (suspended, hung) must not hold the app up.
@@ -83,7 +106,7 @@ pub fn append_locked(path: &Path, line: &[u8]) -> std::io::Result<()> {
     let lock = lock_file(path)?;
     let deadline = std::time::Instant::now() + APPEND_WAIT;
     let locked = loop {
-        match lock.try_lock() {
+        match try_lock(&lock) {
             Ok(()) => break true,
             Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(5));
@@ -106,7 +129,7 @@ pub fn try_locked<T>(
     f: impl FnOnce() -> std::io::Result<T>,
 ) -> std::io::Result<Option<T>> {
     let lock = lock_file(path)?;
-    match lock.try_lock() {
+    match try_lock(&lock) {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
         Err(std::fs::TryLockError::Error(e)) => return Err(e),
@@ -145,6 +168,20 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn one_holds_the_lock_and_the_next_gets_it_once_it_is_let_go() {
+        let dir = std::env::temp_dir().join(format!("setsuna-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        let inner = super::try_locked(&path, || super::try_locked(&path, || Ok(1))).unwrap();
+        assert_eq!(inner, Some(None), "held by the first");
+        assert_eq!(super::try_locked(&path, || Ok(2)).unwrap(), Some(2));
+        super::append_locked(&path, b"x\n").unwrap();
+        assert_eq!(super::try_locked(&path, || Ok(3)).unwrap(), Some(3));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_files_are_the_users_alone() {
         let dir = std::env::temp_dir().join(format!("setsuna-private-{}", std::process::id()));
