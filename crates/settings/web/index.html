@@ -411,6 +411,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 <div class="card">
   <div class="row">
     <div class="text">
+      <div class="title">ライブ変換</div>
+      <div class="desc">入力中の文をその場で漢字に変換して表示します。オフにすると、入力中はかなのまま表示し、変換候補を候補ウィンドウに表示します。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.live_conversion" data-unset="on"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">入力ミスの補正</div>
       <div class="desc">ローマ字として解釈できない入力に対し、隣接キー・余分なキー・文字の入れ替えを補正した候補を提示します（例: kaisga → 会社）。「ず／づ」の取り違えも補正します（例: tuzuku → 続く）。</div>
     </div>
@@ -1213,7 +1220,7 @@ function render() {
   renderSymbols();
   for (const slot of document.querySelectorAll("[data-switch]")) {
     const path = slot.dataset.switch;
-    slot.replaceChildren(toggle(at(path), (v) => { setAt(path, v); changed(); }));
+    slot.replaceChildren(toggle(at(path) ?? slot.dataset.unset === "on", (v) => { setAt(path, v); changed(); }));
   }
   for (const row of document.querySelectorAll("[data-range]")) {
     const path = row.dataset.range;

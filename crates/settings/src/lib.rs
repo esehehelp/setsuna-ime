@@ -889,6 +889,21 @@ mod tests {
 
     /// The page sends `null` for an unset optional key.
     #[test]
+    fn live_conversion_has_a_switch_that_is_on_while_unset() {
+        let page = include_str!("../web/index.html");
+        assert!(page.contains(r#"data-switch="frontend.live_conversion" data-unset="on""#));
+        assert!(serde_json::to_value(Config::default()).unwrap()["frontend"]
+            .get("live_conversion")
+            .is_none());
+        let mut sent = serde_json::to_value(Config::default()).unwrap();
+        for on in [false, true] {
+            sent["frontend"]["live_conversion"] = json!(on);
+            let cfg: Config = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(cfg.frontend.live_conversion, Some(on));
+        }
+    }
+
+    #[test]
     fn nulls_from_the_page_are_unset_keys() {
         let mut json = serde_json::to_value(Config::default()).unwrap();
         json["rewriter"]["base_url"] = Value::Null;
