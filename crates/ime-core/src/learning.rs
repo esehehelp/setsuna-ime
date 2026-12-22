@@ -162,6 +162,7 @@ const HEAD: usize = 64;
 struct Entry {
     /// Times this choice was made; 0 once the opposite choice cancelled it.
     count: u32,
+    last: usize,
     /// The reading and the chosen sentence as they are, for a list of the
     /// same reading that lacks it (`with_learned_forms`).
     reading_text: String,
@@ -178,6 +179,8 @@ struct WordEntry {
     count: u32,
     word: words::Word,
 }
+
+const SAME_READING: usize = 5;
 
 /// A learned choice, by index.
 enum Learned {
@@ -201,6 +204,7 @@ pub struct Learning {
     lines: usize,
     entries: Vec<Entry>,
     by_key: HashMap<(String, String, String), usize>,
+    choices: usize,
     /// Reading bigram -> entries whose reading has it.
     postings: HashMap<u64, Vec<usize>>,
     words: Vec<WordEntry>,
@@ -233,6 +237,7 @@ impl Learning {
             lines: 0,
             entries: Vec::new(),
             by_key: HashMap::new(),
+            choices: 0,
             postings: HashMap::new(),
             words: Vec::new(),
             word_key: HashMap::new(),
@@ -365,7 +370,7 @@ impl Learning {
         })?;
         let mut keys: Vec<(&(String, String, String), usize)> =
             self.by_key.iter().map(|(k, &i)| (k, i)).collect();
-        keys.sort_unstable_by_key(|&(_, i)| i);
+        keys.sort_unstable_by_key(|&(_, i)| self.entries[i].last);
         let count = |n: u32| (n > 1).then_some(n);
         for ((reading, chosen, rejected), i) in keys {
             let n = self.entries[i].count;
@@ -465,8 +470,10 @@ impl Learning {
         let key = (r.reading, r.chosen, r.rejected);
         if let Some(&i) = self.by_key.get(&key) {
             self.entries[i].count = self.entries[i].count.saturating_add(n);
+            self.entries[i].last = self.next_choice();
             return;
         }
+        let last = self.next_choice();
         let reading = bigrams(&key.0);
         let chosen = bigrams(&key.1);
         let rejected = bigrams(&key.2);
@@ -477,6 +484,7 @@ impl Learning {
         }
         self.entries.push(Entry {
             count: n,
+            last,
             reading_text: key.0.clone(),
             chosen_text: key.1.clone(),
             reading,
@@ -485,6 +493,11 @@ impl Learning {
             span,
         });
         self.by_key.insert(key, id);
+    }
+
+    fn next_choice(&mut self) -> usize {
+        self.choices += 1;
+        self.choices
     }
 
     /// The choices in effect that put `surface` up for `reading`: the
@@ -681,7 +694,20 @@ impl Learning {
             .filter(|e| e.reading_text == reading)
             .map(|e| e.chosen_text.as_str())
             .collect();
-        let candidates = with_learned_forms(&reading_chars, candidates, &exact, &word_hits, fits);
+        let latest = hits
+            .iter()
+            .map(|&(i, _)| &self.entries[i])
+            .filter(|e| e.reading_text == reading)
+            .max_by_key(|e| e.last)
+            .filter(|_| self.strength > 0.0 && reading_chars.len() >= SAME_READING)
+            .map(|e| e.chosen_text.as_str());
+        let mut candidates =
+            with_learned_forms(&reading_chars, candidates, &exact, &word_hits, fits);
+        if let Some(at) = latest.and_then(|l| candidates.iter().position(|c| c == l)) {
+            let chosen = candidates.remove(at);
+            candidates.insert(0, chosen);
+            return candidates;
+        }
         let word_bonus = word_bonuses(&reading_chars, &candidates, &word_hits);
         let n = candidates.len() as f32;
         let learned: Vec<f32> = candidates
@@ -1245,6 +1271,48 @@ mod tests {
             got,
             list(&["紙を切ってから神", "髪を切ってから神", "髪を切ってから紙"])
         );
+    }
+
+    #[test]
+    fn the_latest_choice_for_the_same_reading_comes_first() {
+        let t = TempFile::new("latest");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let reading = "じょうりゅうのこうしん";
+        let shown = list(&[
+            "蒸留の更新",
+            "上流の交信",
+            "じょうりゅうのこうしん",
+            "上流の更新",
+        ]);
+        for _ in 0..3 {
+            l.record(
+                "じょうりゅうはまだしない",
+                "蒸留はまだしない",
+                "上流はまだしない",
+            )
+            .unwrap();
+            l.record("じょうりゅうすると", "蒸留すると", "上流すると")
+                .unwrap();
+        }
+        l.record(reading, "上流の更新", "蒸留の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        l.record(reading, "上流の交信", "上流の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の交信");
+        l.record(reading, "上流の更新", "蒸留の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        assert!(l.compact().unwrap());
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        assert!(l.forget(reading, "上流の更新").unwrap());
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の交信");
+
+        let mut off = Learning::at(
+            t.0.clone(),
+            &LearningCfg {
+                strength: 0.0,
+                ..cfg()
+            },
+        );
+        assert_eq!(off.rerank(reading, shown.clone())[0], shown[0]);
     }
 
     #[test]
