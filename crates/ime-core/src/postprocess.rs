@@ -428,6 +428,52 @@ fn particle_after_count(s: &[char], reading: &[char]) -> bool {
         })
 }
 
+pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
+    if reading.chars().any(numeral) {
+        return candidates;
+    }
+    let chars: Vec<Vec<char>> = candidates.iter().map(|c| c.chars().collect()).collect();
+    let last: Vec<bool> = chars
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            c.iter().any(|&c| to_half(c).is_ascii_digit())
+                && chars[..i].iter().any(|better| number_for_kana(better, c))
+        })
+        .collect();
+    let (mut kept, mut moved) = (Vec::with_capacity(candidates.len()), Vec::new());
+    for (candidate, last) in candidates.into_iter().zip(last) {
+        if last {
+            moved.push(candidate);
+        } else {
+            kept.push(candidate);
+        }
+    }
+    kept.append(&mut moved);
+    kept
+}
+
+fn number_for_kana(better: &[char], candidate: &[char]) -> bool {
+    let start = better
+        .iter()
+        .zip(candidate)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let Some(digits) = candidate[start..]
+        .iter()
+        .position(|&c| !to_half(c).is_ascii_digit())
+        .or(Some(candidate.len() - start))
+        .filter(|&n| n > 0)
+    else {
+        return false;
+    };
+    let rest = &candidate[start + digits..];
+    better.len() == start + 1 + rest.len()
+        && !numeral(better[start])
+        && better[start + 1..] == *rest
+        && !rest.first().is_some_and(|&c| COUNTERS.contains(c))
+}
+
 fn misreads_digits(candidate: &str, reading: &[char], typed: bool) -> bool {
     let s: Vec<char> = candidate.chars().map(to_half).collect();
     if particle_after_count(&s, reading) {
@@ -1442,6 +1488,49 @@ mod tests {
             misread("じゃっかんじゅうさんさい", &["若干13歳", "若干103歳"]),
             ["若干13歳"]
         );
+    }
+
+    #[test]
+    fn a_number_standing_for_kana_goes_below_the_other_candidates() {
+        for (reading, cands, listed) in [
+            (
+                "きほんてきに",
+                vec!["基本的に", "基本的2", "基本てきに"],
+                vec!["基本的に", "基本てきに", "基本的2"],
+            ),
+            (
+                "さきにかいけつ",
+                vec!["先に解決", "先２解決", "先2解決", "さきに解決"],
+                vec!["先に解決", "さきに解決", "先２解決", "先2解決"],
+            ),
+            (
+                "にほんごにゅうりょく",
+                vec!["日本語入力", "日本5入力", "日本ご入力"],
+                vec!["日本語入力", "日本ご入力", "日本5入力"],
+            ),
+            (
+                "いちにちじゅう",
+                vec!["一日中", "一日10", "1日中"],
+                vec!["一日中", "1日中", "一日10"],
+            ),
+        ] {
+            let cands = cands.into_iter().map(String::from).collect();
+            assert_eq!(numbers_for_kana_last(reading, cands), listed, "{reading}");
+        }
+        for (reading, cands) in [
+            ("いっかい", vec!["一回", "1回", "一階"]),
+            ("にわりびき", vec!["に割引", "2割引", "二割引"]),
+            ("もんだいに", vec!["問題2", "問題に", "もんだい2"]),
+            ("もんだい2に", vec!["問題2に", "問題22", "問題2二"]),
+            ("きゅうまいめ", vec!["球枚目", "9枚目"]),
+        ] {
+            let cands: Vec<String> = cands.into_iter().map(String::from).collect();
+            assert_eq!(
+                numbers_for_kana_last(reading, cands.clone()),
+                cands,
+                "{reading}"
+            );
+        }
     }
 
     #[test]

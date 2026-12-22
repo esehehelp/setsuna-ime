@@ -550,6 +550,7 @@ impl EngineBridge {
             let at = crate::lexicon::CHAR_WORDS_AT.min(arranged.len());
             arranged.splice(at..at, chars);
         }
+        arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
         }
