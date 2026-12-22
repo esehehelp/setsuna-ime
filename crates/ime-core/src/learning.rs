@@ -580,7 +580,7 @@ impl Learning {
         }
         if [reading, chosen, rejected]
             .iter()
-            .any(|t| crate::privacy::is_sensitive(t))
+            .any(|t| crate::privacy::holds_secret(t))
         {
             return Ok(());
         }

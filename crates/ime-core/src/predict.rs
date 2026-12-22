@@ -64,7 +64,7 @@ struct Stat {
 
 /// Whether a commit holds what looks like a number, a key or an address.
 fn sensitive(reading: &str, surface: &str) -> bool {
-    crate::privacy::is_sensitive(reading) || crate::privacy::is_sensitive(surface)
+    crate::privacy::holds_secret(reading) || crate::privacy::holds_secret(surface)
 }
 
 /// A prediction: the surface and the reading it was committed for.
@@ -253,7 +253,7 @@ impl Predictor {
         }
         // the commit before as a whole is judged, not the end kept of it
         // (`Password: the value is hunter2` ends in no announcing word)
-        let prev: String = if crate::privacy::is_sensitive(prev) {
+        let prev: String = if crate::privacy::holds_secret(prev) {
             String::new()
         } else {
             prev.chars()

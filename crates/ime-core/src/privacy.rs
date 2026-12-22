@@ -121,6 +121,26 @@ const TLDS: &[&str] = &[
 /// Everything sensitive in `text`, in order; a word announcing a
 /// credential with the rest of its sentence.
 pub fn hits(text: &str) -> Vec<Hit> {
+    find(text, true)
+}
+
+const TOKEN_WORDS: &[&str] = &["token", "トークン"];
+const VALUE_LEN: usize = 4;
+
+fn gives_value(text: &str) -> bool {
+    text.split(|c| !to_ascii(c).is_some_and(|a| a.is_ascii_alphanumeric()))
+        .any(|run| run.chars().count() >= VALUE_LEN)
+}
+
+fn find(text: &str, strict: bool) -> Vec<Hit> {
+    let announced = |word: &str, start: usize, end: usize| {
+        let hit = Hit {
+            start,
+            end: sentence_end(text, end),
+        };
+        let announces = strict || !TOKEN_WORDS.contains(&word) || gives_value(&text[end..hit.end]);
+        announces.then_some(hit)
+    };
     let mut out = Vec::new();
     // ASCII tokens: runs of printable ASCII (full-width forms folded)
     let mut start = None;
@@ -135,10 +155,11 @@ pub fn hits(text: &str) -> Vec<Hit> {
             let e = if ascii { i + c.len_utf8() } else { i };
             match token_hit(text, s, e) {
                 Some(Found::Secret) => out.push(Hit { start: s, end: e }),
-                Some(Found::Announcer) => out.push(Hit {
-                    start: s,
-                    end: sentence_end(text, e),
-                }),
+                Some(Found::Announcer) => {
+                    let word: String = text[s..e].chars().filter_map(to_ascii).collect();
+                    let word = trim_punctuation(&word).to_ascii_lowercase();
+                    out.extend(announced(&word, s, e));
+                }
                 None => {}
             }
             start = None;
@@ -147,10 +168,7 @@ pub fn hits(text: &str) -> Vec<Hit> {
     let folded = fold_case(text);
     for word in CREDENTIAL_WORDS_JA {
         for (i, _) in folded.match_indices(word) {
-            out.push(Hit {
-                start: i,
-                end: sentence_end(text, i + word.len()),
-            });
+            out.extend(announced(word, i, i + word.len()));
         }
     }
     out.extend(digit_runs(text));
@@ -187,10 +205,14 @@ pub fn is_sensitive(text: &str) -> bool {
     !hits(text).is_empty()
 }
 
+pub fn holds_secret(text: &str) -> bool {
+    !find(text, false).is_empty()
+}
+
 /// The text after the last sensitive thing in it (all of it when there is
 /// none): what a local model may read as context.
 pub fn after_last_hit(text: &str) -> &str {
-    match hits(text).iter().map(|h| h.end).max() {
+    match find(text, false).iter().map(|h| h.end).max() {
         Some(end) => &text[end..],
         None => text,
     }
@@ -537,6 +559,33 @@ mod tests {
         for t in ["12:34:56に", "比率は16:9", "a:b"] {
             assert!(!sensitive(t), "{t}: {:?}", hits(t));
         }
+    }
+
+    #[test]
+    fn a_token_of_a_language_model_is_no_credential_on_this_machine() {
+        for t in [
+            "トークン数が足りない",
+            "トークンを512に増やす",
+            "このtokenは長い",
+            "Tokenの列",
+            "token",
+        ] {
+            assert!(!holds_secret(t), "{t}");
+            assert!(sensitive(t), "{t}");
+            assert_eq!(after_last_hit(t), t);
+        }
+        for t in [
+            "トークンはabcd1234です",
+            "トークンは ａｂｃｄ１２",
+            "token: hunter2",
+            "AUTH_TOKEN: x",
+            "パスワードは",
+            "my password is",
+            "sk-proj-abcdEFGH1234",
+        ] {
+            assert!(holds_secret(t), "{t}");
+        }
+        assert_eq!(after_last_hit("トークンはabcd1234です。次"), "。次");
     }
 
     #[test]
