@@ -939,6 +939,13 @@ fn corrector_of(cfg: &crate::config::EngineCfg) -> Option<&Path> {
         .filter(|p| !p.as_os_str().is_empty())
 }
 
+/// The Stage-2 neural reranker's manifest (`[engine] reranker_manifest`), when one is set.
+fn reranker_of(cfg: &crate::config::EngineCfg) -> Option<&Path> {
+    cfg.reranker_manifest
+        .as_deref()
+        .filter(|p| !p.as_os_str().is_empty())
+}
+
 /// The flags after the manifest, `daemon`'s and `serve`'s: what changes the
 /// engine's answers, and so what a shared server is named by.
 fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
@@ -957,6 +964,10 @@ fn decode_flags(engine_cfg: &crate::config::EngineCfg) -> Vec<String> {
     flag(
         "corrector",
         corrector_of(c).map(|p| p.display().to_string()),
+    );
+    flag(
+        "reranker",
+        reranker_of(c).map(|p| p.display().to_string()),
     );
     // the IME's default where config.toml sets none (or not a number, rather than an engine that
     // does not start), given whenever a corrector is configured

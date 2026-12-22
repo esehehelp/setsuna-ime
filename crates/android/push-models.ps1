@@ -91,8 +91,9 @@ function Add-Relative {
 if ($Manifest) {
     $m = Get-Item -LiteralPath $Manifest
     $j = Get-Content -LiteralPath $m.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-    $names = @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
-               $j.corrector.proposal.native.path, $m.Name)
+    $names = @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.crf.path,
+               $j.ar_decoder.native.path, $j.corrector.proposal.native.path,
+               $j.reranker.native.path, $j.reranker.vocab, $m.Name)
     Add-Relative $m.Directory.FullName $names 'converter'
 }
 

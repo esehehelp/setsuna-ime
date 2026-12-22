@@ -21,7 +21,7 @@ param(
     # The model by its name: the catalog's own (the default) or one of its
     # `models`.
     [string]$Model,
-    [ValidateSet('lexicon', 'analyzer', 'corrector')]
+    [ValidateSet('lexicon', 'analyzer', 'corrector', 'reranker')]
     [string]$Component,
     [string]$CacheDir = (Join-Path $env:LOCALAPPDATA 'setsuna-ime\cache\models'),
     # Directories of installed files (a pinned file's path, or its name,
@@ -181,8 +181,10 @@ if ($manifest.schema -ne 'neo-ime-ctc-nat-export-v1' -or $manifest.proposal.prec
 $manifestDir = Split-Path -Parent $variant.manifest
 $artifacts = @($manifest.proposal.native.path, $manifest.vocab)
 if ($manifest.input_vocab) { $artifacts += @($manifest.input_vocab) }
+if ($manifest.crf) { $artifacts += @($manifest.crf.path) }
 if ($manifest.ar_decoder) { $artifacts += @($manifest.ar_decoder.native.path) }
 if ($manifest.corrector) { $artifacts += @($manifest.corrector.proposal.native.path) }
+if ($manifest.reranker) { $artifacts += @($manifest.reranker.native.path, $manifest.reranker.vocab) }
 $artifacts = @($artifacts | Where-Object { $_ } | Select-Object -Unique)
 $relativeFiles = @($artifacts | ForEach-Object {
     Assert-ArtifactPath $_

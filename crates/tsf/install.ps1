@@ -4,6 +4,7 @@
 #   pwsh -File crates\tsf\install.ps1                           # download pinned model, lexicon, analyzer + install
 #   pwsh -File crates\tsf\install.ps1 -NoDictionaries           # the model only
 #   pwsh -File crates\tsf\install.ps1 -NoCorrector              # without the reading corrector
+#   pwsh -File crates\tsf\install.ps1 -NoReranker               # without the reranker
 #   pwsh -File crates\tsf\install.ps1 -Model Diphylleia-v1.0-flash  # another model models.json pins
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m>             # local model, no download (UAC for regsvr32)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NoElevate  # files-only (CI)
@@ -12,6 +13,7 @@
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Lexicon <file>  # also the reading lexicon
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Analyzer <a>  # also the analyzer (segment editing)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Corrector <c>  # also the reading corrector
+#   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Reranker <r>  # also the reranker
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Translator <t>  # also the local ja2en translator
 #
 # Without -Manifest, fetch-model.ps1 downloads the public artifact pinned in
@@ -19,7 +21,8 @@
 # verifies its size/SHA-256, and reuses verified cache files offline;
 # the reading lexicon and the analyzer pinned there come too (unless -Lexicon /
 # -Analyzer name local ones, or -NoDictionaries), and the reading corrector
-# (unless -Corrector names a local one, or -NoCorrector); when they cannot be had
+# (unless -Corrector names a local one, or -NoCorrector) and the reranker (the
+# same, -Reranker and -NoReranker); when they cannot be had
 # the IME is installed without them.
 # <m> is the model's `*.manifest.json` written by export. The manifest and
 # every file it lists are copied, keeping their relative paths.
@@ -70,6 +73,7 @@
 #   <dir>\models\lexicon\<lexicon>  (downloaded, or -Lexicon)
 #   <dir>\models\analyzer\<its directory's name>\<manifest> + its files  (downloaded, or -Analyzer)
 #   <dir>\models\corrector\<its name>\<manifest> + its files  (downloaded, or -Corrector)
+#   <dir>\models\reranker\<its name>\<manifest> + its files  (downloaded, or -Reranker)
 #   <dir>\models\translator\<its name>\<manifest> + its files  (with -Translator)
 #   %LOCALAPPDATA%\setsuna-ime\cache\models\<repository>\<revision>\  (fetch-model.ps1's downloads while
 #                                  installing: the files are copied from it, the cache removed)
@@ -122,6 +126,9 @@ param(
     # engine reads each reading with it first, one with a slip converted as
     # it reads it.
     [string]$Corrector,
+    # A reranker's manifest (neo-ime-charlm-export-v1, [engine]
+    # reranker_manifest): the engine scores the first candidates again with it.
+    [string]$Reranker,
     [string]$Translator,
     # Without -Manifest: do not download the lexicon and the analyzer.
     [Parameter(ParameterSetName = 'Download')]
@@ -129,6 +136,9 @@ param(
     # Without -Manifest: do not download the reading corrector.
     [Parameter(ParameterSetName = 'Download')]
     [switch]$NoCorrector,
+    # Without -Manifest: do not download the reranker.
+    [Parameter(ParameterSetName = 'Download')]
+    [switch]$NoReranker,
     [switch]$Force,
     [switch]$NoElevate,
     # Where the code and the models go (default %ProgramFiles%\setsuna-ime);
@@ -543,8 +553,9 @@ function Get-ManifestFiles {
     } catch {
         return @()
     }
-    @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.ar_decoder.native.path,
-      $j.corrector.proposal.native.path, $j.dictionary.path) |
+    @($j.proposal.native.path, $j.vocab, $j.input_vocab, $j.crf.path, $j.ar_decoder.native.path,
+      $j.corrector.proposal.native.path, $j.reranker.native.path, $j.reranker.vocab,
+      $j.dictionary.path) |
         ForEach-Object { $_ } | Where-Object { $_ -is [string] -and $_ }
 }
 
@@ -601,7 +612,7 @@ function Remove-StaleFiles {
         (-not $NoElevate -and $_.Name -eq $DllName) -or
         $_.Extension -eq '.lexicon' })
     $stale += @(Get-ChildItem -LiteralPath $InstallDir -Directory | Where-Object { $_.Name -match '^rerank(_[0-9a-f]{12})?$' })
-    foreach ($sub in 'models\converter', 'models\lexicon', 'models\corrector', 'models\translator') {
+    foreach ($sub in 'models\converter', 'models\lexicon', 'models\corrector', 'models\reranker', 'models\translator') {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-ChildItem -LiteralPath $dir -File -Recurse) }
     }
@@ -609,7 +620,7 @@ function Remove-StaleFiles {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-Item -LiteralPath $dir) }
     }
-    foreach ($sub in 'models\analyzer', 'models\corrector', 'models\translator') {
+    foreach ($sub in 'models\analyzer', 'models\corrector', 'models\reranker', 'models\translator') {
         $dir = Join-Path $InstallDir $sub
         if (Test-Path -LiteralPath $dir) { $stale += @(Get-ChildItem -LiteralPath $dir -Directory) }
     }
@@ -706,7 +717,7 @@ function Remove-InstallerPaths {
     param([string]$ConfigPath, [string[]]$Roots)
     if (-not (Test-Path -LiteralPath $ConfigPath)) { return }
     $keys = @{
-        engine   = @('model_manifest', 'model_dir', 'engine_exe', 'analyzer_manifest', 'corrector_manifest')
+        engine   = @('model_manifest', 'model_dir', 'engine_exe', 'analyzer_manifest', 'corrector_manifest', 'reranker_manifest')
         frontend = @('mixed_model', 'name_dictionary_file')
         lexicon  = @('file')
         rewriter = @('exe')
@@ -759,7 +770,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Download') {
     # what an earlier install put in place is not downloaded again
     $Seeds = @($InstallDir, $UserDir) | ForEach-Object {
         $root = $_
-        @('converter', 'onnx', 'lexicon', 'analyzer', 'corrector') | ForEach-Object { Join-Path $root "models\$_" }
+        @('converter', 'onnx', 'lexicon', 'analyzer', 'corrector', 'reranker') | ForEach-Object { Join-Path $root "models\$_" }
     }
     try {
         $Manifest = & (Join-Path $PSScriptRoot 'fetch-model.ps1') -Model $Model -SeedDir $Seeds
@@ -790,6 +801,14 @@ if ($PSCmdlet.ParameterSetName -eq 'Download') {
             Write-Log WARN "reading corrector download failed, installing without it: $_ (run again to retry)"
         }
     }
+    # and the reranker, the same
+    if (-not $NoReranker -and -not $Reranker) {
+        try {
+            $Reranker = & (Join-Path $PSScriptRoot 'fetch-model.ps1') -Component reranker -SeedDir $Seeds
+        } catch {
+            Write-Log WARN "reranker download failed, installing without it: $_ (run again to retry)"
+        }
+    }
 }
 $Manifest = Resolve-Path-Safe $Manifest
 
@@ -803,8 +822,10 @@ $ManifestItem = Get-Item -LiteralPath $Manifest
 $ManifestJson = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
 $ArtifactFiles = @($ManifestJson.proposal.native.path, $ManifestJson.vocab)
 if ($ManifestJson.input_vocab) { $ArtifactFiles += @($ManifestJson.input_vocab) }
+if ($ManifestJson.crf) { $ArtifactFiles += @($ManifestJson.crf.path) }
 if ($ManifestJson.ar_decoder) { $ArtifactFiles += @($ManifestJson.ar_decoder.native.path) }
 if ($ManifestJson.corrector) { $ArtifactFiles += @($ManifestJson.corrector.proposal.native.path) }
+if ($ManifestJson.reranker) { $ArtifactFiles += @($ManifestJson.reranker.native.path, $ManifestJson.reranker.vocab) }
 $ArtifactFiles = @($ArtifactFiles | Where-Object { $_ } | Select-Object -Unique)
 foreach ($rel in $ArtifactFiles) {
     Assert-InsideDir -Rel $rel -Dir $ManifestItem.Directory.FullName -What 'manifest'
@@ -876,6 +897,25 @@ if ($Corrector) {
     }
     Write-Log INFO "using reading corrector: $Corrector"
 }
+$RerankerFiles = @()
+if ($Reranker) {
+    $Reranker = Resolve-Path-Safe $Reranker
+    if (-not (Test-Path -LiteralPath $Reranker)) {
+        Write-Log ERROR "reranker manifest not found: $Reranker"; exit 30
+    }
+    $RerankerJson = Get-Content -LiteralPath $Reranker -Raw -Encoding UTF8 | ConvertFrom-Json
+    $RerankerFiles = @(@($RerankerJson.native.path, $RerankerJson.vocab) | Where-Object { $_ } | Select-Object -Unique)
+    if ($RerankerFiles.Count -ne 2) {
+        Write-Log ERROR "reranker manifest names no weights or vocabulary: $Reranker"; exit 30
+    }
+    foreach ($f in $RerankerFiles) {
+        Assert-InsideDir -Rel $f -Dir (Split-Path -Parent $Reranker) -What 'reranker manifest'
+        if (-not (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $Reranker) $f))) {
+            Write-Log ERROR "reranker file not found: $f"; exit 30
+        }
+    }
+    Write-Log INFO "using reranker: $Reranker"
+}
 $TranslatorFiles = @()
 if ($Translator) {
     $Translator = Resolve-Path-Safe $Translator
@@ -916,6 +956,7 @@ if (-not (Test-IsAdmin) -and -not $NoElevate) {
     if ($Lexicon) { $argv += @('-Lexicon', (Format-Argument $Lexicon)) }
     if ($Analyzer) { $argv += @('-Analyzer', (Format-Argument $Analyzer)) }
     if ($Corrector) { $argv += @('-Corrector', (Format-Argument $Corrector)) }
+    if ($Reranker) { $argv += @('-Reranker', (Format-Argument $Reranker)) }
     if ($Translator) { $argv += @('-Translator', (Format-Argument $Translator)) }
     if ($Force) { $argv += '-Force' }
     if ($PSBoundParameters.ContainsKey('InstallDir')) { $argv += @('-InstallDir', (Format-Argument $InstallDir)) }
@@ -1047,6 +1088,7 @@ $NamesInstalled = $null
 $LexiconInstalled = $null
 $AnalyzerInstalled = $null
 $CorrectorInstalled = $null
+$RerankerInstalled = $null
 $TranslatorInstalled = $null
 try {
     if ($MixedModel) {
@@ -1097,6 +1139,17 @@ try {
         }
         $CorrectorInstalled = Install-ArtifactFile -Source $Corrector -Destination (Join-Path $CorrectorDir (Split-Path -Leaf $Corrector))
     }
+    if ($Reranker) {
+        $RerankerSrcDir = Split-Path -Parent $Reranker
+        $RerankerName = (Split-Path -Leaf $Reranker) -replace '\.manifest\.json$', ''
+        $RerankerDir = Join-Path $InstallDir ('models\reranker\' + $RerankerName)
+        New-Item -ItemType Directory -Force -Path $RerankerDir | Out-Null
+        foreach ($f in $RerankerFiles) {
+            Assert-InsideDir -Rel $f -Dir $RerankerDir -What 'reranker manifest'
+            Install-ArtifactFile -Source (Join-Path $RerankerSrcDir $f) -Destination (Join-Path $RerankerDir $f) | Out-Null
+        }
+        $RerankerInstalled = Install-ArtifactFile -Source $Reranker -Destination (Join-Path $RerankerDir (Split-Path -Leaf $Reranker))
+    }
     if ($Translator) {
         $TranslatorSrcDir = Split-Path -Parent $Translator
         $TranslatorName = (Split-Path -Leaf $Translator) -replace '\.manifest\.json$', ''
@@ -1131,6 +1184,7 @@ $Installed = @(
 )
 if ($AnalyzerInstalled) { $Installed += "analyzer_manifest = $(ConvertTo-TomlPath $AnalyzerInstalled)" }
 if ($CorrectorInstalled) { $Installed += "corrector_manifest = $(ConvertTo-TomlPath $CorrectorInstalled)" }
+if ($RerankerInstalled) { $Installed += "reranker_manifest = $(ConvertTo-TomlPath $RerankerInstalled)" }
 if ($TranslatorInstalled) { $Installed += "translator_manifest = $(ConvertTo-TomlPath $TranslatorInstalled)" }
 $Installed += '[frontend]'
 if ($MixedInstalled) { $Installed += "mixed_model = $(ConvertTo-TomlPath $MixedInstalled)" }
@@ -1251,7 +1305,7 @@ function Stop-ReplacedEngines {
 # (files-only installs, as the tests run them, leave the running ones be)
 if (-not $NoElevate) {
     try {
-        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled, $TranslatorInstalled)
+        Stop-ReplacedEngines -Dirs @($InstallDir, $UserDir) -Engine $EngineInstalled -Files @($InstalledManifest, $AnalyzerInstalled, $CorrectorInstalled, $RerankerInstalled, $TranslatorInstalled)
     } catch {
         Write-Log WARN "could not stop the engines this install replaced: $_"
     }
@@ -1268,6 +1322,10 @@ $InstalledFiles += @($ArtifactFiles | ForEach-Object { Join-Path $ModelDstDir $_
 # the reading corrector's files, one by one (an earlier package's other file beside them goes)
 if ($CorrectorInstalled) {
     $InstalledFiles += @($CorrectorFiles | ForEach-Object { Join-Path (Split-Path -Parent $CorrectorInstalled) $_ })
+}
+if ($RerankerInstalled) {
+    $InstalledFiles += @($RerankerInstalled)
+    $InstalledFiles += @($RerankerFiles | ForEach-Object { Join-Path (Split-Path -Parent $RerankerInstalled) $_ })
 }
 if ($TranslatorInstalled) {
     $InstalledFiles += @($TranslatorInstalled)

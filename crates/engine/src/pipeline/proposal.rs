@@ -241,13 +241,27 @@ impl ProposalRunner {
             tokenizer.blank_id
         );
         let k = top_k.max(2).min(vocab.max(1));
-        if let Some(reduced) =
-            self.encoder
-                .logits_reduced(&ids, vocab_blacklist, tokenizer.blank_id, k, greedy)?
-        {
+        let start = self.encoder.active_frame_start(&ids);
+        let blank_id = tokenizer.blank_id;
+        if let Some(reduced) = self.encoder.logits_reduced_from(
+            &ids,
+            start,
+            vocab_blacklist,
+            blank_id,
+            k,
+            greedy,
+        )? {
             if greedy {
                 let mut near_tie = false;
                 let mut frames = Vec::with_capacity(actual);
+                frames.resize(
+                    start,
+                    ProposalFrame {
+                        top1_id: blank_id,
+                        top1_log_prob: 0.0,
+                        top2_log_prob: f32::NEG_INFINITY,
+                    },
+                );
                 for (top, _, top1_id, _, top2) in &reduced {
                     if top.is_empty() {
                         near_tie = true;
@@ -274,6 +288,20 @@ impl ProposalRunner {
             } else {
                 let mut steps = Vec::with_capacity(actual);
                 let mut frames = Vec::with_capacity(actual);
+                if start > 0 {
+                    frames.resize(
+                        start,
+                        ProposalFrame {
+                            top1_id: blank_id,
+                            top1_log_prob: 0.0,
+                            top2_log_prob: f32::NEG_INFINITY,
+                        },
+                    );
+                    steps.resize_with(start, || FrameLogProbs {
+                        top: Vec::new(),
+                        blank: 0.0,
+                    });
+                }
                 for (top, blank, top1_id, top1_lp, top2_lp) in reduced {
                     let (id1, lp1) = if top.is_empty() {
                         (0, f32::NEG_INFINITY)
@@ -296,32 +324,55 @@ impl ProposalRunner {
             }
         }
         // Non-finite logits or greedy near-tie: re-run unfused fallback cleanly.
-        self.forward(
+        self.forward_from(
             tokenizer,
             (ids, mask, actual),
             vocab,
-            |flat, actual, vocab| {
-                if greedy {
+            start,
+            |flat, active, vocab| {
+                let mut out = if greedy {
                     greedy_from_logits(
                         flat,
-                        actual,
+                        active,
                         vocab,
                         vocab_blacklist,
-                        tokenizer.blank_id,
+                        blank_id,
                         top_k,
                         reduce,
                     )
                 } else {
                     log_probs_with(
                         flat,
-                        actual,
+                        active,
                         vocab,
                         vocab_blacklist,
-                        tokenizer.blank_id,
+                        blank_id,
                         top_k,
                         reduce,
                     )
+                };
+                if start > 0 {
+                    let blank_frame = ProposalFrame {
+                        top1_id: blank_id,
+                        top1_log_prob: 0.0,
+                        top2_log_prob: f32::NEG_INFINITY,
+                    };
+                    let mut frames = Vec::with_capacity(actual);
+                    frames.resize(start, blank_frame);
+                    frames.extend(out.frames);
+                    out.frames = frames;
+                    if !out.steps.is_empty() {
+                        let mut steps = Vec::with_capacity(actual);
+                        steps.resize_with(start, || FrameLogProbs {
+                            top: Vec::new(),
+                            blank: 0.0,
+                        });
+                        steps.extend(out.steps);
+                        out.steps = steps;
+                    }
+                    out.input_len = actual;
                 }
+                out
             },
         )
     }
@@ -370,6 +421,17 @@ impl ProposalRunner {
         width: usize,
         reduce: impl FnOnce(&[f32], usize, usize) -> R,
     ) -> Result<R> {
+        self.forward_from(tokenizer, encoded, width, 0, reduce)
+    }
+
+    fn forward_from<R>(
+        &mut self,
+        tokenizer: &SharedCharTokenizer,
+        encoded: (Vec<i64>, Vec<i64>, usize),
+        width: usize,
+        start: usize,
+        reduce: impl FnOnce(&[f32], usize, usize) -> R,
+    ) -> Result<R> {
         let (mut ids, mask, actual) = encoded;
         let enc = &mut self.encoder;
         // one row, no padding: the encoder reads the ids alone
@@ -391,13 +453,14 @@ impl ProposalRunner {
             "blank_id {} out of range for vocab {width}",
             tokenizer.blank_id
         );
-        let flat = enc.logits(&ids)?;
+        let active = actual - start;
+        let flat = enc.logits_from(&ids, start)?;
         anyhow::ensure!(
-            flat.len() >= actual * width,
-            "proposal logits buffer {} too small for {actual}x{width}",
+            flat.len() >= active * width,
+            "proposal logits buffer {} too small for {active}x{width}",
             flat.len()
         );
-        Ok(reduce(&flat, actual, width))
+        Ok(reduce(&flat, active, width))
     }
 }
 

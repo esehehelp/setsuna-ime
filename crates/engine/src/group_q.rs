@@ -27,7 +27,7 @@ use crate::moe_op::{add_routed, gelu, quantize_row_scalar, route, span};
 
 /// A `GroupMoe` on the experts' nibble codes `w1` (E, d / g, f, g / 2) and `w2` (E, f / g, d, g / 2) with their
 /// scales and zero points (E, out, in / g) and biases (each expert's codes copied: `GroupWeights::in_place`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity, dead_code)]
 pub(crate) fn group_moe(
     e: usize,
     d: usize,
@@ -35,19 +35,35 @@ pub(crate) fn group_moe(
     k: usize,
     g: usize,
     router: Vec<f32>,
+    w1_parts: (&[u8], &[f32], &[f32], Vec<f32>),
+    w2_parts: (&[u8], &[f32], &[f32], Vec<f32>),
+) -> Result<GroupMoe, String> {
+    group_moe_g(e, d, f, k, g, g, router, w1_parts, w2_parts)
+}
+
+/// [`group_moe`] with independent group sizes `g1` (for `w1`, dividing `d`) and `g2` (for `w2`, dividing `f`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(crate) fn group_moe_g(
+    e: usize,
+    d: usize,
+    f: usize,
+    k: usize,
+    g1: usize,
+    g2: usize,
+    router: Vec<f32>,
     (w1, s1, z1, b1): (&[u8], &[f32], &[f32], Vec<f32>),
     (w2, s2, z2, b2): (&[u8], &[f32], &[f32], Vec<f32>),
 ) -> Result<GroupMoe, String> {
-    if g == 0 || d == 0 || f == 0 || d % g != 0 || f % g != 0 {
+    if g1 == 0 || g2 == 0 || d == 0 || f == 0 || d % g1 != 0 || f % g2 != 0 {
         return Err(format!(
-            "the group {g} must divide d {d} and f {f}, none of them 0"
+            "groups ({g1}, {g2}) must divide d {d} and f {f}, none of them 0"
         ));
     }
     // a row goes to its k best experts: at least one, and no more than there are
     if k == 0 || k > e {
         return Err(format!("top {k} of {e} experts"));
     }
-    let (g1, g2) = (d / g, f / g);
+    let (n1, n2) = (d / g1, f / g2);
     if router.len() != e * d
         || w1.len() != e * f * d / 2
         || w2.len() != e * d * f / 2
@@ -56,33 +72,33 @@ pub(crate) fn group_moe(
     {
         return Err(format!("weights not shaped for E {e}, d {d}, f {f}"));
     }
-    if s1.len() != e * f * g1
-        || z1.len() != e * f * g1
-        || s2.len() != e * d * g2
-        || z2.len() != e * d * g2
+    if s1.len() != e * f * n1
+        || z1.len() != e * f * n1
+        || s2.len() != e * d * n2
+        || z2.len() != e * d * n2
     {
         return Err(format!(
-            "scales or zero points not shaped for E {e}, d {d}, f {f}, group {g}"
+            "scales or zero points not shaped for E {e}, d {d}, f {f}, groups ({g1}, {g2})"
         ));
     }
     let mut experts = Vec::with_capacity(e);
     for ex in 0..e {
         let l1 = GroupWeights::in_place(
             &w1[ex * f * d / 2..(ex + 1) * f * d / 2],
-            &s1[ex * f * g1..(ex + 1) * f * g1],
-            &z1[ex * f * g1..(ex + 1) * f * g1],
+            &s1[ex * f * n1..(ex + 1) * f * n1],
+            &z1[ex * f * n1..(ex + 1) * f * n1],
             f,
             d,
-            g,
+            g1,
         )
         .map_err(|m| format!("expert {ex} w1: {m}"))?;
         let l2 = GroupWeights::in_place(
             &w2[ex * d * f / 2..(ex + 1) * d * f / 2],
-            &s2[ex * d * g2..(ex + 1) * d * g2],
-            &z2[ex * d * g2..(ex + 1) * d * g2],
+            &s2[ex * d * n2..(ex + 1) * d * n2],
+            &z2[ex * d * n2..(ex + 1) * d * n2],
             d,
             f,
-            g,
+            g2,
         )
         .map_err(|m| format!("expert {ex} w2: {m}"))?;
         experts.push((l1, l2));
@@ -97,6 +113,43 @@ pub(crate) fn group_moe(
         b1,
         b2,
     })
+}
+
+/// `count` codes of `bits` bits (1..=4) read from `packed` (least significant bit first, one stream) as
+/// `LinearQ4G`'s nibbles: each 64 codes as 32 bytes, code b in byte b's low nibble and code b + 32 in its high one.
+pub(crate) fn nibbles_from_dense(
+    packed: &[u8],
+    bits: usize,
+    count: usize,
+) -> Result<Vec<u8>, String> {
+    if !(1..=4).contains(&bits) || count % 64 != 0 {
+        return Err(format!(
+            "{count} codes of {bits} bits: 1 to 4 bits, codes in 64s"
+        ));
+    }
+    if packed.len() != (count * bits).div_ceil(8) {
+        return Err(format!(
+            "{} bytes for {count} codes of {bits} bits",
+            packed.len()
+        ));
+    }
+    let mask = (1u32 << bits) - 1;
+    let code = |i: usize| -> u8 {
+        let p = i * bits;
+        let (byte, shift) = (p / 8, p % 8);
+        let mut v = packed[byte] as u32 >> shift;
+        if shift + bits > 8 {
+            v |= (packed[byte + 1] as u32) << (8 - shift);
+        }
+        (v & mask) as u8
+    };
+    let mut out = vec![0u8; count / 2];
+    for blk in 0..count / 64 {
+        for b in 0..32 {
+            out[blk * 32 + b] = code(blk * 64 + b) | (code(blk * 64 + b + 32) << 4);
+        }
+    }
+    Ok(out)
 }
 
 /// A TokenMoE layer whose experts' Linears are `GroupWeights`.
@@ -729,6 +782,24 @@ impl GroupWeights {
         let rows = x.len() / self.k;
         self.quantize_rows(x, &mut s.q, &mut s.xs, &mut s.a);
         self.codes_with(&s.q, &s.a, &s.xs, rows, y, bias)
+    }
+
+    /// Quantize `x` (rows, K) into `s` once so multiple projections sharing `(K, g)` can reuse it.
+    #[inline(always)]
+    pub(crate) fn quantize_into_scratch(&self, x: &[f32], s: &mut GroupScratch) {
+        self.quantize_rows(x, &mut s.q, &mut s.xs, &mut s.a);
+    }
+
+    /// Run GEMM from pre-quantized activations in `s` (`quantize_into_scratch`).
+    #[inline(always)]
+    pub(crate) fn forward_from_scratch(
+        &self,
+        rows: usize,
+        y: &mut [f32],
+        bias: Option<&[f32]>,
+        s: &GroupScratch,
+    ) {
+        self.codes_with(&s.q, &s.a, &s.xs, rows, y, bias);
     }
 
     /// Each row of `x` (rows of K) quantized to u8 (`quantize_row`: codes `q`, scale and zero point `xs`) and its
@@ -2209,10 +2280,10 @@ mod tests {
         };
         assert!(make(e, d, f, k, 0, e * d, e * f)
             .unwrap()
-            .contains("group 0"));
+            .contains("groups (0, 0)"));
         assert!(make(e, d, f, k, 48, e * d, e * f)
             .unwrap()
-            .contains("group 48"));
+            .contains("groups (48, 48)"));
         assert_eq!(
             make(e, d, f, 0, g, e * d, e * f).unwrap(),
             "top 0 of 3 experts"
@@ -2227,7 +2298,7 @@ mod tests {
         );
         assert!(make(e, d, f, k, g, e * d, e * f - 1).is_some());
         assert!(make(e, d, f, k, g, e * d, e * f).is_none());
-        let shaped = "scales or zero points not shaped for E 3, d 64, f 128, group 64";
+        let shaped = "scales or zero points not shaped for E 3, d 64, f 128, groups (64, 64)";
         for (which, cut) in [(0, 1), (1, 1), (2, 1), (3, 1), (0, s1.len())] {
             let mut parts = [s1.clone(), z1.clone(), s2.clone(), z2.clone()];
             let n = parts[which].len();
@@ -2382,5 +2453,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn nibbles_from_dense_unpacks_1_to_4_bits_roundtrip() {
+        for bits in 1..=4usize {
+            let count = 128usize;
+            let mask = (1u8 << bits) - 1;
+            let codes: Vec<u8> = (0..count).map(|i| ((i * 7 + 3) as u8) & mask).collect();
+            let mut packed = vec![0u8; (count * bits).div_ceil(8)];
+            for (i, &c) in codes.iter().enumerate() {
+                let p = i * bits;
+                let (byte, shift) = (p / 8, p % 8);
+                packed[byte] |= c << shift;
+                if shift + bits > 8 {
+                    packed[byte + 1] |= c >> (8 - shift);
+                }
+            }
+            let nibs = nibbles_from_dense(&packed, bits, count).unwrap();
+            assert_eq!(nibs.len(), count / 2);
+            for blk in 0..count / 64 {
+                for b in 0..32 {
+                    let byte = nibs[blk * 32 + b];
+                    assert_eq!(byte & 0x0f, codes[blk * 64 + b], "bits={bits} blk={blk} lo={b}");
+                    assert_eq!(
+                        byte >> 4,
+                        codes[blk * 64 + b + 32],
+                        "bits={bits} blk={blk} hi={b}"
+                    );
+                }
+            }
+        }
+        assert!(nibbles_from_dense(&[0u8; 8], 5, 64).is_err());
+        assert!(nibbles_from_dense(&[0u8; 8], 3, 60).is_err());
+        assert!(nibbles_from_dense(&[0u8; 7], 3, 64).is_err());
     }
 }

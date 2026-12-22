@@ -143,6 +143,176 @@ pub struct NativeEncoderArtifact {
     pub precision: String,
 }
 
+/// A CTC-CRF transition table: `a` ((V+1) x rank, the last row the start
+/// symbol) then `b` (V x rank), f32 little-endian;
+/// psi(c, d) = mean_j exp(a_cj + b_dj).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CrfArtifact {
+    pub path: PathBuf,
+    pub rank: usize,
+}
+
+/// Native weights for an optional Stage-2 neural reranker.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeRerankerArtifact {
+    pub path: PathBuf,
+    /// `"qg"` (group-quantized safetensors) or `"int8"`.
+    pub precision: String,
+}
+
+/// Optional decode settings recommended for a bundled Stage-2 neural reranker.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankerDefaults {
+    pub early_gate: Option<f32>,
+    pub verify_gate: Option<f32>,
+    pub max_fwd_nodes: Option<usize>,
+    pub max_beam_cands: Option<usize>,
+    pub cand_margin: Option<f32>,
+    pub diff_win_left: Option<usize>,
+    pub diff_win_right: Option<usize>,
+    pub rev_win_left: Option<usize>,
+    pub w_fwd: Option<f32>,
+    pub w_rev: Option<f32>,
+    pub w_rc: Option<f32>,
+    pub w_tok: Option<f32>,
+    pub w_lrel: Option<f32>,
+    pub w_loov: Option<f32>,
+    pub base_clip: Option<f32>,
+    pub exact_swap: Option<bool>,
+    pub lex_swap_max: Option<usize>,
+    pub lex_swap_pen: Option<f32>,
+    pub lex_swap_gain: Option<f32>,
+}
+
+impl RerankerDefaults {
+    fn validate(&self, path: &Path) -> Result<()> {
+        let floats = [
+            ("early_gate", self.early_gate),
+            ("verify_gate", self.verify_gate),
+            ("cand_margin", self.cand_margin),
+            ("w_fwd", self.w_fwd),
+            ("w_rev", self.w_rev),
+            ("w_rc", self.w_rc),
+            ("w_tok", self.w_tok),
+            ("w_lrel", self.w_lrel),
+            ("w_loov", self.w_loov),
+            ("base_clip", self.base_clip),
+            ("lex_swap_pen", self.lex_swap_pen),
+            ("lex_swap_gain", self.lex_swap_gain),
+        ];
+        for (name, val) in floats {
+            if let Some(v) = val {
+                anyhow::ensure!(
+                    v.is_finite(),
+                    "manifest {}: reranker.decode_defaults.{name} is not finite",
+                    path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An optional Stage-2 neural reranker carried by a CTC-NAT artifact (`reranker`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RerankerArtifact {
+    pub native: NativeRerankerArtifact,
+    pub vocab: PathBuf,
+    #[serde(default)]
+    pub decode_defaults: RerankerDefaults,
+}
+
+/// [`RerankerArtifact`] with its weights and vocabulary paths resolved.
+#[derive(Debug, Clone)]
+pub struct Reranker {
+    pub native_path: PathBuf,
+    pub precision: String,
+    pub vocab_path: PathBuf,
+    pub decode_defaults: RerankerDefaults,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandaloneRerankerManifestFile {
+    schema: String,
+    model_family: String,
+    native: NativeRerankerArtifact,
+    vocab: PathBuf,
+    #[serde(default)]
+    decode_defaults: RerankerDefaults,
+}
+
+impl Reranker {
+    /// Load a standalone Stage-2 neural reranker manifest (`neo-ime-charlm-export-v1`).
+    pub fn load(manifest_path: &Path) -> Result<Self> {
+        let path = std::fs::canonicalize(manifest_path)
+            .with_context(|| format!("resolve reranker manifest {}", manifest_path.display()))?;
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("read reranker manifest {}", path.display()))?;
+        let file: StandaloneRerankerManifestFile = serde_json::from_str(&text)
+            .with_context(|| format!("parse reranker manifest {}", path.display()))?;
+        anyhow::ensure!(
+            file.schema == "neo-ime-charlm-export-v1" && file.model_family == "charlm",
+            "manifest {}: expected schema \"neo-ime-charlm-export-v1\" and model_family \"charlm\", \
+             got ({:?}, {:?})",
+            path.display(),
+            file.schema,
+            file.model_family
+        );
+        anyhow::ensure!(
+            matches!(file.native.precision.as_str(), "qg" | "int8"),
+            "manifest {}: reranker precision {:?}, expected \"qg\" or \"int8\"",
+            path.display(),
+            file.native.precision
+        );
+        file.decode_defaults.validate(&path)?;
+        let resolve = |p: &Path, what: &str| -> Result<PathBuf> {
+            let full = file_within(&path, p, what)?;
+            std::fs::canonicalize(&full)
+                .with_context(|| format!("manifest {}: {what} {}", path.display(), full.display()))
+        };
+        Ok(Self {
+            native_path: resolve(&file.native.path, "reranker weights")?,
+            precision: file.native.precision,
+            vocab_path: resolve(&file.vocab, "reranker vocab")?,
+            decode_defaults: file.decode_defaults,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SymbolRule {
+    #[default]
+    V2,
+    V3,
+}
+
+impl std::str::FromStr for SymbolRule {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        match s {
+            "v2" => Ok(Self::V2),
+            "v3" => Ok(Self::V3),
+            _ => Err(format!("symbol rule is v2 or v3, not {s:?}")),
+        }
+    }
+}
+
+impl SymbolRule {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::V2 => "v2",
+            Self::V3 => "v3",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpecialIds {
@@ -170,6 +340,7 @@ pub struct DecodeDefaults {
     /// Each run of symbols in the reading read as one `◇` token (models
     /// trained on rows with symbol tokens).
     pub symbol_token: Option<bool>,
+    pub symbol_rule: Option<SymbolRule>,
     #[serde(default)]
     pub normalize_candidates: serde::de::IgnoredAny,
     /// A reading corrector's own manifest (an engine's corrector named by its
@@ -211,6 +382,10 @@ struct CtcNatManifestFile {
     max_seq_len: usize,
     #[serde(default)]
     decode_defaults: DecodeDefaults,
+    /// The model's CTC-CRF transitions, when it has them: the beam search
+    /// adds them.
+    #[serde(default)]
+    crf: Option<CrfArtifact>,
     /// A model decoded by its shallow AR decoder (the research export's AR
     /// form); the proposal is then its encoder.
     #[serde(default)]
@@ -218,6 +393,9 @@ struct CtcNatManifestFile {
     /// A reading corrector the engine runs before each conversion.
     #[serde(default)]
     corrector: Option<CorrectorArtifact>,
+    /// An optional native Stage-2 neural reranker.
+    #[serde(default)]
+    reranker: Option<RerankerArtifact>,
 }
 
 /// A reading corrector carried by a CTC-NAT artifact (the research export's; the engine's
@@ -332,10 +510,14 @@ pub struct CtcNatManifest {
     pub special_ids: SpecialIds,
     pub max_seq_len: usize,
     pub decode_defaults: DecodeDefaults,
+    /// The CTC-CRF transition table (path resolved) and its rank.
+    pub crf: Option<(PathBuf, usize)>,
     /// The AR decoder (`ArDecoderArtifact`), its native step resolved.
     pub ar_decoder: Option<ArDecoder>,
     /// The reading corrector (`CorrectorArtifact`), its weights resolved.
     pub corrector: Option<Box<BundledCorrector>>,
+    /// The optional Stage-2 neural reranker (`RerankerArtifact`), its paths resolved.
+    pub reranker: Option<Reranker>,
 }
 
 impl CtcNatManifest {
@@ -437,6 +619,40 @@ impl CtcNatManifest {
             .as_deref()
             .map(|p| resolve(p, "input vocab"))
             .transpose()?;
+        let crf = match &file.crf {
+            None => None,
+            Some(c) => {
+                anyhow::ensure!(
+                    c.rank > 0,
+                    "manifest {}: crf.rank must be positive",
+                    path.display()
+                );
+                anyhow::ensure!(
+                    file.ar_decoder.is_none(),
+                    "manifest {}: crf is for a CTC model, not an AR model",
+                    path.display()
+                );
+                Some((resolve(&c.path, "CRF table")?, c.rank))
+            }
+        };
+        let reranker = match &file.reranker {
+            None => None,
+            Some(r) => {
+                anyhow::ensure!(
+                    matches!(r.native.precision.as_str(), "qg" | "int8"),
+                    "manifest {}: reranker precision {:?}, expected \"qg\" or \"int8\"",
+                    path.display(),
+                    r.native.precision
+                );
+                r.decode_defaults.validate(path)?;
+                Some(Reranker {
+                    native_path: resolve(&r.native.path, "reranker weights")?,
+                    precision: r.native.precision.clone(),
+                    vocab_path: resolve(&r.vocab, "reranker vocab")?,
+                    decode_defaults: r.decode_defaults.clone(),
+                })
+            }
+        };
         let corrector = match &file.corrector {
             None => None,
             Some(c) => {
@@ -465,8 +681,10 @@ impl CtcNatManifest {
                         special_ids: file.special_ids,
                         max_seq_len: c.max_seq_len,
                         decode_defaults: c.decode_defaults.clone(),
+                        crf: None,
                         ar_decoder: None,
                         corrector: None,
+                        reranker: None,
                     },
                     threshold: c.threshold,
                 }))
@@ -482,8 +700,10 @@ impl CtcNatManifest {
             special_ids: file.special_ids,
             max_seq_len: file.max_seq_len,
             decode_defaults: file.decode_defaults,
+            crf,
             ar_decoder,
             corrector,
+            reranker,
         })
     }
 }
@@ -1065,5 +1285,94 @@ mod tests {
         assert_eq!(t.source.unwrap()["step"], 6000);
         let unknown = write(&dir, "unknown.json", &body(r#","extra":1"#));
         assert!(TranslatorManifest::load(&unknown).is_err());
+    }
+
+    #[test]
+    fn loads_symbol_rule_crf_and_reranker_sections() {
+        let dir = temp_dir("crf-reranker");
+        write(&dir, "m.encoder.safetensors", "");
+        write(&dir, "m.vocab.hex.tsv", "");
+        write(&dir, "m.crf.bin", "");
+        write(&dir, "m.reranker.safetensors", "");
+        write(&dir, "m.reranker.vocab.hex.tsv", "");
+        write(&dir, "m.ar_step.safetensors", "");
+        let load = |name: &str, extra: &str| {
+            CtcNatManifest::load(&write(
+                &dir,
+                name,
+                &manifest_body("m.encoder.safetensors", "m.vocab.hex.tsv", extra),
+            ))
+        };
+
+        let m = load(
+            "full.json",
+            r#","decode_defaults":{"symbol_token":true,"symbol_rule":"v3"},"crf":{"path":"m.crf.bin","rank":16},"reranker":{"native":{"path":"m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv","decode_defaults":{"early_gate":2.8,"max_beam_cands":10,"diff_win_left":24,"diff_win_right":8,"w_fwd":0.35,"base_clip":0.0}}"#,
+        )
+        .unwrap();
+        assert_eq!(m.decode_defaults.symbol_rule, Some(SymbolRule::V3));
+        let (crf_path, rank) = m.crf.as_ref().expect("crf");
+        assert_eq!(*crf_path, std::fs::canonicalize(dir.join("m.crf.bin")).unwrap());
+        assert_eq!(*rank, 16);
+        let r = m.reranker.as_ref().expect("reranker");
+        assert_eq!(
+            r.native_path,
+            std::fs::canonicalize(dir.join("m.reranker.safetensors")).unwrap()
+        );
+        assert_eq!(
+            r.vocab_path,
+            std::fs::canonicalize(dir.join("m.reranker.vocab.hex.tsv")).unwrap()
+        );
+        assert_eq!(r.precision, "qg");
+        assert_eq!(r.decode_defaults.early_gate, Some(2.8));
+        assert_eq!(r.decode_defaults.max_beam_cands, Some(10));
+        assert_eq!(r.decode_defaults.diff_win_left, Some(24));
+        assert_eq!(r.decode_defaults.diff_win_right, Some(8));
+        assert_eq!(r.decode_defaults.w_fwd, Some(0.35));
+        assert_eq!(r.decode_defaults.base_clip, Some(0.0));
+        assert_eq!(r.decode_defaults.w_rev, None);
+
+        // Reject zero CRF rank, missing CRF file, CRF+AR combo, bad reranker precision, traversal, unknown key
+        assert!(load("crf-zero.json", r#","crf":{"path":"m.crf.bin","rank":0}"#).is_err());
+        assert!(load("crf-miss.json", r#","crf":{"path":"none.bin","rank":16}"#).is_err());
+        assert!(load(
+            "crf-ar.json",
+            r#","crf":{"path":"m.crf.bin","rank":16},"ar_decoder":{"native":{"path":"m.ar_step.safetensors","precision":"int8"},"layers":1,"heads":6,"head_dim":32,"max_positions":128,"bos_id":3,"eos_id":2,"top_k":32}"#
+        )
+        .is_err());
+        assert!(load(
+            "rr-bad-prec.json",
+            r#","reranker":{"native":{"path":"m.reranker.safetensors","precision":"fp16"},"vocab":"m.reranker.vocab.hex.tsv"}"#
+        )
+        .is_err());
+        assert!(load(
+            "rr-traversal.json",
+            r#","reranker":{"native":{"path":"../m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv"}"#
+        )
+        .is_err());
+        assert!(load(
+            "rr-unknown.json",
+            r#","reranker":{"native":{"path":"m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv","decode_defaults":{"bogus":1}}"#
+        )
+        .is_err());
+
+        // Standalone Stage-2 reranker manifest (`neo-ime-charlm-export-v1`)
+        let standalone = write(
+            &dir,
+            "r.manifest.json",
+            r#"{"schema":"neo-ime-charlm-export-v1","model_family":"charlm","native":{"path":"m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv","decode_defaults":{"early_gate":3.2,"cand_margin":4.0,"max_beam_cands":10,"diff_win_left":28,"diff_win_right":10,"max_fwd_nodes":64,"w_fwd":0.55}}"#,
+        );
+        let sr = Reranker::load(&standalone).expect("standalone reranker manifest");
+        assert_eq!(sr.precision, "qg");
+        assert_eq!(sr.decode_defaults.w_fwd, Some(0.55));
+        assert_eq!(
+            sr.native_path,
+            std::fs::canonicalize(dir.join("m.reranker.safetensors")).unwrap()
+        );
+        assert!(Reranker::load(&write(
+            &dir,
+            "r_bad.manifest.json",
+            r#"{"schema":"neo-ime-charlm-export-v1","model_family":"charlm","native":{"path":"../m.reranker.safetensors","precision":"qg"},"vocab":"m.reranker.vocab.hex.tsv"}"#
+        ))
+        .is_err());
     }
 }

@@ -1,32 +1,32 @@
 {
   "schema": "setsuna-model-download-v1",
-  "name": "Cymbidium-v1.2-xsmall",
-  "repository": "esehe/Cymbidium-v1.2-xsmall",
-  "revision": "67465654ddda4ad069974e66f49b4b1a4d304f45",
+  "name": "Cymbidium-v1.3-xsmall",
+  "repository": "esehe/Cymbidium-v1.3-xsmall",
+  "revision": "624be464d663bfc204acf9d6da411d5ddbec4063",
   "license": "Apache-2.0",
   "variants": {
     "int8": {
-      "manifest": "Cymbidium-v1.2-xsmall.manifest.json",
+      "manifest": "Cymbidium-v1.3-xsmall.manifest.json",
       "files": [
         {
-          "path": "Cymbidium-v1.2-xsmall.manifest.json",
-          "size": 632,
-          "sha256": "dcc2f0bf79d0831a6c75a3b411e984d216b9a8996271cf99b0b8b40cecbee14f"
+          "path": "Cymbidium-v1.3-xsmall.manifest.json",
+          "size": 603,
+          "sha256": "76c1e8874006e7710d403e26a55f4a29b861f822bb89693249d84c25948acade"
         },
         {
-          "path": "Cymbidium-v1.2-xsmall.encoder.safetensors",
-          "size": 22667388,
-          "sha256": "2f5d0a3fddbcece9c757b0e47a45086490a508c69d5b2afc9da35317f0785265"
+          "path": "Cymbidium-v1.3-xsmall.encoder.safetensors",
+          "size": 14966573,
+          "sha256": "c45fcee58862ea80802f0f148dbb1dea20a8632100c1835e0d67ea3c172fd175"
         },
         {
-          "path": "Cymbidium-v1.2-xsmall.vocab.hex.tsv",
+          "path": "Cymbidium-v1.3-xsmall.vocab.hex.tsv",
           "size": 95166,
           "sha256": "5a15c688b99120c68e72d7cb47f056ca0a82081a1a25ff0649d8bf873f895072"
         },
         {
           "path": "config.json",
           "size": 113,
-          "sha256": "ab81637a64c1f26c3e928c520b3bca06eedbd96bb810de975a63cd0ec59909b7"
+          "sha256": "fb4b56e79f512cc5d912a6627da31ac08f2e49513f37faac346b835affb4a68e"
         }
       ]
     }
@@ -127,6 +127,34 @@
           "path": "config.json",
           "size": 109,
           "sha256": "43a49d7f6657dccc756734741dacb96065a3df3f17ad1f453a90cfac6cd288aa"
+        }
+      ]
+    },
+    "reranker": {
+      "repository": "esehe/Primula-v1.1-small",
+      "revision": "dbb9eba030595d020800cbf339e3c6bfd15d7bd0",
+      "license": "Apache-2.0",
+      "entry": "Primula-v1.1-small.manifest.json",
+      "files": [
+        {
+          "path": "Primula-v1.1-small.manifest.json",
+          "size": 408,
+          "sha256": "29f9c2078e2bf9df9fac020c7bf99bffb133588427de829b5559051af2ea206e"
+        },
+        {
+          "path": "Primula-v1.1-small.reranker.safetensors",
+          "size": 22575928,
+          "sha256": "d619b6e9357f1e8d008f26e7d2f3d5086fbc87b3caa49b0fca325ba356f1b01a"
+        },
+        {
+          "path": "Primula-v1.1-small.vocab.hex.tsv",
+          "size": 500749,
+          "sha256": "4885b6d220da45fbfd0538ca18a2291e7ea5c46f0ce7b7f8a4f90441a10899a7"
+        },
+        {
+          "path": "config.json",
+          "size": 110,
+          "sha256": "f05dd1bb9468a23f4396ffc70cb6e1737de38cdfe52c7c44477f358b2b3c65b8"
         }
       ]
     }

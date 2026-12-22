@@ -146,7 +146,8 @@ fi
 # All names remain relative to the manifest, including nested artifact paths.
 manifest_dir=$(dirname "$manifest_rel")
 list=$(jq -r '[.proposal.native.path // empty, .vocab, .input_vocab // empty]
-    + [.ar_decoder.native.path // empty, .corrector.proposal.native.path // empty]
+    + [.crf.path // empty, .ar_decoder.native.path // empty, .corrector.proposal.native.path // empty]
+    + [.reranker.native.path // empty, .reranker.vocab // empty]
     | unique
     | .[] | if type == "string" then . else error("not a string") end' "$manifest_path") ||
     die "manifest lists an invalid artifact path"

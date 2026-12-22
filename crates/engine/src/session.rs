@@ -6,10 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
-use setsuna_artifact::{CtcNatManifest, DecodeDefaults};
+use setsuna_artifact::{CtcNatManifest, DecodeDefaults, SymbolRule};
 
 use crate::candidate::{Candidate, CandidateSource};
 use crate::pipeline::artifact_load::Model;
+use crate::pipeline::crf::CrfTables;
+use crate::pipeline::reranker::NativeReranker;
 use crate::pipeline::{
     ar, artifact_load, chunk, correct, ctc_score, decode, joint, pool, proposal, symtoken,
 };
@@ -69,6 +71,7 @@ pub struct DecodeConfig {
     /// Token ids whose log-prob is forced to -inf before decoding.
     pub vocab_blacklist: Vec<u32>,
     pub symbol_token: bool,
+    pub symbol_rule: SymbolRule,
 }
 
 impl DecodeConfig {
@@ -80,6 +83,7 @@ impl DecodeConfig {
             max_context: d.max_context.unwrap_or(64),
             vocab_blacklist: d.vocab_blacklist.clone().unwrap_or_default(),
             symbol_token: d.symbol_token.unwrap_or(false),
+            symbol_rule: d.symbol_rule.unwrap_or(SymbolRule::V2),
         }
     }
 
@@ -94,6 +98,11 @@ pub struct EngineSession {
     pub tokenizer: SharedCharTokenizer,
     /// The proposal graph (CTC) or the AR decoder's graphs.
     model: Model,
+    /// Optional CTC-CRF transition table loaded from `manifest.crf`.
+    crf: Option<CrfTables>,
+    /// Optional Stage-2 neural reranker loaded from `--reranker` or `manifest.reranker`.
+    reranker: Option<NativeReranker>,
+    reranker_source: Option<PathBuf>,
     /// Positional-table size of the model (manifest `max_seq_len`).
     pub seq_len: usize,
     pub config: DecodeConfig,
@@ -183,10 +192,25 @@ impl EngineSession {
         corrector: Option<&Path>,
         corrector_threshold: Option<f32>,
     ) -> Result<Self> {
+        Self::from_manifest_with_options(manifest, corrector, corrector_threshold, None)
+    }
+
+    pub fn from_manifest_with_options(
+        manifest: &CtcNatManifest,
+        corrector: Option<&Path>,
+        corrector_threshold: Option<f32>,
+        reranker_manifest: Option<&Path>,
+    ) -> Result<Self> {
         if corrector_threshold.is_some_and(f32::is_nan) {
             bail!("the reading corrector's threshold is not a number");
         }
         let mut session = Self::build(manifest)?;
+        if let Some(path) = reranker_manifest {
+            let r = setsuna_artifact::Reranker::load(path)
+                .with_context(|| format!("load the reranker's manifest {}", path.display()))?;
+            session.reranker = Some(NativeReranker::load(&r)?);
+            session.reranker_source = Some(path.to_path_buf());
+        }
         session.corrector = if let Some(path) = corrector {
             let m = CtcNatManifest::load(path).with_context(|| {
                 format!("load the reading corrector's manifest {}", path.display())
@@ -205,6 +229,11 @@ impl EngineSession {
             None
         };
         Ok(session)
+    }
+
+    /// The Stage-2 reranker's source (its standalone manifest, or bundled weights path), when loaded.
+    pub fn reranker(&self) -> Option<&Path> {
+        self.reranker_source.as_deref()
     }
 
     /// The reading corrector's source (its manifest, or the bundled corrector's graph) and threshold, when there is one.
@@ -235,9 +264,23 @@ impl EngineSession {
                 );
             }
         }
+        let crf = manifest
+            .crf
+            .as_ref()
+            .map(|(path, rank)| CrfTables::load(path, *rank, tokenizer.vocab_size()))
+            .transpose()?;
+        let reranker_source = manifest.reranker.as_ref().map(|r| r.native_path.clone());
+        let reranker = manifest
+            .reranker
+            .as_ref()
+            .map(NativeReranker::load)
+            .transpose()?;
         Ok(Self {
             tokenizer,
             model,
+            crf,
+            reranker,
+            reranker_source,
             seq_len: manifest.max_seq_len,
             config,
             chunk_cache: HashMap::new(),
@@ -282,7 +325,9 @@ impl EngineSession {
         reading: &str,
     ) -> Result<Option<(String, f32, f32)>> {
         let cfg = &self.config;
-        let tokenized = cfg.symbol_token.then(|| symtoken::tokenize(reading));
+        let tokenized = cfg
+            .symbol_token
+            .then(|| symtoken::tokenize_by(reading, cfg.symbol_rule));
         let text = tokenized.as_ref().map_or(reading, |t| t.text.as_str());
         let Ok(encoded) = proposal::encode(
             &self.tokenizer,
@@ -441,11 +486,12 @@ impl EngineSession {
 
     fn convert_at(&mut self, request: ConversionRequest<'_>) -> Result<CandidateSet> {
         let max_chunk = chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
-        let chunks = chunk::split_with_tokens(
+        let chunks = chunk::split_with_tokens_by(
             request.reading,
             max_chunk,
             self.seq_len.saturating_sub(2),
             self.config.symbol_token,
+            self.config.symbol_rule,
             |c| {
                 if self.tokenizer.has_char(c) {
                     1
@@ -495,11 +541,15 @@ impl EngineSession {
     /// token, one pass over it with its runs of symbols as tokens; else one
     /// pass of the pipeline. Candidates up to the pool limit.
     fn convert_segment(&mut self, context: &str, reading: &str) -> Result<Vec<Candidate>> {
-        if self.config.symbol_token {
-            self.convert_tokenized(context, reading)
+        let mut candidates = if self.config.symbol_token {
+            self.convert_tokenized(context, reading)?
         } else {
-            self.convert_span(context, reading)
+            self.convert_span(context, reading)?
+        };
+        if let Some(reranker) = self.reranker.as_mut() {
+            reranker.rescore_candidates(context, &mut candidates);
         }
+        Ok(candidates)
     }
 
     /// Symbol token: one pass of the pipeline over the reading with each run
@@ -511,7 +561,7 @@ impl EngineSession {
     /// the model read. Run even on a reading without symbols, so a stray
     /// token in an output is dropped.
     fn convert_tokenized(&mut self, context: &str, reading: &str) -> Result<Vec<Candidate>> {
-        let tokenized = symtoken::tokenize(reading);
+        let tokenized = symtoken::tokenize_by(reading, self.config.symbol_rule);
         let candidates = self.convert_span(context, &tokenized.text)?;
         Ok(tokenized.restore_candidates(&candidates))
     }
@@ -559,11 +609,12 @@ impl EngineSession {
         }
         let last = self.last_proposals.mru().expect("stored or promoted above");
         let (proposal, frame_reading) = (&last.proposal, &last.frame_reading);
-        let hyps = decode::hypotheses(
+        let hyps = decode::hypotheses_crf(
             proposal,
             self.tokenizer.blank_id,
             cfg.beam_width,
             cfg.top_k_per_step,
+            self.crf.as_ref(),
         );
         let mut candidates = pool::candidates(
             hyps,
