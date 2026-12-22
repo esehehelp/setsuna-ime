@@ -33,8 +33,10 @@ impl EngineBridge {
         };
         let (source, live) = (job.source.clone(), job.live);
         self.comp.translate = None;
-        if self.translate_source().as_deref() != Some(source.as_str()) {
-            return Vec::new();
+        match self.translate_source() {
+            Some(now) if now == source => {}
+            Some(_) => return self.handle_translate_async().actions,
+            None => return self.cancel_translate().into_iter().collect(),
         }
         match result {
             Some(text) => self.apply_translation(text, live),
@@ -141,7 +143,12 @@ impl EngineBridge {
             }
             let top = result.candidates.first().cloned().unwrap_or_default();
             if top.is_empty() {
-                return Vec::new();
+                if self.cfg.live_conversion {
+                    return Vec::new();
+                }
+                return vec![Action::UpdatePreedit {
+                    text: self.live_preedit(),
+                }];
             }
             if let Phase::Composing { candidates } = &mut self.phase {
                 *candidates = result.candidates.clone();
@@ -340,7 +347,7 @@ impl EngineBridge {
             return Vec::new();
         }
         // an F6–F10 form shown stays: the list is there again when it is left
-        if self.form_shown().is_some() {
+        if self.form_shown().is_some() || self.comp.prediction.is_some() || self.comp.covers_typed {
             return Vec::new();
         }
         let shown = match &self.phase {

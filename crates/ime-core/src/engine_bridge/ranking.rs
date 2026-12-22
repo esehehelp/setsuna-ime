@@ -456,6 +456,15 @@ impl EngineBridge {
         // the mixed reading's would, which `finish_list` reranked alone
         let reading = self.composing.hiragana().to_string();
         list = self.rerank_learned(&reading, list);
+        if let Some(first) = self.pinned.as_ref().and_then(|p| p.first_of(&reading)) {
+            if let Some(i) = list
+                .iter()
+                .position(|c| c.strip_suffix(' ').unwrap_or(c) == first)
+            {
+                let pinned = list.remove(i);
+                list.insert(0, pinned);
+            }
+        }
         // what Backspace left of the conversion shown stays first
         if let Some((_, text, _)) = self.comp.kept.as_ref().filter(|(r, _, _)| *r == reading) {
             if let Some(i) = list.iter().position(|c| c == text) {

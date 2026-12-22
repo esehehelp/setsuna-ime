@@ -375,6 +375,17 @@ pub(super) fn consumed(actions: Vec<Action>) -> KeyOutcome {
     }
 }
 
+pub(super) fn hide_candidates(actions: &mut Vec<Action>) {
+    if actions.iter().any(|a| matches!(a, Action::HideCandidates)) {
+        return;
+    }
+    let at = actions
+        .iter()
+        .position(|a| matches!(a, Action::Status { .. }))
+        .unwrap_or(actions.len());
+    actions.insert(at, Action::HideCandidates);
+}
+
 pub(super) fn not_consumed() -> KeyOutcome {
     KeyOutcome {
         consumed: false,

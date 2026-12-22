@@ -4,7 +4,9 @@ use chrono::Local;
 
 use crate::char_forms::{self, Form};
 
-use super::state::{consumed, not_consumed, translating, FormShown, Phase, TranslateJob};
+use super::state::{
+    consumed, hide_candidates, not_consumed, translating, FormShown, Phase, TranslateJob,
+};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -278,16 +280,7 @@ impl EngineBridge {
         self.finish_list_now(true);
         let clear_status = self.cancel_translate();
         let mut actions = self.commit_converting();
-        if !actions.iter().any(|a| matches!(a, Action::HideCandidates)) {
-            if let Some(pos) = actions
-                .iter()
-                .position(|a| matches!(a, Action::Status { .. }))
-            {
-                actions.insert(pos, Action::HideCandidates);
-            } else {
-                actions.push(Action::HideCandidates);
-            }
-        }
+        hide_candidates(&mut actions);
         if let Some(a) = clear_status {
             if !actions
                 .iter()
@@ -331,7 +324,9 @@ impl EngineBridge {
             return not_consumed();
         }
         // kana input: Shift+letter is a kana key (Shift+E: ぃ)
-        if crate::romaji_table::active().is_some_and(|t| t.kana_keys) {
+        if crate::romaji_table::active()
+            .is_some_and(|t| t.kana_keys || (t.case_sensitive() && t.uses(c)))
+        {
             return self.handle_char(c);
         }
         if self.input_mode.is_alnum() {
@@ -874,7 +869,7 @@ impl EngineBridge {
             }
             Phase::Converting { .. } => {
                 let mut actions = self.commit_converting();
-                actions.push(Action::HideCandidates);
+                hide_candidates(&mut actions);
                 self.phase = Phase::Empty;
                 KeyOutcome {
                     consumed: true,
@@ -906,7 +901,9 @@ impl EngineBridge {
                 // the commit; so it is when mixed input reads the whole
                 // otherwise than what was typed so far and has no kana to
                 // convert (`ok`: OK, not お and k)
-                let done_otherwise = done_otherwise && !convert_done;
+                let done_otherwise = done_otherwise
+                    && !convert_done
+                    && (wait || self.comp.cached_prefix_kanji.is_empty());
                 // after Escape the kana shown is what goes
                 let kana = std::mem::take(&mut self.comp.kana_shown);
                 let reading = self.composing.full_reading();
@@ -1253,7 +1250,9 @@ impl EngineBridge {
         // the longer one Backspace took from): none of this one, then, nor
         // segments cut from it (← converted that one), nor a commit
         // recorded against it
-        let list = if self.comp.list_reading == self.composing.live_reading() {
+        let predicted =
+            self.comp.prediction.take().is_some() | std::mem::take(&mut self.comp.covers_typed);
+        let list = if !predicted && self.comp.list_reading == self.composing.live_reading() {
             list
         } else {
             self.comp.list_reading.clear();

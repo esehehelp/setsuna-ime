@@ -178,7 +178,8 @@ impl SetsunaTextService_Impl {
         }
 
         let mut mode_changed = None;
-        let outcome = {
+        let cleared = self.inner.borrow_mut().engine.cancel_translate();
+        let mut outcome = {
             let mut inner = self.inner.borrow_mut();
             match kind {
                 KeyKind::Char(c) if c.is_ascii_uppercase() => {
@@ -226,9 +227,16 @@ impl SetsunaTextService_Impl {
         }
 
         if !outcome.consumed {
+            if let (Some(context), Some(a)) = (pic, cleared) {
+                apply_actions(self, context, vec![a])?;
+            }
             setsuna_core::diagnostics::log("OnKeyDown not consumed");
             self.note_passthrough(vk);
             return Ok(FALSE);
+        }
+
+        if let Some(a) = cleared {
+            outcome.actions.insert(0, a);
         }
 
         if let Some(context) = pic {
@@ -817,12 +825,19 @@ pub(crate) fn apply_actions(
             .iter()
             .any(|a| matches!(a, Action::ShowCandidates { .. } | Action::HideCandidates))
     {
-        let list = service.inner.borrow().engine.suggestions();
+        let (list, coming) = {
+            let inner = service.inner.borrow();
+            (
+                inner.engine.suggestions(),
+                inner.engine.suggestions_coming(),
+            )
+        };
         if !list.is_empty() {
             window_actions.push(Action::ShowSuggestions { list });
-        } else if candidate_window
-            .as_ref()
-            .is_some_and(|cw| cw.borrow().is_suggesting())
+        } else if !coming
+            && candidate_window
+                .as_ref()
+                .is_some_and(|cw| cw.borrow().is_suggesting())
         {
             window_actions.push(Action::HideCandidates);
         }

@@ -399,12 +399,12 @@ fn on_candidate_click(svc: &SetsunaTextService_Impl, index: usize) {
         let Ok(mut inner) = svc.inner.try_borrow_mut() else {
             return;
         };
-        let picked = inner.engine.handle_select(index);
-        if !picked.consumed {
+        let mut actions: Vec<_> = inner.engine.cancel_translate().into_iter().collect();
+        let picked = inner.engine.handle_pick(index);
+        if !picked.consumed && actions.is_empty() {
             return;
         }
-        let mut actions = picked.actions;
-        actions.extend(inner.engine.handle_enter().actions);
+        actions.extend(picked.actions);
         actions
     };
     if let Some(context) = focused_context(svc) {
@@ -864,10 +864,12 @@ impl SetsunaTextService_Impl {
                 // a client that goes (no shared engine to reach) is
                 // started again no sooner than this
                 inner.engine_retry_at = Some(Instant::now() + ENGINE_RETRY);
+                let mode = inner.engine.input_mode();
                 gone.0 = Some(std::mem::replace(
                     &mut inner.engine,
                     EngineBridge::with_frontend(client, &cfg.frontend),
                 ));
+                let _ = inner.engine.set_input_mode(mode);
             } else {
                 inner.engine.reset_preserving_client(&cfg.frontend);
             }

@@ -5274,3 +5274,134 @@ fn a_comma_after_english_text_is_one_and_sentence_case_off_keeps_the_japanese() 
         [preedit_action("。")]
     );
 }
+
+#[test]
+fn a_pinned_candidate_stays_over_a_learned_one_with_mixed_input() {
+    let dir = temp_dir("pin-mixed");
+    let (mut bridge, mock) = mixed_bridge();
+    bridge.set_pinned(Some(crate::pinned::Pinned::at(dir.join("pinned.jsonl"))));
+    bridge.set_learning(Some(crate::learning::Learning::at(
+        dir.join("learning.jsonl"),
+        &crate::config::LearningCfg::default(),
+    )));
+    let convert = |bridge: &mut EngineBridge| {
+        type_str(bridge, "kasano");
+        mock.set_result("かさの", &["傘の", "笠の", "嵩の"]);
+        bridge.apply_async_result();
+        shown(&bridge.handle_space().actions).unwrap().0
+    };
+    let list = convert(&mut bridge);
+    let at = list.iter().position(|c| c == "嵩の").unwrap();
+    bridge.handle_select(at);
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["嵩の"]);
+    let list = convert(&mut bridge);
+    assert_eq!(list[0], "嵩の");
+    let at = list.iter().position(|c| c == "笠の").unwrap();
+    let out = bridge.handle_pin_candidate(at);
+    assert_eq!(shown(&out.actions).unwrap().0[0], "笠の");
+    bridge.handle_escape();
+    bridge.handle_escape();
+    let list = convert(&mut bridge);
+    assert_eq!(list[..2], ["笠の", "嵩の"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_form_of_a_prediction_is_recorded_under_what_was_typed() {
+    let dir = temp_dir("predict-form");
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    bridge.set_predictor(Some(crate::predict::Predictor::at(
+        dir.join("predict.jsonl"),
+    )));
+    type_str(&mut bridge, "kasanoshita");
+    mock.set_result("かさのした", &["傘の下"]);
+    bridge.apply_async_result();
+    bridge.handle_enter();
+    type_str(&mut bridge, "kasanoshi");
+    assert_eq!(
+        preedit(&bridge.handle_down().actions).as_deref(),
+        Some("傘の下")
+    );
+    let out = bridge.handle_convert_to(Form::Katakana);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("カサノシ"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["カサノシ"]);
+    type_str(&mut bridge, "kasano");
+    let predictions = bridge.predictions();
+    assert!(
+        predictions.iter().any(|p| p.surface == "カサノシ"),
+        "{predictions:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_symbol_goes_in_at_the_caret() {
+    let (mut bridge, _mock) = bridge_with_mock();
+    type_str(&mut bridge, "kasano");
+    bridge.handle_move_cursor(-1);
+    let out = bridge.handle_punctuation("、");
+    assert_eq!(preedit(&out.actions).as_deref(), Some("かさ、の"));
+    assert_eq!(bridge.caret(), Some(3));
+    type_str(&mut bridge, "ka");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["かさ、かの"]);
+}
+
+#[test]
+fn losing_the_focus_commits_the_conversion_shown() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+    bridge.set_mixed(
+        Some(std::sync::Arc::new(
+            crate::mixed::MixedModel::load(&dir).unwrap(),
+        )),
+        &crate::config::default_symbol_map(),
+        crate::mixed::Casing::default(),
+    );
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "genndaibunnmeiok");
+    assert_eq!(mock.answer_last(&["現代文明お"]).1, "げんだいぶんめいお");
+    assert_eq!(
+        preedit(&bridge.apply_async_result()).as_deref(),
+        Some("現代文明おk")
+    );
+    assert_eq!(commits(&bridge.flush_shown().actions), vec!["現代文明おk"]);
+    type_str(&mut bridge, "ok");
+    assert_eq!(commits(&bridge.flush_shown().actions), vec!["OK"]);
+}
+
+#[test]
+fn the_other_readings_late_list_leaves_the_predictions_open() {
+    let dir = temp_dir("predict-alt");
+    let (mut bridge, mock) = mixed_bridge();
+    bridge.set_predictor(Some(crate::predict::Predictor::at(
+        dir.join("predict.jsonl"),
+    )));
+    type_str(&mut bridge, "kasanoshita");
+    mock.set_result("かさのした", &["傘の下"]);
+    bridge.apply_async_result();
+    bridge.handle_enter();
+    type_str(&mut bridge, "kasano");
+    let out = bridge.handle_down();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の下"));
+    bridge.comp.alt = Some(AltList {
+        reading: Some("よろ".into()),
+        req_id: Some(70),
+        awaited: false,
+        candidates: Vec::new(),
+        main: v(&["yoro"]),
+        ends_english: false,
+        typed: "yoro".into(),
+        typed_early: false,
+        user_words: Vec::new(),
+    });
+    *mock.state.next.borrow_mut() = Some(EngineResult {
+        req_id: 70,
+        reading: "よろ".into(),
+        candidates: v(&["余呂", "世路"]),
+        ..Default::default()
+    });
+    assert!(bridge.apply_async_result().is_empty());
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の下"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

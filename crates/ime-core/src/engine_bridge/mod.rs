@@ -458,6 +458,25 @@ impl EngineBridge {
         }
     }
 
+    pub fn suggestions_coming(&self) -> bool {
+        if self.cfg.live_conversion
+            || self.input_mode != InputMode::Hiragana
+            || self.composing.is_ascii_mode()
+            || !matches!(self.phase, Phase::Composing { .. })
+            || !self.composing.cursor_at_end()
+        {
+            return false;
+        }
+        let reading = self.composing.live_reading();
+        let asked = self
+            .comp
+            .live_out
+            .as_ref()
+            .is_some_and(|(_, out)| *out == reading)
+            && self.client.as_ref().is_some_and(|c| c.is_alive());
+        asked || !self.composing.pending_romaji().is_empty() && self.comp.list_reading == reading
+    }
+
     /// Whether a conversion is on screen (the candidate window or an F6–F10
     /// form), as opposed to typing.
     pub fn is_converting(&self) -> bool {
