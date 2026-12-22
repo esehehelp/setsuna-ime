@@ -116,6 +116,66 @@ pub(super) fn derive(reading: &str, chosen: &str, rejected: &str) -> Vec<Word> {
     out
 }
 
+pub(super) fn opposite(w: &Word) -> Word {
+    Word {
+        chosen: w.rejected.clone(),
+        rejected: w.chosen.clone(),
+        ..w.clone()
+    }
+}
+
+pub(super) fn narrower(w: &Word, lexicon: &crate::lexicon::Lexicon) -> Option<Word> {
+    narrower_by_chosen(w, lexicon)
+        .or_else(|| narrower_by_chosen(&opposite(w), lexicon).map(|w| opposite(&w)))
+}
+
+fn narrower_by_chosen(w: &Word, lexicon: &crate::lexicon::Lexicon) -> Option<Word> {
+    let chosen: Vec<char> = w.chosen.chars().collect();
+    let rejected: Vec<char> = w.rejected.chars().collect();
+    let span: Vec<char> = w.span.chars().collect();
+    let n = chosen.len();
+    let changed = hunks(&chosen, &rejected);
+    let (from, to) = (changed.first()?.0, changed.last()?.1);
+    if n < 3 || !chosen.iter().all(|&c| is_kanji(c)) {
+        return None;
+    }
+    let mut starts = lexicon
+        .split_reading(&w.chosen, &w.span)
+        .or_else(|| lexicon.split_words(&w.chosen, &w.span))?;
+    starts.push(span.len());
+    let unit = |i: usize| i == 0 || starts[i] > starts[i - 1];
+    let (i, k) = (2..n)
+        .flat_map(|len| (0..=n - len).map(move |i| (i, i + len)))
+        .filter(|&(i, k)| i <= from && to <= k && unit(i) && unit(k))
+        .filter(|&(i, k)| {
+            k - i == 2
+                || rejected[i..rejected.len() - (n - k)]
+                    .iter()
+                    .any(|c| chosen[i..k].contains(c))
+        })
+        .find(|&(i, k)| {
+            let word: String = chosen[i..k].iter().collect();
+            let read: String = span[starts[i]..starts[k]].iter().collect();
+            lexicon.get(&word).iter().any(|e| e.reading == read)
+        })?;
+    let around = |s: &str, kana: &[char], before: bool| -> String {
+        let other: Vec<char> = s.chars().collect();
+        if before {
+            let all: Vec<char> = other.into_iter().chain(kana.iter().copied()).collect();
+            all[all.len().saturating_sub(CONTEXT)..].iter().collect()
+        } else {
+            kana.iter().copied().chain(other).take(CONTEXT).collect()
+        }
+    };
+    Some(Word {
+        span: span[starts[i]..starts[k]].iter().collect(),
+        chosen: chosen[i..k].iter().collect(),
+        rejected: rejected[i..rejected.len() - (n - k)].iter().collect(),
+        left: around(&w.left, &span[..starts[i]], true),
+        right: around(&w.right, &span[starts[k]..], false),
+    })
+}
+
 pub(super) fn counts_for_kana(shown: &str, other: &str) -> bool {
     const SOUNDS: [&[char]; 5] = [&['に'], &['し'], &['ご'], &['く'], &['さ', 'ん']];
     let a: Vec<char> = shown.chars().collect();
@@ -167,10 +227,6 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
             n >= CONTEXT_FREE || (n >= 2 && (left || right)) || (left && right)
         })
         .collect()
-}
-
-pub(super) fn all_kana(s: &str) -> bool {
-    s.chars().all(crate::reading_align::is_kana)
 }
 
 pub(super) fn both_sides(w: &Word, reading: &[char], p: usize) -> bool {

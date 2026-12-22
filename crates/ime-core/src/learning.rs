@@ -444,12 +444,7 @@ impl Learning {
 
     /// Apply a word choice made `n` times.
     fn apply_word(&mut self, w: words::Word, n: u32) {
-        let opposite = words::Word {
-            chosen: w.rejected.clone(),
-            rejected: w.chosen.clone(),
-            ..w.clone()
-        };
-        if let Some(&i) = self.word_key.get(&opposite) {
+        if let Some(&i) = self.word_key.get(&words::opposite(&w)) {
             self.words[i].count = 0;
         }
         if let Some(&i) = self.word_key.get(&w) {
@@ -557,6 +552,16 @@ impl Learning {
     /// was shown first; not a choice of what looks like a number, a key or
     /// an address to keep from the log (`privacy`).
     pub fn record(&mut self, reading: &str, chosen: &str, rejected: &str) -> std::io::Result<()> {
+        self.record_with(reading, chosen, rejected, None)
+    }
+
+    pub fn record_with(
+        &mut self,
+        reading: &str,
+        chosen: &str,
+        rejected: &str,
+        lexicon: Option<&crate::lexicon::Lexicon>,
+    ) -> std::io::Result<()> {
         if reading.is_empty() || chosen.is_empty() || chosen == rejected {
             return Ok(());
         }
@@ -566,13 +571,23 @@ impl Learning {
         {
             return Ok(());
         }
-        let line = Self::line_of(&Record {
+        let mut lines = Self::line_of(&Record {
             reading: reading.to_string(),
             chosen: chosen.to_string(),
             rejected: rejected.to_string(),
             ..Record::default()
         })?;
-        self.appends.send(&self.path, line);
+        if let Some(lexicon) = lexicon {
+            for w in words::derive(reading, chosen, rejected) {
+                if let Some(word) = words::narrower(&w, lexicon) {
+                    lines.extend(Self::line_of(&Record {
+                        word: Some(word),
+                        ..Record::default()
+                    })?);
+                }
+            }
+        }
+        self.appends.send(&self.path, lines);
         #[cfg(test)]
         self.appends.settle_all();
         Ok(())
@@ -1089,6 +1104,59 @@ mod tests {
         l.record("ように", "様に", "用に").unwrap();
         let kept = list(&["動くようにする", "動く用にする", "動く様にする"]);
         assert_eq!(l.rerank("うごくようにする", kept.clone()), kept);
+    }
+
+    #[test]
+    fn a_word_inside_a_compound_is_learned_as_a_word_of_its_own() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "形式\tけいしき\t9.0\tnoun\n型式\tけいしき\t11.0\tnoun\n証明\tしょうめい\t9.0\tnoun\n\
+             形\tけい\t12.0\tnoun\n型\tけい\t12.0\tnoun\n式\tしき\t12.0\tnoun\n\
+             証\tしょう\t12.0\tnoun\n明\tめい\t12.0\tnoun\n\
+             耐\tたい\t12.0\tnoun\n障\tしょう\t12.0\tnoun\n害\tがい\t12.0\tnoun\n性\tせい\t12.0\tnoun\n\
+             耐障害\tたいしょうがい\t12.0\tnoun\n入\tい\t12.0\tnoun\n",
+        );
+        let t = TempFile::new("inside");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let later = "ならけいしきしょうひん";
+        let shown = list(&["なら型式商品", "なら形式商品"]);
+        l.record(
+            "けいしきしょうめいいれるか",
+            "形式証明入れるか",
+            "型式証明入れるか",
+        )
+        .unwrap();
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+        l.record_with(
+            "けいしきしょうめいいれるか",
+            "形式証明入れるか",
+            "型式証明入れるか",
+            Some(&lex),
+        )
+        .unwrap();
+        assert_eq!(l.rerank(later, shown.clone())[0], "なら形式商品");
+        let mut again = Learning::at(t.0.clone(), &cfg());
+        assert_eq!(again.rerank(later, shown.clone())[0], "なら形式商品");
+        assert!(l.forget(later, "なら形式商品").unwrap());
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+
+        let choose = |l: &mut Learning, chosen: &str, rejected: &str| {
+            l.record_with("けいしきしょうめい", chosen, rejected, Some(&lex))
+                .unwrap()
+        };
+        choose(&mut l, "形式証明", "型式証明");
+        assert_eq!(l.rerank(later, shown.clone())[0], "なら形式商品");
+        choose(&mut l, "型式証明", "形式証明");
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+
+        l.record_with(
+            "たいしょうがいせいしかない",
+            "耐障害性しかない",
+            "対象外性しかない",
+            Some(&lex),
+        )
+        .unwrap();
+        let shown = list(&["完全に対象外", "完全に耐障害"]);
+        assert_eq!(l.rerank("かんぜんにたいしょうがい", shown.clone()), shown);
     }
 
     #[test]

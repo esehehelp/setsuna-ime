@@ -1958,7 +1958,12 @@ impl EngineBridge {
                 && !crate::date_time::writes_generated(reading, &text)
         });
         if let (Some((reading, rejected)), Some(learning)) = (learn, self.learning.as_mut()) {
-            if let Err(e) = learning.record(&reading, &text, &rejected) {
+            if let Err(e) = learning.record_with(
+                &reading,
+                &text,
+                &rejected,
+                self.lexicon.as_ref().and_then(|l| l.get()),
+            ) {
                 tracing::warn!("learning record failed: {e}");
             }
         }
