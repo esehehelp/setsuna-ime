@@ -549,4 +549,90 @@ mod tests {
         assert_eq!(classify_default(0x65, false), Some(KeyKind::Char('5')));
         assert_eq!(classify_default(0x6D, false), Some(KeyKind::Char('-')));
     }
+
+    #[test]
+    fn navigation_and_editing_keys_classify_whatever_shift() {
+        for (vk, shift, want) in [
+            (0x08, false, KeyKind::Backspace),
+            (0x08, true, KeyKind::Backspace),
+            (0x0D, false, KeyKind::Enter),
+            (0x1B, false, KeyKind::Escape),
+            (0x20, false, KeyKind::Space),
+            (0x21, false, KeyKind::PageUp),
+            (0x22, false, KeyKind::PageDown),
+            (0x23, false, KeyKind::End),
+            (0x24, false, KeyKind::Home),
+            (0x25, false, KeyKind::Left),
+            (0x25, true, KeyKind::ShiftLeft),
+            (0x26, false, KeyKind::Up),
+            (0x27, false, KeyKind::Right),
+            (0x27, true, KeyKind::ShiftRight),
+            (0x28, false, KeyKind::Down),
+            (0x75, false, KeyKind::ConvertTo(Form::Hiragana)),
+            (0x77, false, KeyKind::ConvertTo(Form::HalfKatakana)),
+            (0x78, false, KeyKind::ConvertTo(Form::FullAlnum)),
+        ] {
+            assert_eq!(
+                classify_vk(vk, shift, None, &default_symbols()),
+                Some(want),
+                "{vk:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn letters_and_digits_type_themselves_and_other_keys_go_to_the_app() {
+        for (i, vk) in (0x41..=0x5A).enumerate() {
+            let lower = (b'a' + i as u8) as char;
+            assert_eq!(
+                classify_vk(vk, false, None, &default_symbols()),
+                Some(KeyKind::Char(lower))
+            );
+            assert_eq!(
+                classify_vk(vk, true, None, &default_symbols()),
+                Some(KeyKind::Char(lower.to_ascii_uppercase()))
+            );
+        }
+        for vk in 0x30..=0x39 {
+            assert_eq!(
+                classify_vk(vk, false, None, &default_symbols()),
+                Some(KeyKind::Char(vk as u8 as char))
+            );
+        }
+        for vk in 0x60..=0x69u32 {
+            assert_eq!(
+                classify_vk(vk, true, None, &default_symbols()),
+                Some(KeyKind::Char((b'0' + (vk - 0x60) as u8) as char))
+            );
+        }
+        assert_eq!(
+            classify_vk(0xBD, false, Some('='), &default_symbols()),
+            Some(KeyKind::Char('-'))
+        );
+        for vk in [0x10, 0x11, 0x12, 0x14, 0x2D, 0x5B, 0x70, 0x7A, 0xAD, 0xFF] {
+            assert_eq!(
+                classify_vk(vk, false, None, &default_symbols()),
+                None,
+                "{vk:#x}"
+            );
+        }
+        assert_eq!(
+            classify_vk(0xDC, false, Some('¥'), &default_symbols()),
+            classify_vk(0xDC, false, Some('\\'), &default_symbols())
+        );
+        assert_eq!(ctrl_form(0x55), Some(Form::Hiragana));
+        assert_eq!(ctrl_form(0x4F), Some(Form::HalfKatakana));
+        assert_eq!(ctrl_form(0x50), Some(Form::FullAlnum));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_layout_types_letters_and_nothing_for_arrows() {
+        let lower = layout_char(0x41, false).unwrap();
+        let upper = layout_char(0x41, true).unwrap();
+        assert!(lower.is_alphabetic() && lower.is_lowercase(), "{lower}");
+        assert_eq!(upper.to_lowercase().next(), Some(lower));
+        assert_eq!(layout_char(0x25, false), None);
+        assert_eq!(layout_char(0x10, false), None);
+    }
 }

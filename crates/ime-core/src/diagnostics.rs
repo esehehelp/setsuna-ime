@@ -217,6 +217,97 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "setsuna-diag-{name}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_log_opened_makes_its_directory() {
+        let dir = scratch("open");
+        let path = dir.join("a").join("b").join("x.log");
+        open_log(&path).unwrap().write_all(b"one\n").unwrap();
+        open_log(&path).unwrap().write_all(b"two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_whose_directory_went_is_made_again_when_reopened() {
+        let dir = scratch("gone");
+        let path = dir.join("x.log");
+        assert!(open_capped_inner(&path, 100, false).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+        open_capped_inner(&path, 100, false)
+            .unwrap()
+            .write_all(b"again\n")
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "again\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_moved_aside_replaces_the_one_before() {
+        let dir = scratch("twice");
+        let path = dir.join("x.log");
+        let write = |s: &str| {
+            open_capped(&path, 4)
+                .unwrap()
+                .write_all(s.as_bytes())
+                .unwrap()
+        };
+        write("first\n");
+        write("second\n");
+        write("third\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("x.log.1")).unwrap(),
+            "second\n"
+        );
+        write("x");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_in_a_directory_that_cannot_be_made_is_none() {
+        let dir = scratch("blocked");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert!(open_log(&file.join("x.log")).is_none());
+        assert!(open_capped_inner(&file.join("x.log"), 10, false).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_log_path_is_the_named_file_in_the_setsuna_ime_directory() {
+        let set = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+        let base = if cfg!(windows) {
+            set("APPDATA")
+        } else {
+            set("XDG_STATE_HOME") || set("HOME")
+        };
+        match log_path("x.log") {
+            Some(path) => {
+                assert!(
+                    path.ends_with(Path::new("setsuna-ime").join("x.log")),
+                    "{path:?}"
+                );
+                assert!(!crate::config::process_is_elevated());
+            }
+            None => assert!(
+                crate::config::process_is_elevated()
+                    || (crate::config::app_dirs().is_none() && !base)
+            ),
+        }
+    }
+
     #[test]
     fn typed_text_goes_in_only_when_asked() {
         assert_eq!(field_of("reading", "きょう", false), "reading_len=3");

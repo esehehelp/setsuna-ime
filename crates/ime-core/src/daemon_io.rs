@@ -268,6 +268,202 @@ mod tests {
     }
 
     #[test]
+    fn a_line_of_bad_utf8_is_an_error_and_the_reader_goes_on() {
+        let mut r = io::BufReader::new(&b"ok\n\xff\xfe\nnext\n"[..]);
+        let mut line = String::new();
+        assert_eq!(read_line(&mut r, &mut line).unwrap(), Line::Read);
+        assert_eq!(line, "ok\n");
+        let err = read_line(&mut r, &mut line).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(line, "");
+        assert_eq!(read_line(&mut r, &mut line).unwrap(), Line::Read);
+        assert_eq!(line, "next\n");
+    }
+
+    #[test]
+    fn a_line_too_long_without_its_end_is_skipped_to_the_end_of_the_input() {
+        let text = "x".repeat(200_000);
+        let mut r = io::BufReader::new(text.as_bytes());
+        let mut line = String::new();
+        assert_eq!(read_line_max(&mut r, &mut line, 10).unwrap(), Line::TooLong);
+        assert_eq!(read_line_max(&mut r, &mut line, 10).unwrap(), Line::Eof);
+        let text = format!("{}\nafter\n", "x".repeat(200_000));
+        let mut r = io::BufReader::new(text.as_bytes());
+        assert_eq!(read_line_max(&mut r, &mut line, 10).unwrap(), Line::TooLong);
+        assert_eq!(read_line_max(&mut r, &mut line, 10).unwrap(), Line::Read);
+        assert_eq!(line, "after\n");
+    }
+
+    #[test]
+    fn json_stream_tells_of_a_line_too_long_only_once_ready() {
+        let long = "x".repeat(MAX_LINE + 1);
+        let input = format!("{long}\n{{\"ready\":true}}\n{long}\n{{\"id\":3}}\n");
+        let mut reader = io::BufReader::new(input.as_bytes());
+        let (mut ready, mut too_long) = (0, 0);
+        let mut lines = Vec::new();
+        read_json_stream(
+            &mut reader,
+            "test",
+            |_| ready += 1,
+            || too_long += 1,
+            |l| lines.push(l.to_string()),
+        );
+        assert_eq!((ready, too_long), (1, 1));
+        assert_eq!(lines, ["{\"id\":3}"]);
+    }
+
+    #[test]
+    fn json_stream_without_a_ready_line_delivers_nothing() {
+        let input = "{\"id\":1}\n{\"ready\":\"yes\"}\n";
+        let mut reader = io::BufReader::new(input.as_bytes());
+        let called = std::cell::Cell::new(false);
+        read_json_stream(
+            &mut reader,
+            "test",
+            |_| called.set(true),
+            || called.set(true),
+            |_| called.set(true),
+        );
+        assert!(!called.get());
+    }
+
+    #[test]
+    fn json_stream_stops_at_a_read_error() {
+        let input = &b"{\"ready\":true}\n{\"id\":1}\n\xff\n{\"id\":2}\n"[..];
+        let mut reader = io::BufReader::new(input);
+        let mut lines = Vec::new();
+        read_json_stream(
+            &mut reader,
+            "test",
+            |_| {},
+            || {},
+            |l| lines.push(l.to_string()),
+        );
+        assert_eq!(lines, ["{\"id\":1}"]);
+    }
+
+    #[test]
+    fn a_lock_a_panicking_thread_left_is_taken_all_the_same() {
+        let m = std::sync::Arc::new(Mutex::new(vec![1]));
+        let held = m.clone();
+        let _ = thread::spawn(move || {
+            let mut g = held.lock().unwrap();
+            g.push(2);
+            panic!("poisoning the lock");
+        })
+        .join();
+        assert!(m.is_poisoned());
+        lock(&m).push(3);
+        assert_eq!(*lock(&m), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_guarded_thread_runs_its_exit_whether_or_not_it_panics() {
+        for panics in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let name = std::sync::Arc::new(Mutex::new(None));
+            let seen = name.clone();
+            let h = spawn_guarded(
+                "setsuna-guarded-test",
+                "test",
+                move || {
+                    *seen.lock().unwrap() = thread::current().name().map(str::to_string);
+                    if panics {
+                        panic!("a worker's panic");
+                    }
+                },
+                move || tx.send(()).unwrap(),
+            )
+            .unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(h.join().is_ok());
+            assert_eq!(
+                name.lock().unwrap().as_deref(),
+                Some("setsuna-guarded-test")
+            );
+        }
+    }
+
+    #[test]
+    fn waiting_for_a_thread_gives_up_after_the_grace() {
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let h = thread::spawn(move || {
+            let _ = rx.recv();
+        });
+        assert!(!wait_for_thread(&h, Duration::from_millis(20)));
+        drop(tx);
+        assert!(wait_for_thread(&h, Duration::from_secs(10)));
+        h.join().unwrap();
+    }
+
+    #[cfg(windows)]
+    fn shell() -> Command {
+        let mut cmd = Command::new("findstr.exe");
+        cmd.arg("^");
+        cmd
+    }
+
+    #[cfg(unix)]
+    fn shell() -> Command {
+        Command::new("cat")
+    }
+
+    #[test]
+    fn a_stdio_child_answers_the_lines_written_and_stops_with_its_threads() {
+        let mut child = shell()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut r = io::BufReader::new(stdout);
+            read_json_stream(
+                &mut r,
+                "test",
+                |_| {},
+                || {},
+                |l| tx.send(l.to_string()).unwrap(),
+            );
+        });
+        let writer = thread::spawn(move || {
+            assert!(write_json_line(&mut stdin, "banner"));
+            assert!(write_json_line(&mut stdin, "{\"ready\":true}"));
+            assert!(write_json_line(&mut stdin, "{\"id\":7}"));
+        });
+        let got = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert_eq!(got, "{\"id\":7}");
+        let (mut w, mut c, mut r) = (Some(writer), Some(child), Some(reader));
+        stop_stdio_child(&mut w, &mut c, &mut r);
+        assert!(w.is_none() && c.is_none() && r.is_none());
+        stop_stdio_child(&mut w, &mut c, &mut r);
+    }
+
+    #[test]
+    fn a_line_written_to_a_child_gone_is_not_written() {
+        let mut child = shell()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        kill_and_wait(&mut child);
+        kill_and_wait(&mut child);
+        let mut written = true;
+        for _ in 0..64 {
+            written = write_json_line(&mut stdin, &"x".repeat(4096));
+            if !written {
+                break;
+            }
+        }
+        assert!(!written);
+    }
+
+    #[test]
     fn only_a_ready_line_is_one() {
         assert!(is_ready("{\"ready\":true,\"version\":\"1\"}\n"));
         assert!(!is_ready("OpenMP: 16 threads\n"));
