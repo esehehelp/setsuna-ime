@@ -1457,22 +1457,57 @@ impl Lexicon {
 /// The lexicon at `path`, mapped once per process; `None` (logged) when it
 /// cannot be opened.
 pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
-    type Cache = HashMap<String, Option<Arc<Lexicon>>>;
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    cache
-        .entry(path.to_string())
-        .or_insert_with(|| match Lexicon::open(Path::new(path)) {
-            Ok(l) => Some(Arc::new(l)),
-            Err(e) => {
-                crate::diagnostics::log(format!("lexicon: {e:#}"));
-                None
-            }
-        })
-        .clone()
+    Shared::at(path).opened().clone()
+}
+
+#[derive(Clone, Debug)]
+pub struct Shared {
+    path: Arc<str>,
+    lexicon: Arc<OnceLock<Option<Arc<Lexicon>>>>,
+}
+
+impl Shared {
+    fn at(path: &str) -> Self {
+        static CACHE: OnceLock<Mutex<HashMap<String, Shared>>> = OnceLock::new();
+        CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(path.to_string())
+            .or_insert_with(|| Self {
+                path: path.into(),
+                lexicon: Default::default(),
+            })
+            .clone()
+    }
+
+    pub fn open_ahead(path: &str) -> Self {
+        let shared = Self::at(path);
+        if shared.lexicon.get().is_none() {
+            let ahead = shared.clone();
+            let _ = std::thread::Builder::new()
+                .name("setsuna-lexicon".into())
+                .spawn(move || {
+                    ahead.opened();
+                });
+        }
+        shared
+    }
+
+    fn opened(&self) -> &Option<Arc<Lexicon>> {
+        self.lexicon
+            .get_or_init(|| match Lexicon::open(Path::new(&*self.path)) {
+                Ok(l) => Some(Arc::new(l)),
+                Err(e) => {
+                    crate::diagnostics::log(format!("lexicon: {e:#}"));
+                    None
+                }
+            })
+    }
+
+    pub fn get(&self) -> Option<&Lexicon> {
+        self.opened().as_deref()
+    }
 }
 
 fn formal(word: &str, reading: &str) -> bool {
@@ -1610,6 +1645,29 @@ mod tests {
                          た\tた\t3.5\taux\n\
                          今日\tきょう\t8.7\tnoun\n\
                          今日\tこんにち\t11.9\tnoun\n";
+
+    #[test]
+    fn a_lexicon_opened_ahead_is_waited_for_and_opened_once() {
+        let dir = std::env::temp_dir().join(format!("setsuna-lex-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("words.lexicon");
+        let table = "村\tむら\t6.0\tnoun\n";
+        std::fs::write(&path, Lexicon::build(table, None).unwrap()).unwrap();
+        let path = path.to_str().unwrap();
+        let ahead: Vec<Shared> = (0..4).map(|_| Shared::open_ahead(path)).collect();
+        let first = ahead[0].get().unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(ahead.iter().all(|a| std::ptr::eq(a.get().unwrap(), first)));
+        assert!(std::ptr::eq(&*shared(path).unwrap(), first));
+
+        let broken = dir.join("broken.lexicon");
+        std::fs::write(&broken, b"LEXICON1").unwrap();
+        for path in [broken, dir.join("none.lexicon")] {
+            assert!(Shared::open_ahead(path.to_str().unwrap()).get().is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_reading_counts_its_words_and_kana_as_typed_not_its_particles_or_digits() {

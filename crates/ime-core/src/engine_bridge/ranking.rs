@@ -317,7 +317,7 @@ impl EngineBridge {
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
         order_candidates_with(
-            self.lexicon.as_deref(),
+            self.lexicon.as_ref().and_then(|l| l.get()),
             result,
             order,
             self.cfg.replace_broken_top,
@@ -327,7 +327,10 @@ impl EngineBridge {
     /// Whether the lexicon's costs would change the order of a result: a
     /// whole lexicon is loaded (`order_candidates`).
     pub(super) fn lexicon_ranks(&self) -> bool {
-        self.lexicon.as_deref().is_some_and(|l| !l.partial())
+        self.lexicon
+            .as_ref()
+            .and_then(|l| l.get())
+            .is_some_and(|l| !l.partial())
     }
 
     /// Space: the other reading to offer, or `None`: with English in the
@@ -520,7 +523,7 @@ impl EngineBridge {
         let english = reading
             .chars()
             .any(|c| crate::postprocess::to_half(c).is_ascii_alphabetic());
-        if let (Some(lex), false) = (&self.lexicon, english) {
+        if let (Some(lex), false) = (self.lexicon.as_ref().and_then(|l| l.get()), english) {
             use unicode_normalization::UnicodeNormalization;
             let at = crate::lexicon::WORDS_AT.min(arranged.len());
             let words: Vec<String> = lex
@@ -574,7 +577,7 @@ impl EngineBridge {
             list = dict.insert(reading, list);
         }
         if let Some(dict) = self.user_dict() {
-            list = dict.apply(reading, list, self.lexicon.as_deref());
+            list = dict.apply(reading, list, self.lexicon.as_ref().and_then(|l| l.get()));
         }
         if rerank {
             list = self.rerank_learned(reading, list);

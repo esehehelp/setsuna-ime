@@ -88,7 +88,7 @@ impl EngineBridge {
             at,
             &self.comp.list_starts,
             words.as_deref(),
-            lexicon.as_deref(),
+            lexicon.as_ref().and_then(|l| l.get()),
         );
         let segments = self.segmented().map_or(0, |s| s.segs.len());
         for k in 0..segments {

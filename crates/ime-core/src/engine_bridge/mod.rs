@@ -208,7 +208,7 @@ pub struct EngineBridge {
     /// The rewriter; `None` when rewriting is off.
     rewriter: Option<Box<dyn RewriteClient>>,
     /// The reading lexicon (`[lexicon]`): off without a file.
-    lexicon: Option<Arc<crate::lexicon::Lexicon>>,
+    lexicon: Option<crate::lexicon::Shared>,
     /// `None`: `[frontend] symbol_dictionary = false`.
     symbol_dict: Option<Arc<crate::symbol_dict::SymbolDict>>,
     /// The user dictionary.
@@ -613,7 +613,7 @@ impl EngineBridge {
             text,
             given.as_deref(),
             words.as_deref(),
-            self.lexicon.as_deref(),
+            self.lexicon.as_ref().and_then(|l| l.get()),
         )
     }
 
@@ -658,7 +658,7 @@ impl EngineBridge {
             .file
             .as_deref()
             .filter(|p| !p.is_empty())
-            .and_then(crate::lexicon::shared);
+            .map(crate::lexicon::Shared::open_ahead);
         self.composing.set_lexicon(self.lexicon.clone());
     }
 

@@ -320,7 +320,7 @@ pub struct ComposingText {
     mixed: Option<MixedInput>,
     /// The reading lexicon the mixed model reads words spelled wholly in
     /// kana by (`MixedModel::segment_with`).
-    lexicon: Option<Arc<crate::lexicon::Lexicon>>,
+    lexicon: Option<crate::lexicon::Shared>,
     /// ず and づ put as the mixed model's kana model reads them
     /// (`typo::voicing`): つずく reads つづく.
     voicing: bool,
@@ -579,7 +579,7 @@ impl ComposingText {
     }
 
     /// The reading lexicon for the mixed model (`None`: none).
-    pub fn set_lexicon(&mut self, lexicon: Option<Arc<crate::lexicon::Lexicon>>) {
+    pub fn set_lexicon(&mut self, lexicon: Option<crate::lexicon::Shared>) {
         self.lexicon = lexicon;
         self.clear_mixed_cache();
         if self.mixed.is_some() {
@@ -1004,7 +1004,7 @@ impl ComposingText {
             Some(&mixed.before),
             false,
             mixed.casing,
-            self.lexicon.as_deref(),
+            self.lexicon.as_ref().and_then(|l| l.get()),
         );
         spans
             .iter()
@@ -1204,12 +1204,13 @@ impl ComposingText {
                 return Some(f(chars, spans));
             }
         }
+        let lexicon = self.lexicon.as_ref().filter(|_| !raw.is_empty());
         let (chars, spans) = mixed.model.cased_with(
             raw,
             Some(&mixed.before),
             fin,
             mixed.casing,
-            self.lexicon.as_deref(),
+            lexicon.and_then(|l| l.get()),
         );
         let out = f(&chars, &spans);
         let mut cache = mixed.cache.borrow_mut();

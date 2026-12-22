@@ -779,7 +779,11 @@ impl EngineBridge {
         if dict.words(&key).is_empty() {
             return None;
         }
-        let mut list = dict.apply(&key, vec![typed], self.lexicon.as_deref());
+        let mut list = dict.apply(
+            &key,
+            vec![typed],
+            self.lexicon.as_ref().and_then(|l| l.get()),
+        );
         if let Some(learning) = self.learning.as_mut() {
             list = learning.rerank(&key, list);
         }
