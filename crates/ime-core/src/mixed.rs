@@ -2538,14 +2538,18 @@ pub fn render_parts(
                     }
                     let digit_next = part.get(unit.end).is_some_and(char::is_ascii_digit);
                     let last = text.chars().next_back();
-                    let in_number = digit_next && last.is_some_and(|c| c.is_ascii_digit());
+                    let after_digit = last.is_some_and(|c| c.is_ascii_digit());
+                    let in_number = digit_next && after_digit;
+                    let ends = span.start + unit.end == chars.len();
                     match &unit.kind {
                         UnitKind::Kana(k) if k == "ー" && digit_next && !lengthens(last) => {
                             text.push('-')
                         }
                         UnitKind::Char(',') if in_number => text.push(','),
                         UnitKind::Char('/')
-                            if in_number && symbols.get(&'/').is_some_and(|s| s == "・") =>
+                            if after_digit
+                                && (digit_next || ends)
+                                && symbols.get(&'/').is_some_and(|s| s == "・") =>
                         {
                             text.push('/')
                         }
@@ -3098,7 +3102,10 @@ pub(crate) mod tests {
             ("ra-men", "らーめん"),
             ("-", "ー"),
             ("-ka", "ーか"),
+            ("2024/", "2024/"),
+            ("2024/10/", "2024/10/"),
             ("2024/10/1", "2024/10/1"),
+            ("ringo/", "りんご・"),
             ("dai3/sihanki", "だい3・しはんき"),
             ("ringo/mikann", "りんご・みかん"),
             ("1,000en", "1,000えん"),
