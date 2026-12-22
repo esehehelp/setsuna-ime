@@ -203,6 +203,7 @@ pub(super) struct CompositionState {
     /// made when wanted (`finish_list_now`).
     pub(super) unfinished: Option<crate::engine_client::EngineResult>,
     pub(super) end_reveal: Option<(String, String, Instant)>,
+    pub(super) live_pick: Option<LivePick>,
     /// The request and the reading of the last live conversion asked for
     /// (`dispatch_live`), while it is on its way: what `settle_live` waits
     /// for and Space does not ask for again. Gone once a result of it or of
@@ -233,6 +234,7 @@ impl CompositionState {
         self.cached_prefix_reading.clear();
         self.cached_prefix_kanji.clear();
         self.cached_shortcut = None;
+        self.live_pick = None;
     }
 }
 
@@ -257,6 +259,14 @@ pub(super) struct ContextState {
     /// nothing learned (learned choices still apply).
     pub(super) private_field: bool,
 }
+
+pub(super) struct LivePick {
+    pub(super) reading: String,
+    pub(super) text: String,
+    pub(super) held: bool,
+}
+
+pub(super) const STEADY_WITHIN: f32 = 4.0;
 
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
@@ -303,6 +313,7 @@ pub(super) struct BridgeConfig {
     pub(super) mark_uncertain: bool,
     pub(super) translate_ahead: Option<Duration>,
     pub(super) end_hold: Duration,
+    pub(super) start_hold: Duration,
     pub(super) live_min_chars: usize,
     pub(super) live_settle: Duration,
     pub(super) uncertain_idle: Duration,
@@ -342,6 +353,7 @@ impl BridgeConfig {
                 && !frontend.translate_keys.is_empty())
             .then(|| Duration::from_millis(frontend.translate_ahead_ms)),
             end_hold: Duration::from_millis(frontend.end_hold_ms.min(END_HOLD_MAX_MS)),
+            start_hold: Duration::from_millis(frontend.start_hold_ms.min(END_HOLD_MAX_MS)),
             live_min_chars: frontend.live_min_dispatch_chars.max(1),
             live_settle: Duration::from_millis(frontend.live_settle_ms.min(LIVE_SETTLE_MAX_MS)),
             uncertain_idle: Duration::from_millis(frontend.uncertain_idle_ms),

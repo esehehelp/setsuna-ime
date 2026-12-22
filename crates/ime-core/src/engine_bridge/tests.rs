@@ -2743,6 +2743,72 @@ fn live_conversion_shows_the_open_last_segment_as_typed_until_typing_pauses() {
 }
 
 #[test]
+fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
+    let typed = |hold: Duration| {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.end_hold = Duration::ZERO;
+        bridge.cfg.start_hold = hold;
+        type_str(&mut bridge, "tasukukannryouga");
+        answer_scored(&mock, &["タスク完了が", "タスク官僚が"], &[-0.5, -0.9]);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), "タスク完了が");
+        type_str(&mut bridge, "so");
+        (bridge, mock)
+    };
+    let other_way = |mock: &MockClient, scores: &[f32]| {
+        answer_scored(mock, &["タスク官僚がそ", "タスク完了がそ"], scores);
+    };
+    let hold = Duration::from_millis(300);
+
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    let actions = bridge.apply_async_result();
+    assert_eq!(preedit(&actions).as_deref(), Some("タスク完了がそ"));
+    type_str(&mut bridge, "nn");
+    assert!(bridge.end_reveal_for().unwrap() > Duration::from_millis(200));
+    answer_scored(&mock, &["タスク完了が損", "タスク官僚が損"], &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "タスク完了が損");
+    assert!(bridge.end_reveal_for().is_none());
+
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "nn");
+    answer_scored(&mock, &["タスク官僚が損", "タスク完了が損"], &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "タスク官僚が損");
+
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    if let Some((_, _, at)) = bridge.comp.end_reveal.as_mut() {
+        *at = Instant::now();
+    }
+    let shown: Vec<_> = (0..3).filter_map(|_| preedit(&bridge.tick())).collect();
+    assert_eq!(shown, ["タスク官僚がそ"]);
+
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    let out = bridge.handle_enter();
+    assert!(
+        out.actions
+            .iter()
+            .any(|a| matches!(a, Action::Commit { text } if text == "タスク官僚がそ")),
+        "{:?}",
+        out.actions
+    );
+
+    for (hold, scores) in [(hold, [-0.5, -5.0]), (Duration::ZERO, [-0.5, -0.9])] {
+        let (mut bridge, mock) = typed(hold);
+        other_way(&mock, &scores);
+        let actions = bridge.apply_async_result();
+        assert_eq!(preedit(&actions).as_deref(), Some("タスク官僚がそ"));
+    }
+}
+
+#[test]
 fn the_end_waits_as_long_as_the_setting_says_up_to_half_a_second() {
     let scores = [-0.1, -4.0, -5.0];
     let (bridge, actions) = live_ashitae_analyzed(&scores, true, Some(0));
@@ -4819,6 +4885,11 @@ fn composition_state_clear_resets_all_transient_fields() {
             ..Default::default()
         }),
         end_reveal: Some(("きょう".into(), "今日".into(), Instant::now())),
+        live_pick: Some(super::state::LivePick {
+            reading: "きょう".into(),
+            text: "今日".into(),
+            held: true,
+        }),
         live_out: Some((1, "きょう".into())),
         last_segment_due: true,
         list_scores: HashMap::from([("今日".into(), -1.0)]),
@@ -4854,6 +4925,7 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.rewrite.is_none());
     assert!(comp.unfinished.is_none());
     assert!(comp.end_reveal.is_none());
+    assert!(comp.live_pick.is_none());
     assert!(comp.live_out.is_none());
     assert!(!comp.last_segment_due);
     assert!(comp.list_scores.is_empty());

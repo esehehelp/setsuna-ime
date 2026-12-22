@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase};
+use super::state::{consumed, LivePick, Phase, STEADY_WITHIN};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -41,7 +41,12 @@ impl EngineBridge {
         if self.comp.kept.as_ref().is_some_and(|(r, _, _)| *r != hira) {
             self.comp.kept = None;
         }
-        let hold = self.cfg.end_hold;
+        let steadied = self.comp.live_pick.as_ref().is_some_and(|p| p.held);
+        let hold = if steadied {
+            self.cfg.end_hold.max(self.cfg.start_hold)
+        } else {
+            self.cfg.end_hold
+        };
         if let Some((_, _, at)) = self.comp.end_reveal.as_mut() {
             *at = Instant::now() + hold;
         }
@@ -211,8 +216,18 @@ impl EngineBridge {
         let shortcut = |c: &String| dict.as_ref().is_some_and(|d| d.is_shortcut(reading, c));
         let top = list.first().cloned().unwrap_or_default();
         let shown = self.live_preedit();
+        let steady = self
+            .steady_pick(reading, list, &top)
+            .filter(|c| !shortcut(c));
+        let held = steady.is_some();
+        let pick = steady.unwrap_or_else(|| top.clone());
         self.comp.cached_prefix_reading = reading.to_string();
         self.comp.end_reveal = None;
+        self.comp.live_pick = (!shortcut(&top)).then(|| LivePick {
+            reading: reading.to_string(),
+            text: pick.clone(),
+            held,
+        });
         if shortcut(&top) {
             self.comp.cached_prefix_kanji = list
                 .iter()
@@ -221,7 +236,7 @@ impl EngineBridge {
                 .unwrap_or_else(|| reading.to_string());
             self.comp.cached_shortcut = Some(top);
         } else if let Some((held, starts)) = (!self.cfg.end_hold.is_zero())
-            .then(|| self.held_end(reading, &top, &shown))
+            .then(|| self.held_end(reading, &pick, &shown))
             .flatten()
         {
             if self.comp.list_reading == reading {
@@ -232,9 +247,49 @@ impl EngineBridge {
             self.comp.end_reveal =
                 Some((reading.to_string(), top, Instant::now() + self.cfg.end_hold));
         } else {
-            self.comp.cached_prefix_kanji = top;
+            self.comp.cached_prefix_kanji = pick;
             self.comp.cached_shortcut = None;
+            if held {
+                self.comp.end_reveal = Some((
+                    reading.to_string(),
+                    top,
+                    Instant::now() + self.cfg.start_hold,
+                ));
+            }
         }
+    }
+
+    fn steady_pick(&self, reading: &str, list: &[String], top: &str) -> Option<String> {
+        let before = self.comp.live_pick.as_ref()?;
+        if self.cfg.start_hold.is_zero()
+            || before.held
+            || before.reading == reading
+            || !reading.starts_with(&before.reading)
+            || self.comp.list_reading != reading
+        {
+            return None;
+        }
+        let settled = before.text.chars().count().saturating_sub(1);
+        let keeps = |text: &str| {
+            before
+                .text
+                .chars()
+                .zip(text.chars())
+                .take(settled)
+                .take_while(|(a, b)| a == b)
+                .count()
+                == settled
+        };
+        if keeps(top) {
+            return None;
+        }
+        let scores = &self.comp.list_scores;
+        let best = *scores.get(top)?;
+        list.iter()
+            .find(|c| {
+                scores.get(*c).is_some_and(|s| best - s <= STEADY_WITHIN) && keeps(c.as_str())
+            })
+            .cloned()
     }
 
     fn held_end(&self, reading: &str, top: &str, shown: &str) -> Option<(String, Vec<usize>)> {
@@ -305,6 +360,11 @@ impl EngineBridge {
         {
             return Vec::new();
         }
+        self.comp.live_pick = Some(LivePick {
+            reading,
+            text: top.clone(),
+            held: false,
+        });
         self.comp.cached_prefix_kanji = top;
         vec![Action::UpdatePreedit {
             text: self.live_preedit(),
@@ -443,6 +503,7 @@ impl EngineBridge {
         self.comp.cached_prefix_reading = left;
         self.comp.cached_prefix_kanji = rest;
         self.comp.cached_shortcut = None;
+        self.comp.live_pick = None;
         self.phase = Phase::Composing { candidates };
         Some(consumed(vec![Action::UpdatePreedit {
             text: self.live_preedit(),
