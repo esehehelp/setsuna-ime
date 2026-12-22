@@ -11,6 +11,7 @@ const TABLE: &str = include_str!("../data/emoji.tsv");
 
 /// Emoji put among the first candidates; the rest go at the end.
 const INLINE: usize = 3;
+const WORDS_BEFORE: usize = 7;
 
 /// Particles a reading of an emoji may end in.
 const PARTICLES: &[&str] = &["を", "が", "は", "に", "で", "の", "と", "も", "や"];
@@ -117,7 +118,20 @@ pub fn insert(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if inline.is_empty() && end.is_empty() {
         return candidates;
     }
-    let mut out = crate::date_time::insert(reading, candidates, inline);
+    let mut out: Vec<String> = candidates
+        .into_iter()
+        .filter(|c| !inline.contains(c))
+        .collect();
+    let kana = [
+        reading.to_string(),
+        crate::kana_candidates::to_katakana(reading),
+    ];
+    let after_kana = out
+        .iter()
+        .rposition(|c| kana.contains(c))
+        .map_or(0, |i| i + 1);
+    let at = after_kana.max(out.len().min(WORDS_BEFORE));
+    out.splice(at..at, inline);
     for c in end {
         if !out.contains(&c) {
             out.push(c);
@@ -138,11 +152,23 @@ mod tests {
     fn emoji_go_after_the_kana_and_kaomoji_last() {
         let out = insert("にこにこ", list(&["ニコニコ", "にこにこ", "にこ二個"]));
         assert_eq!(out[0], "ニコニコ");
-        let kana = out.iter().position(|c| c == "にこにこ").unwrap();
-        assert!(out[kana + 1].chars().all(|c| !c.is_ascii()) && out[kana + 1] != "にこ二個");
+        assert_eq!(out[..3], ["ニコニコ", "にこにこ", "にこ二個"]);
+        assert!(out[3].chars().all(|c| c as u32 > 0x2000), "{out:?}");
         // kaomoji last
         assert!(out.last().unwrap().contains('^'));
         assert!(out.contains(&"＼(^o^)／".to_string()));
+    }
+
+    #[test]
+    fn emoji_leave_the_words_of_a_short_reading_the_first_places() {
+        let words = ["花", "はな", "ハナ", "鼻", "華", "端", "派な", "洟", "英"];
+        let out = insert("はな", list(&words));
+        assert_eq!(out[..7], words[..7]);
+        assert!(out[7..10].iter().all(|c| !words.contains(&c.as_str())));
+        assert_eq!(out[10..12], ["洟", "英"]);
+        let out = insert("て", list(&["て", "手", "照", "テ"]));
+        assert_eq!(out[..4], ["て", "手", "照", "テ"]);
+        assert_eq!(out.iter().filter(|c| *c == "手").count(), 1);
     }
 
     #[test]

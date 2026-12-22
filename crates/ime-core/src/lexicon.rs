@@ -521,6 +521,25 @@ impl Lexicon {
         Ok((n, out))
     }
 
+    pub fn starts_with_an_act(&self, text: &str) -> bool {
+        let mut acts: Vec<u16> = Vec::new();
+        for (act, reading) in [("計算", "けいさん"), ("変換", "へんかん")] {
+            self.prefixes(act, |len, e| {
+                if len == act.len() && e.reading == reading && e.lid != NO_ID {
+                    acts.push(e.lid);
+                }
+            });
+        }
+        let mut found = false;
+        self.prefixes(text, |len, e| {
+            let word = &text[..len];
+            found |= acts.contains(&e.lid)
+                && word.chars().count() >= 2
+                && word.chars().all(crate::reading_align::is_kanji);
+        });
+        found
+    }
+
     pub fn prefixes<'a>(&'a self, text: &str, mut f: impl FnMut(usize, Entry<'a>)) {
         if let Some(p) = &self.packed {
             p.prefixes(&self.bytes, text, MAX_KEY_CHARS, |len, e| f(len, e));

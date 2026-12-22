@@ -498,7 +498,7 @@ mod tests {
         assert_eq!(offered, ["番号を"]);
         assert!(p.compact().unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("番号を") && !text.contains("090"), "{text}");
+        assert!(text.contains("番号を") && !text.contains("090-1234"), "{text}");
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
     }

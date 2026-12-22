@@ -428,6 +428,36 @@ fn particle_after_count(s: &[char], reading: &[char]) -> bool {
         })
 }
 
+pub fn hand_after_a_stop(
+    reading: &str,
+    context: &str,
+    candidates: Vec<String>,
+    does: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let starts = |text: &str, i: usize| {
+        let before = text[..i].chars().next_back();
+        before
+            .or_else(|| context.chars().next_back())
+            .is_some_and(|c| "。．、，！？!?「『（(【\n".contains(c))
+    };
+    let typed = reading.match_indices('て').any(|(i, _)| starts(reading, i));
+    let Some(top) = candidates.first().filter(|_| typed) else {
+        return candidates;
+    };
+    let mut hand = String::with_capacity(top.len());
+    for (i, c) in top.char_indices() {
+        let te = matches!(c, 'て' | 'テ') && starts(top, i) && does(&top[i + c.len_utf8()..]);
+        hand.push(if te { '手' } else { c });
+    }
+    if hand == *top {
+        return candidates;
+    }
+    let mut out = candidates;
+    out.retain(|c| *c != hand);
+    out.insert(0, hand);
+    out
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -1498,6 +1528,37 @@ mod tests {
             misread("じゃっかんじゅうさんさい", &["若干13歳", "若干103歳"]),
             ["若干13歳"]
         );
+    }
+
+    #[test]
+    fn te_after_a_stop_is_a_hand_before_what_one_does() {
+        let does = |text: &str| ["実装", "変換"].iter().any(|w| text.starts_with(w));
+        let listed = |reading: &str, context: &str, cands: &[&str]| {
+            let cands = cands.iter().map(|s| s.to_string()).collect();
+            hand_after_a_stop(reading, context, cands, does)
+        };
+        assert_eq!(
+            listed(
+                "みて。てじっそうの",
+                "",
+                &["見て。て実装の", "みて。て実装の", "見て。手実装の"]
+            ),
+            ["見て。手実装の", "見て。て実装の", "みて。て実装の"]
+        );
+        assert_eq!(
+            listed("てへんかん", "確認した。", &["テ変換", "て返還"]),
+            ["手変換", "テ変換", "て返還"]
+        );
+        for (reading, context, top) in [
+            ("てじっそうの", "", "て実装の"),
+            ("てじっそうの", "食べ", "て実装の"),
+            ("たべてじっそう", "、", "食べて実装"),
+            ("てけっきょく", "。", "て結局"),
+            ("みて。てみる", "", "見て。てみる"),
+        ] {
+            assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
+        }
+        assert!(listed("てじっそう", "。", &[]).is_empty());
     }
 
     #[test]

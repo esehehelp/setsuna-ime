@@ -545,6 +545,15 @@ impl EngineBridge {
         } else {
             processed
         };
+        let processed = match self.lexicon.as_ref().and_then(|l| l.get()) {
+            Some(lex) => {
+                let context = &self.ctx.context;
+                crate::postprocess::hand_after_a_stop(reading, context, processed, |text| {
+                    lex.starts_with_an_act(text)
+                })
+            }
+            None => processed,
+        };
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
