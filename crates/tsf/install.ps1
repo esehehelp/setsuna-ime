@@ -5,7 +5,7 @@
 #   pwsh -File crates\tsf\install.ps1 -NoDictionaries           # the model only
 #   pwsh -File crates\tsf\install.ps1 -NoCorrector              # without the reading corrector
 #   pwsh -File crates\tsf\install.ps1 -NoReranker               # without the reranker
-#   pwsh -File crates\tsf\install.ps1 -Model Diphylleia-v1.0-flash  # another model models.json pins
+#   pwsh -File crates\tsf\install.ps1 -Model Diphylleia-v1.1-flash  # another model models.json pins
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m>             # local model, no download (UAC for regsvr32)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -NoElevate  # files-only (CI)
 #   pwsh -File crates\tsf\install.ps1 -Manifest <m> -Force      # overwrite even if same

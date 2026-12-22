@@ -100,13 +100,19 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 
 ### 変換モデル（Apache-2.0）
 
-| モデル | サイズ | 1 位一致<br>（`wiki_fresh_v4` / `AJIMEE` / `probe_v6`） | 上位 5 位一致<br>（`wiki_fresh_v4` / `AJIMEE` / `probe_v6`） | 速度<br>（1 スレッド中央値） | 特徴 |
+| モデル | サイズ | 1 位一致<br>（`wiki_fresh_v4` / `AJIMEE` / `probe_v6`） | 上位 5 位一致<br>（`wiki_fresh_v4` / `AJIMEE` / `probe_v6`） | 速度<br>（中央値） | 特徴 |
 |---|---:|---:|---:|---:|---|
-| [Cymbidium-v1.2-xsmall](https://huggingface.co/esehe/Cymbidium-v1.2-xsmall)（既定） | 約 23 MB | 83.3% / 79.5% / 84.8% | 88.9% / 88.4% / 88.7% | 1.1 ms | 高速・高精度の標準モデル |
-| [Diphylleia-v1.0-flash](https://huggingface.co/esehe/Diphylleia-v1.0-flash) | 約 25 MB | 83.1% / 77.5% / 85.8% | 92.7% / 92.5% / 93.5% | 2.7〜2.8 ms | 浅い自己回帰デコーダー付き、上位 5 候補のカバー率重視 |
+| [Cymbidium-v1.3-xsmall](https://huggingface.co/esehe/Cymbidium-v1.3-xsmall)（既定） | 約 15 MB | 82.6% / 80.7% / 84.5% | 89.0% / 89.6% / 90.0% | 1.3 ms | 小型・高速の標準モデル |
+| 　＋ リランカー（Windows の既定） | 約 38 MB | 83.6% / 82.0% / 85.4% | 89.2% / 89.8% / 90.0% | 3.3 ms | 上位候補を並べ直して 1 位の精度を上げる |
+| [Diphylleia-v1.1-flash](https://huggingface.co/esehe/Diphylleia-v1.1-flash) | 約 17 MB | 85.0% / 80.6% / 86.1% | 93.5% / 94.3% / 93.2% | 2.9 ms | 浅い自己回帰デコーダー付き、1 位・上位 5 候補とも高精度 |
+| 　＋ リランカー | 約 40 MB | 85.7% / 81.2% / 86.4% | 93.6% / 94.6% / 93.5% | 7.6 ms | 最も高精度 |
+| [Cymbidium-v1.2-xsmall](https://huggingface.co/esehe/Cymbidium-v1.2-xsmall)（0.3.2 の既定） | 約 23 MB | 83.2% / 79.5% / 84.8% | 89.0% / 88.5% / 88.7% | 1.0 ms | 以前の標準モデル |
+| [Diphylleia-v1.0-flash](https://huggingface.co/esehe/Diphylleia-v1.0-flash) | 約 25 MB | 83.1% / 77.7% / 85.8% | 92.9% / 92.7% / 93.5% | 3.7 ms | v1.1 の前の版 |
 | *参考: [zenz-v3.2-small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf)（Q5_K_M）* | — | *74.0% / 76.6% / 81.6%* | *78.6% / 83.9% / 86.7%* | *約 990 ms* | *他IMEでよく使われるモデル* |
 
-評価は [2026-11-12 時点の標準評価セット](https://huggingface.co/datasets/esehe/setsuna-ime-eval)（`wiki_fresh_v4` 4,998 件 / `AJIMEE` 628 件 / `probe_v6` 309 件）を使い、変換エンジン単体（ビーム幅 20、`Diphylleia-v1.0-flash` はデコーダー探索打ち切り幅 8）で計測した完全一致率です。実際の IME ではこれに読み辞書による補完が加わります。速度は AJIMEE 200 文を 1 スレッドで変換したときの中央値です（参考の `zenz-v3.2-small` は llama.cpp で 1 スレッド・ビーム幅 5・直前文脈 40 文字の条件で計測）。
+評価は [2026-11-12 時点の標準評価セット](https://huggingface.co/datasets/esehe/setsuna-ime-eval)（`wiki_fresh_v4` 4,998 件 / `AJIMEE` 628 件 / `probe_v6` 309 件）を使い、変換エンジン単体（ビーム幅 20、`Cymbidium-v1.3-xsmall` は 16、Diphylleia はデコーダー探索打ち切り幅 8、読み補正モデルなし）で計測した一致率です（全角・半角の違いは無視）。実際の IME ではこれに読み辞書による補完が加わります。速度は `AJIMEE` 628 件を変換したときの中央値です（参考の `zenz-v3.2-small` は 200 文を llama.cpp で 1 スレッド・ビーム幅 5・直前文脈 40 文字の条件で計測）。
+
+`Cymbidium-v1.3-xsmall`・`Diphylleia-v1.1-flash`・リランカーは 0.3.2 より後のエンジンが必要です。0.3.2 の `setup.ps1` / `install.sh` で選べるのは `Cymbidium-v1.2-xsmall` と `Diphylleia-v1.0-flash` です。
 
 ### 付属コンポーネント
 
@@ -115,6 +121,7 @@ curl -fsSL https://github.com/esehehelp/setsuna-ime/releases/latest/download/ins
 | コンポーネント | 配布物 | ライセンス | サイズ | 役割 |
 |---|---|---|---:|---|
 | 読み補正モデル | [Nandina-v1.0-tiny](https://huggingface.co/esehe/Nandina-v1.0-tiny) | Apache-2.0 | 約 4 MB | 打ち間違いを含む読みを変換前に補正（しきい値は設定で調整可） |
+| リランカー（Windows のみ） | [Primula-v1.1-small](https://huggingface.co/esehe/Primula-v1.1-small) | Apache-2.0 | 約 23 MB | 差の小さい上位候補を文脈から採点し直して並べ替え（`install.ps1 -NoReranker` で省略） |
 | 読み辞書 | `lexicon-v6.lexicon`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 27 MB | 誤変換の除外、崩れた先頭候補の差し替え、2 位以下の並べ替え、同音語・複合語・単漢字の補完、漢字列の区切り判定 |
 | 形態素解析器 | `nid-ma-v2-600k-tb-packed`（[setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)） | CC BY-SA 4.0 | 約 7 MB | 文節区切り・読み照合（ライブ変換の末尾保留・紛らわしい箇所の検出・文節編集・前の文ごとの変換） |
 
@@ -133,4 +140,4 @@ Rust（stable）があれば、モデルファイル未配置でも `cargo build
   - [vibrato](https://github.com/daac-tools/vibrato)（MIT / Apache-2.0、`crates/vibrato-packed` に辞書レイアウト変更等を加えて同梱。詳細は [crates/vibrato-packed/VENDORED.md](crates/vibrato-packed/VENDORED.md)）
   - 英日混在入力モデル（[crates/ime-core/data/mixed/README.md](crates/ime-core/data/mixed/README.md)）: FineWeb2-edu-japanese / FineWeb 由来、ODC-By 1.0
   - その他の Rust クレート・辞書データ・配列プリセットの帰属は `Cargo.lock` および [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) を参照してください。
-- **公開モデル・辞書**: 変換モデル（Cymbidium / Diphylleia）および読み補正モデル（Nandina）は Apache-2.0、配布辞書（[esehe/setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)）は CC BY-SA 4.0 です。モデルの重みおよび辞書ファイル本体はこのリポジトリに含まれません。
+- **公開モデル・辞書**: 変換モデル（Cymbidium / Diphylleia）、読み補正モデル（Nandina）およびリランカー（Primula）は Apache-2.0、配布辞書（[esehe/setsuna-ime-dict](https://huggingface.co/esehe/setsuna-ime-dict)）は CC BY-SA 4.0 です。モデルの重みおよび辞書ファイル本体はこのリポジトリに含まれません。

@@ -32,6 +32,43 @@
     }
   },
   "models": {
+    "Diphylleia-v1.1-flash": {
+      "repository": "esehe/Diphylleia-v1.1-flash",
+      "revision": "aa1731051c93a7e09e7b607a5a4601ebead86936",
+      "license": "Apache-2.0",
+      "variants": {
+        "int8": {
+          "manifest": "Diphylleia-v1.1-flash.manifest.json",
+          "files": [
+            {
+              "path": "Diphylleia-v1.1-flash.manifest.json",
+              "size": 887,
+              "sha256": "61e102bd2f3b46f0a4a0e8a139f00654477cfbe6e75eb68624836a28ccf10ff4"
+            },
+            {
+              "path": "Diphylleia-v1.1-flash.encoder.safetensors",
+              "size": 14609946,
+              "sha256": "ed86884a348da74399112c7cbaa91323ca7aa246df10ab8a3bc95e00fe219094"
+            },
+            {
+              "path": "Diphylleia-v1.1-flash.ar_step.safetensors",
+              "size": 2209448,
+              "sha256": "05502ea539838948b632ccaf6896f8b933c3be9b7c39c3ed0a24cfd569b927d7"
+            },
+            {
+              "path": "Diphylleia-v1.1-flash.vocab.hex.tsv",
+              "size": 95166,
+              "sha256": "5a15c688b99120c68e72d7cb47f056ca0a82081a1a25ff0649d8bf873f895072"
+            },
+            {
+              "path": "config.json",
+              "size": 113,
+              "sha256": "77e769be52fef61c8b4d2f09a35069106f3f141b0a7ac918af6abe3ac8799c1b"
+            }
+          ]
+        }
+      }
+    },
     "Diphylleia-v1.0-flash": {
       "repository": "esehe/Diphylleia-v1.0-flash",
       "revision": "cd178d6c02283fb0c308cdfb41d698311de77761",

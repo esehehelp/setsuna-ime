@@ -7,7 +7,7 @@
 #
 # Usage:
 #   crates/linux/fetch-model.sh
-#   crates/linux/fetch-model.sh --model Diphylleia-v1.0-flash
+#   crates/linux/fetch-model.sh --model Diphylleia-v1.1-flash
 #   crates/linux/fetch-model.sh --cache-dir local/models/downloads
 #
 # --base-url replaces https://huggingface.co (a mirror, or file:// in
