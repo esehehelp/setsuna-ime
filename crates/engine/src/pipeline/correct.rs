@@ -78,6 +78,12 @@ impl Correction {
     }
 }
 
+const MAX_READING: usize = 40;
+
+pub fn reads(reading: &str) -> bool {
+    reading.chars().nth(MAX_READING).is_none()
+}
+
 const DELETED_MAX: usize = 2;
 
 fn is_slip(typed: &str, corrected: &str) -> bool {
@@ -240,6 +246,13 @@ mod tests {
         to_typed_positions(&mut cands, &typed_positions("かみをる", "かみをきる"));
         assert_eq!(cands[0].reading_pos, [0, 1, 2, 3, 3]);
         assert!(cands[1].reading_pos.is_empty() && cands[2].reading_pos.is_empty());
+    }
+
+    #[test]
+    fn a_long_reading_is_left_as_typed() {
+        assert!(reads(""));
+        assert!(reads(&"あ".repeat(MAX_READING)));
+        assert!(!reads(&"あ".repeat(MAX_READING + 1)));
     }
 
     #[test]
