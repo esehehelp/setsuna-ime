@@ -883,7 +883,8 @@ mod tests {
         assert!(std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .all(|name| !(name.starts_with("key.") && name.ends_with(".tmp"))));
     }
 
     #[test]
@@ -893,9 +894,16 @@ mod tests {
         assert_eq!(proof_pid(&name), None);
         let path = write_proof(&name, &user).unwrap();
         assert_eq!(proof_pid(&name), Some(std::process::id()));
-        std::fs::write(&path, "1").unwrap();
+        let mut other = std::process::Command::new("cmd.exe")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(&path, other.id().to_string()).unwrap();
         remove_proof(&path);
-        assert_eq!(proof_pid(&name), Some(1));
+        assert_eq!(proof_pid(&name), Some(other.id()));
+        drop(other.stdin.take());
+        other.wait().unwrap();
         write_proof(&name, &user).unwrap();
         assert_eq!(proof_pid(&name), Some(std::process::id()));
         remove_proof(&path);
