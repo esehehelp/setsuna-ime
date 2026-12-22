@@ -818,6 +818,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
+      <div class="title">URL・ファイルパスの自動判別</div>
+      <div class="desc">https:// や ~/、C:\ などで始まる入力を、かなに変換せず英数字のまま表示します。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.auto_ascii"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">英訳</div>
       <div class="desc">変換中の文を英訳キーで英語にします。オフにすると英訳モデルを読み込まず（エンジンのメモリが約 150MB 減ります）、英訳キーも効かなくなります。</div>
     </div>

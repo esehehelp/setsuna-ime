@@ -904,6 +904,18 @@ mod tests {
     }
 
     #[test]
+    fn every_on_off_setting_of_typing_has_a_switch() {
+        let page = include_str!("../web/index.html");
+        let cfg = serde_json::to_value(Config::default()).unwrap();
+        for (name, value) in cfg["frontend"].as_object().unwrap() {
+            if value.is_boolean() {
+                let switch = format!(r#"data-switch="frontend.{name}""#);
+                assert!(page.contains(&switch), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn nulls_from_the_page_are_unset_keys() {
         let mut json = serde_json::to_value(Config::default()).unwrap();
         json["rewriter"]["base_url"] = Value::Null;
