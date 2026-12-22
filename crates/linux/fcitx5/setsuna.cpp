@@ -452,7 +452,8 @@ private:
             return false;
         }
         const std::string &text = surrounding.text();
-        size_t cursor = std::min<size_t>(surrounding.cursor(), utf8::length(text));
+        size_t caret = std::min(surrounding.cursor(), surrounding.anchor());
+        size_t cursor = std::min<size_t>(caret, utf8::length(text));
         size_t start = cursor > kContextChars ? cursor - kContextChars : 0;
         auto from = utf8::ncharByteLength(text.begin(), start);
         auto len = utf8::ncharByteLength(text.begin() + from, cursor - start);
@@ -524,6 +525,7 @@ private:
                 panel.setPreedit(preedit);
             }
         }
+        const bool hasStatus = v->status && *v->status;
         // One aux line above the list, as fcitx5-mozc: where the selection
         // is while converting, the hint while suggesting.
         if (v->n_candidates > 0) {
@@ -543,7 +545,7 @@ private:
             std::string aux =
                 "[" + std::to_string(v->selected + 1) + "/" + std::to_string(v->n_candidates) + "]";
             // after it, as on Windows: the rewrite's progress or failure
-            if (v->status && *v->status) {
+            if (hasStatus) {
                 aux += "  ";
                 aux += v->status;
             }
@@ -558,10 +560,15 @@ private:
             // not padded: the suggestions (live conversion off) come and go
             // as the reading is typed, and a page-high panel flickers
             panel.setCandidateList(std::move(list));
-            panel.setAuxUp(Text("[Tabキーで選択]"));
+            panel.setAuxUp(Text(hasStatus ? v->status : "[Tabキーで選択]"));
+        } else if (hasStatus && v->n_preedit > 0) {
+            panel.setAuxUp(Text(v->status));
         }
         ic->updatePreedit();
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+        if (hasStatus && commit && v->n_preedit == 0 && v->n_candidates == 0) {
+            instance_->showCustomInputMethodInformation(ic, v->status);
+        }
     }
 
     Instance *instance_;
