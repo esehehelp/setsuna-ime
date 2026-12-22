@@ -165,6 +165,7 @@ pub enum KeyKind {
     Down,
     PageUp,
     PageDown,
+    Convert,
     /// Delete / Home / End: edit or move the caret in the composition;
     /// Home / End pick the first / last candidate while converting.
     Delete,
@@ -863,7 +864,8 @@ impl EngineBridge {
             | KeyKind::Up
             | KeyKind::Down
             | KeyKind::PageUp
-            | KeyKind::PageDown => self.is_active(),
+            | KeyKind::PageDown
+            | KeyKind::Convert => self.is_active(),
             KeyKind::ForgetCandidate => self.is_converting(),
         }
     }

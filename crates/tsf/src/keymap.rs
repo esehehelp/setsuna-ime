@@ -23,6 +23,7 @@ pub fn classify_vk(
         0x1B => Some(KeyKind::Escape), // VK_ESCAPE
         0x15 if shift => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana))), // VK_KANA
         0x15 => Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana)), // VK_KANA
+        0x1C if !shift => Some(KeyKind::Convert),
         0x1D => Some(KeyKind::SwitchMode(ModeSwitch::CycleKana)), // VK_NONCONVERT (Muhenkan)
         0xF0 => Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum)), // VK_DBE_ALPHANUMERIC
         0xF1 => Some(KeyKind::SwitchMode(ModeSwitch::To(InputMode::Katakana))), // VK_DBE_KATAKANA
@@ -399,6 +400,7 @@ mod tests {
         assert_eq!(classify_default(0x09, false), Some(KeyKind::Tab));
         assert_eq!(classify_default(0x09, true), Some(KeyKind::ShiftTab));
         assert_eq!(classify_default(0x20, true), Some(KeyKind::ShiftSpace));
+        assert_eq!(classify_default(0x1C, false), Some(KeyKind::Convert));
         assert_eq!(classify_default(0x2E, false), Some(KeyKind::Delete));
         assert_eq!(
             classify_default(0x76, false),

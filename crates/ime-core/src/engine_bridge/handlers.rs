@@ -527,11 +527,23 @@ impl EngineBridge {
     }
 
     pub fn handle_space(&mut self) -> KeyOutcome {
+        self.convert_by_key(true)
+    }
+
+    pub fn handle_convert(&mut self) -> KeyOutcome {
+        match self.phase {
+            Phase::Empty => not_consumed(),
+            Phase::Alphabet { .. } => consumed(Vec::new()),
+            _ => self.convert_by_key(false),
+        }
+    }
+
+    fn convert_by_key(&mut self, space: bool) -> KeyOutcome {
         let composing = matches!(self.phase, Phase::Composing { .. });
         let last = composing
             && self.cfg.space_last_segment
             && self.composing.live_reading() != super::commands::READING;
-        let out = self.convert_typed(true, last);
+        let out = self.convert_typed(space, last);
         if last {
             return self.on_last_segment(out);
         }
@@ -1540,11 +1552,19 @@ impl EngineBridge {
         (n > 0).then_some((selected, n))
     }
 
+    fn kept_from_the_app(&self) -> KeyOutcome {
+        if self.is_active() {
+            consumed(Vec::new())
+        } else {
+            not_consumed()
+        }
+    }
+
     /// PageUp / PageDown: the same slot on the previous / next page,
     /// wrapping around (past a segment's last page: its continuation).
     fn move_page(&mut self, dir: i32) -> KeyOutcome {
         let Some((selected, n)) = self.selection() else {
-            return not_consumed();
+            return self.kept_from_the_app();
         };
         let ps = self.cfg.page_size;
         let pages = n.div_ceil(ps) as i32;
@@ -1662,11 +1682,11 @@ impl EngineBridge {
             ..
         } = &mut self.phase
         else {
-            return not_consumed();
+            return self.kept_from_the_app();
         };
         let n = candidates.len();
         if n == 0 {
-            return not_consumed();
+            return self.kept_from_the_app();
         }
         let cur = *selected as i32;
         let new_sel = ((cur + delta).rem_euclid(n as i32)) as usize;

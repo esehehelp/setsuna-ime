@@ -1038,18 +1038,20 @@ impl ComposingText {
     /// offset `at` of `raw` falls inside of; `None` at a word's edge or
     /// outside any.
     fn english_word_around(&self, at: usize) -> Option<(usize, usize)> {
-        let mixed = self.mixed.as_ref()?;
-        let (_, spans) = mixed.model.cased_with(
-            &self.raw,
-            Some(&mixed.before),
-            false,
-            mixed.casing,
-            self.lexicon.as_ref().and_then(|l| l.get()),
-        );
-        spans
-            .iter()
-            .find(|s| s.lang == Lang::En && s.start < at && at < s.end)
-            .map(|s| (s.start, s.end))
+        let (start, end) = self.with_cased_mixed(&self.raw, false, |_, spans| {
+            spans
+                .iter()
+                .find(|s| s.lang == Lang::En && s.start < at && at < s.end)
+                .map(|s| (s.start, s.end))
+        })??;
+        let kept = self.mode == InputMode::Hiragana
+            || self
+                .raw
+                .chars()
+                .take(end)
+                .skip(start)
+                .any(|c| c.is_ascii_uppercase());
+        kept.then_some((start, end))
     }
 
     /// Preedit text = converted raw text plus its pending romaji tail.
@@ -2300,6 +2302,31 @@ mod tests {
         assert_eq!(c.preedit(), "Ｔｏｋｙｏ");
         c.set_mode(InputMode::HalfAlnum);
         assert_eq!(c.preedit(), "Tokyo");
+    }
+
+    #[test]
+    fn the_caret_in_kana_modes_is_after_what_was_typed() {
+        let mut c = ComposingText::new();
+        c.set_mixed(
+            Some(Arc::new(crate::mixed::tests::model())),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing::default(),
+        );
+        c.set_mode(InputMode::HalfKatakana);
+        for ch in "nan".chars() {
+            c.input_char(ch);
+        }
+        c.move_cursor(-1);
+        for ch in "ommomouch".chars() {
+            c.input_char(ch);
+            assert!(
+                c.caret() < c.preedit().chars().count(),
+                "{} in {}",
+                c.caret(),
+                c.preedit()
+            );
+        }
+        assert_eq!((c.preedit().as_str(), c.caret()), ("ﾅｵｯﾓﾓｳchn", 8));
     }
 
     #[test]

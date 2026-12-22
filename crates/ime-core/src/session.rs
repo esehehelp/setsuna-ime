@@ -432,6 +432,7 @@ impl Session {
             KeyKind::Down => b.handle_down(),
             KeyKind::PageUp => b.handle_page_up(),
             KeyKind::PageDown => b.handle_page_down(),
+            KeyKind::Convert => b.handle_convert(),
             KeyKind::Delete => b.handle_delete(),
             KeyKind::Home => b.handle_home_end(false),
             KeyKind::End => b.handle_home_end(true),

@@ -202,6 +202,7 @@ impl SetsunaTextService_Impl {
                 KeyKind::Down => inner.engine.handle_down(),
                 KeyKind::PageUp => inner.engine.handle_page_up(),
                 KeyKind::PageDown => inner.engine.handle_page_down(),
+                KeyKind::Convert => inner.engine.handle_convert(),
                 KeyKind::Delete => inner.engine.handle_delete(),
                 KeyKind::Home => inner.engine.handle_home_end(false),
                 KeyKind::End => inner.engine.handle_home_end(true),

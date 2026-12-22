@@ -1370,6 +1370,49 @@ fn a_typed_number_stays_as_typed_when_the_model_merges_its_digits() {
 }
 
 #[test]
+fn keys_that_do_nothing_while_typing_stay_out_of_the_app() {
+    type Handler = fn(&mut EngineBridge) -> KeyOutcome;
+    let keys: [(KeyKind, Handler); 4] = [
+        (KeyKind::Up, EngineBridge::handle_up),
+        (KeyKind::PageUp, EngineBridge::handle_page_up),
+        (KeyKind::PageDown, EngineBridge::handle_page_down),
+        (KeyKind::Convert, EngineBridge::handle_convert),
+    ];
+    for (kind, press) in keys {
+        let (mut bridge, _mock) = bridge_with_mock();
+        assert!(!bridge.would_consume(&kind));
+        assert!(!press(&mut bridge).consumed);
+        type_str(&mut bridge, "kasano");
+        assert!(bridge.would_consume(&kind));
+        assert!(press(&mut bridge).consumed);
+        assert!(bridge.is_active());
+    }
+}
+
+#[test]
+fn the_convert_key_converts_and_types_no_space() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kasano");
+    mock.set_result("かさの", &["傘の", "笠の"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_convert();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
+    assert!(bridge.is_converting());
+    let out = bridge.handle_convert();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("笠の"));
+
+    let (mut bridge, _mock) = mixed_bridge();
+    type_str(&mut bridge, "hello");
+    let out = bridge.handle_convert();
+    assert!(out.consumed);
+    assert!(bridge.is_converting());
+    assert_eq!(
+        commits(&bridge.handle_enter().actions),
+        vec!["hello".to_string()]
+    );
+}
+
+#[test]
 fn space_opens_candidate_window_with_async_list() {
     let (mut bridge, mock) = bridge_with_mock();
     // ≥3 char reading so dispatch_live actually fires (otherwise the

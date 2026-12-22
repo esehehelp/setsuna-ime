@@ -338,6 +338,7 @@ pub fn classify(key: &Key, symbols: &BTreeMap<String, String>) -> Option<KeyKind
         }
         HIRAGANA_KATAKANA | KANA_SHIFT => Some(KeyKind::SwitchMode(ModeSwitch::ToggleKana)),
         EISU_TOGGLE | EISU_SHIFT => Some(KeyKind::SwitchMode(ModeSwitch::ToggleAlnum)),
+        HENKAN if !shift => Some(KeyKind::Convert),
         MUHENKAN => Some(KeyKind::SwitchMode(ModeSwitch::CycleKana)),
         // chōon in romaji
         0x2d => Some(KeyKind::Char('-')),
