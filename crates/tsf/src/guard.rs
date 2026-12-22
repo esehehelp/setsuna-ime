@@ -44,6 +44,8 @@ pub fn install_hook() {
             "panic at {at}: {}",
             fixed.unwrap_or("(message at debug level)")
         ));
+        // the process may end of it
+        setsuna_core::diagnostics::flush(std::time::Duration::from_millis(200));
         tracing::error!("setsuna-tsf panic at {at}: {}", fixed.unwrap_or("-"));
         tracing::debug!("setsuna-tsf panic: {info}");
     }));
