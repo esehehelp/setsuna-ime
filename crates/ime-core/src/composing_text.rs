@@ -1472,88 +1472,109 @@ pub(crate) enum UnitKind {
 /// `chars` read as romaji, left to right (letters in either case). A final
 /// `n` is ん when `flush_final_n`, else pending.
 pub(crate) fn romaji_units(chars: &[char], flush_final_n: bool) -> Vec<RomajiUnit> {
-    // another table (`[frontend] romaji_table`)
-    if let Some(table) = crate::romaji_table::active() {
-        return table.units(chars, flush_final_n);
-    }
-    let chars: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let romaji = Romaji::new(chars, flush_final_n);
     let mut units = Vec::new();
-    let mut push = |start: usize, len: usize, kind: UnitKind| {
-        units.push(RomajiUnit {
-            start,
-            end: start + len,
-            kind,
-        })
-    };
     let mut i = 0usize;
     while i < chars.len() {
-        let c = chars[i];
-        if c == '-' {
-            push(i, 1, UnitKind::Kana(Cow::Borrowed("ー")));
-            i += 1;
-            continue;
-        }
-        if !c.is_ascii_alphabetic() {
-            push(i, 1, UnitKind::Char(c));
-            i += 1;
-            continue;
-        }
-
-        if c == 'n' {
-            if i + 1 >= chars.len() {
-                if flush_final_n {
-                    push(i, 1, UnitKind::Kana(Cow::Borrowed("ん")));
-                } else {
-                    push(i, 1, UnitKind::Pending);
-                }
-                i += 1;
-                continue;
-            }
-            let next = chars[i + 1];
-            if next == 'n' || next == '\'' {
-                push(i, 2, UnitKind::Kana(Cow::Borrowed("ん")));
-                i += 2;
-                continue;
-            }
-            if !matches!(next, 'a' | 'i' | 'u' | 'e' | 'o' | 'y') {
-                push(i, 1, UnitKind::Kana(Cow::Borrowed("ん")));
-                i += 1;
-                continue;
-            }
-        }
-
-        if i + 1 < chars.len()
-            && chars[i] == chars[i + 1]
-            && !matches!(c, 'a' | 'i' | 'u' | 'e' | 'o' | 'n')
-        {
-            push(i, 1, UnitKind::Kana(Cow::Borrowed("っ")));
-            i += 1;
-            continue;
-        }
-
-        if let Some((romaji, kana)) = ROMAJI_TABLE
-            .iter()
-            .find(|(romaji, _)| matches_at(&chars, i, romaji))
-            .copied()
-        {
-            let len = romaji.chars().count();
-            push(i, len, UnitKind::Kana(Cow::Borrowed(kana)));
-            i += len;
-            continue;
-        }
-
-        let rest = chars[i..].iter().collect::<String>();
-        if rest.chars().all(|ch| ch.is_ascii_alphabetic())
-            && ROMAJI_TABLE.iter().any(|(r, _)| r.starts_with(&rest))
-        {
-            push(i, chars.len() - i, UnitKind::Pending);
-            break;
-        }
-
-        push(i, 1, UnitKind::Char(c));
-        i += 1;
+        let unit = romaji.unit_at(i);
+        i = unit.end;
+        units.push(unit);
     }
     units
+}
+
+pub(crate) struct Romaji {
+    chars: Vec<char>,
+    flush: bool,
+    table: Option<Arc<crate::romaji_table::RomajiTable>>,
+}
+
+impl Romaji {
+    pub(crate) fn new(chars: &[char], flush: bool) -> Self {
+        let table = crate::romaji_table::active();
+        let chars = match &table {
+            Some(table) => table.folded(chars),
+            None => chars.iter().map(|c| c.to_ascii_lowercase()).collect(),
+        };
+        Self {
+            chars,
+            flush,
+            table,
+        }
+    }
+
+    pub(crate) fn unit_at(&self, i: usize) -> RomajiUnit {
+        match &self.table {
+            Some(table) => table.unit_at(&self.chars, i, self.flush),
+            None => romaji_unit_at(&self.chars, i, self.flush),
+        }
+    }
+}
+
+type RomajiEntry = (&'static str, &'static str);
+
+fn romaji_starting_with(c: char) -> &'static [RomajiEntry] {
+    static BY_LETTER: std::sync::OnceLock<Vec<Vec<RomajiEntry>>> = std::sync::OnceLock::new();
+    let by_letter = BY_LETTER.get_or_init(|| {
+        ('a'..='z')
+            .map(|c| {
+                ROMAJI_TABLE
+                    .iter()
+                    .filter(|(romaji, _)| romaji.starts_with(c))
+                    .copied()
+                    .collect()
+            })
+            .collect()
+    });
+    (c as usize)
+        .checked_sub('a' as usize)
+        .and_then(|i| by_letter.get(i))
+        .map_or(&[], Vec::as_slice)
+}
+
+fn romaji_unit_at(chars: &[char], i: usize, flush_final_n: bool) -> RomajiUnit {
+    let unit = |len: usize, kind: UnitKind| RomajiUnit {
+        start: i,
+        end: i + len,
+        kind,
+    };
+    let kana = |len: usize, kana: &'static str| unit(len, UnitKind::Kana(Cow::Borrowed(kana)));
+    let c = chars[i];
+    if c == '-' {
+        return kana(1, "ー");
+    }
+    if !c.is_ascii_alphabetic() {
+        return unit(1, UnitKind::Char(c));
+    }
+    let next = chars.get(i + 1).copied();
+    if c == 'n' {
+        match next {
+            None if flush_final_n => return kana(1, "ん"),
+            None => return unit(1, UnitKind::Pending),
+            Some('n' | '\'') => return kana(2, "ん"),
+            Some('a' | 'i' | 'u' | 'e' | 'o' | 'y') => {}
+            Some(_) => return kana(1, "ん"),
+        }
+    }
+    if next == Some(c) && !matches!(c, 'a' | 'i' | 'u' | 'e' | 'o' | 'n') {
+        return kana(1, "っ");
+    }
+    let entries = romaji_starting_with(c);
+    if let Some((romaji, k)) = entries
+        .iter()
+        .find(|(romaji, _)| matches_at(chars, i, romaji))
+    {
+        return kana(romaji.len(), k);
+    }
+    let rest = &chars[i..];
+    let starts_one = |romaji: &str| {
+        let mut letters = romaji.chars();
+        rest.iter().all(|&r| letters.next() == Some(r))
+    };
+    if entries.iter().any(|(romaji, _)| starts_one(romaji)) {
+        return unit(rest.len(), UnitKind::Pending);
+    }
+    unit(1, UnitKind::Char(c))
 }
 
 /// Whether the letter `c` typed after the pending romaji `pending` still
@@ -1567,14 +1588,8 @@ pub fn continues_romaji(pending: &str, c: char) -> bool {
 }
 
 fn matches_at(chars: &[char], start: usize, key: &str) -> bool {
-    let key_len = key.chars().count();
-    if start + key_len > chars.len() {
-        return false;
-    }
-    chars[start..start + key_len]
-        .iter()
-        .copied()
-        .eq(key.chars())
+    let mut typed = chars[start..].iter();
+    key.chars().all(|c| typed.next() == Some(&c))
 }
 
 fn byte_pos_for_char(s: &str, char_pos: usize) -> usize {

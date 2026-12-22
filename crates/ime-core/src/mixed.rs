@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result};
 
-use crate::composing_text::{pending_kana, romaji_units, UnitKind};
+use crate::composing_text::{pending_kana, romaji_units, Romaji, RomajiUnit, UnitKind};
 use crate::config::NameCase;
 use crate::lexicon::Lexicon;
 
@@ -829,10 +829,29 @@ impl MixedModel {
         let chars: Vec<char> = typed.chars().collect();
         let n = chars.len();
         let p = &self.params;
+        let reaches = |lang: Lang| {
+            mask.map(|m| {
+                let mut to = vec![n; n + 1];
+                for i in (0..n).rev() {
+                    to[i] = if m[i].is_none_or(|l| l == lang) {
+                        to[i + 1]
+                    } else {
+                        i
+                    };
+                }
+                to
+            })
+        };
+        let (ja_reaches, en_reaches) = (reaches(Lang::Ja), reaches(Lang::En));
         // whether chars[a..b] may be read as `lang`
         let allowed = |lang: Lang, a: usize, b: usize| {
-            mask.is_none_or(|m| m[a..b].iter().all(|l| l.is_none_or(|l| l == lang)))
+            let to = match lang {
+                Lang::Ja => &ja_reaches,
+                Lang::En => &en_reaches,
+            };
+            to.as_ref().is_none_or(|to| b <= to[a])
         };
+        let mut romaji: Option<(usize, usize, RomajiCosts)> = None;
         let context = before.and_then(context_lang).map(|l| match l {
             Lang::Ja => JA,
             Lang::En => EN,
@@ -956,17 +975,24 @@ impl MixedModel {
                     // is followed by English
                     _ => continue,
                 };
-                let part = &chars[start..seg_end];
+                if !allowed(Lang::Ja, start, start + 1) {
+                    continue;
+                }
+                if romaji.as_ref().is_none_or(|(_, end, _)| *end != seg_end) {
+                    let costs = RomajiCosts::new(&chars[start..seg_end], seg_fin);
+                    romaji = Some((start, seg_end, costs));
+                }
+                let Some((base, _, part)) = romaji.as_mut() else {
+                    continue;
+                };
+                let at = start - *base;
                 let costs: &Vec<(usize, f64, f64)> = match read {
-                    1 => after_latin.get_or_insert_with(|| {
-                        self.ja_costs(part, seg_fin, seg_end == n, ['@', '@'])
-                    }),
-                    2 => after_context.get_or_insert_with(|| {
-                        self.ja_costs(part, seg_fin, seg_end == n, context_kana)
-                    }),
-                    _ => fresh.get_or_insert_with(|| {
-                        self.ja_costs(part, seg_fin, seg_end == n, ['^', '^'])
-                    }),
+                    1 => after_latin
+                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, ['@', '@'])),
+                    2 => after_context
+                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, context_kana)),
+                    _ => fresh
+                        .get_or_insert_with(|| self.ja_costs(part, at, seg_end == n, ['^', '^'])),
                 };
                 for &(len, cost, to_latin) in costs {
                     let end = start + len;
@@ -1267,13 +1293,17 @@ impl MixedModel {
     /// `last`: `chars` runs to the end of the input (not to a space).
     fn ja_costs(
         &self,
-        chars: &[char],
-        fin: bool,
+        part: &mut RomajiCosts,
+        from: usize,
         last: bool,
         ctx: [char; 2],
     ) -> Vec<(usize, f64, f64)> {
         let p = &self.params;
-        let units = romaji_units(chars, fin);
+        let fin = part.fin;
+        let RomajiCosts {
+            chars, units, seen, ..
+        } = part;
+        let chars = &chars[from..];
         let mut out = Vec::with_capacity(chars.len());
         let mut ctx = ctx;
         let mut cost = 0.0;
@@ -1282,18 +1312,31 @@ impl MixedModel {
         // kana read so far: a lone `w` is a laugh after a word or more of
         // them (けどねw), not after one (`how`: ほ + w)
         let mut kana_seen = 0usize;
-        for unit in units {
-            let to_latin = self.tables.kana_cost(ctx[0], ctx[1], '@');
+        let mut to_latin = self.tables.kana_cost(ctx[0], ctx[1], '@');
+        while pos < chars.len() {
+            let read = &units[from + pos];
+            let unit = pos..read.end - from;
             // An end inside this unit leaves its letters unread.
             for end in pos + 1..unit.end {
                 out.push((end, cost + p.leftover * (end - unit.start) as f64, to_latin));
             }
+            if let Some(step) = seen[from + pos].iter().find(|s| s.ctx == ctx) {
+                kana_seen += step.kana;
+                cost += step.cost;
+                ctx = step.after;
+                to_latin = step.to_latin;
+                out.push((unit.end, cost, to_latin));
+                pos = unit.end;
+                continue;
+            }
+            let before = ctx;
             let mut add = |c: char| {
                 let step = self.tables.kana_cost(ctx[0], ctx[1], c);
                 ctx = [ctx[1], c];
                 step
             };
-            cost += match unit.kind {
+            let kana_before = kana_seen;
+            let step = match read.kind.clone() {
                 UnitKind::Kana(kana) => {
                     kana_seen += kana.chars().count();
                     let symbol = if kana.chars().all(|c| kana_class(c) == '#') {
@@ -1350,7 +1393,23 @@ impl MixedModel {
                     -odds.max(f64::MIN_POSITIVE).ln() + if small { p.pending_small } else { 0.0 }
                 }
             };
-            out.push((unit.end, cost, self.tables.kana_cost(ctx[0], ctx[1], '@')));
+            cost += step;
+            to_latin = self.tables.kana_cost(ctx[0], ctx[1], '@');
+            let by_ctx_alone = match read.kind {
+                UnitKind::Kana(_) => true,
+                UnitKind::Pending => !fin,
+                UnitKind::Char(_) => false,
+            };
+            if by_ctx_alone {
+                seen[from + pos].push(KanaStep {
+                    ctx: before,
+                    cost: step,
+                    after: ctx,
+                    to_latin,
+                    kana: kana_seen - kana_before,
+                });
+            }
+            out.push((unit.end, cost, to_latin));
             pos = unit.end;
         }
         out
@@ -1678,6 +1737,33 @@ impl MixedModel {
             english_punctuation(&chars, &mut spans, before.unwrap_or(""));
         }
         (chars, spans)
+    }
+}
+
+struct RomajiCosts {
+    chars: Vec<char>,
+    fin: bool,
+    units: Vec<RomajiUnit>,
+    seen: Vec<Vec<KanaStep>>,
+}
+
+struct KanaStep {
+    ctx: [char; 2],
+    cost: f64,
+    after: [char; 2],
+    to_latin: f64,
+    kana: usize,
+}
+
+impl RomajiCosts {
+    fn new(chars: &[char], fin: bool) -> Self {
+        let romaji = Romaji::new(chars, fin);
+        Self {
+            chars: chars.to_vec(),
+            fin,
+            units: (0..chars.len()).map(|i| romaji.unit_at(i)).collect(),
+            seen: (0..chars.len()).map(|_| Vec::new()).collect(),
+        }
     }
 }
 
@@ -2684,7 +2770,8 @@ pub(crate) mod tests {
     fn a_sentence_after_another_starts_over() {
         let m = model();
         let cost = |s: &str| {
-            m.ja_costs(&s.chars().collect::<Vec<_>>(), true, true, ['^', '^'])
+            let chars: Vec<char> = s.chars().collect();
+            m.ja_costs(&mut RomajiCosts::new(&chars, true), 0, true, ['^', '^'])
                 .last()
                 .unwrap()
                 .1
@@ -2712,7 +2799,8 @@ pub(crate) mod tests {
     fn kana_after_an_english_word_read_on_from_it() {
         let m = model();
         let cost = |s: &str, ctx: [char; 2]| {
-            m.ja_costs(&s.chars().collect::<Vec<_>>(), true, true, ctx)
+            let chars: Vec<char> = s.chars().collect();
+            m.ja_costs(&mut RomajiCosts::new(&chars, true), 0, true, ctx)
                 .last()
                 .unwrap()
                 .1

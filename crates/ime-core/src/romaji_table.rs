@@ -125,72 +125,64 @@ impl RomajiTable {
 
     /// `chars` read with the table, as `composing_text::romaji_units`.
     pub(crate) fn units(&self, chars: &[char], flush: bool) -> Vec<RomajiUnit> {
-        let chars: Vec<char> = if self.case_sensitive {
+        let chars = self.folded(chars);
+        let mut units = Vec::new();
+        let mut i = 0;
+        while i < chars.len() {
+            let unit = self.unit_at(&chars, i, flush);
+            i = unit.end;
+            units.push(unit);
+        }
+        units
+    }
+
+    pub(crate) fn folded(&self, chars: &[char]) -> Vec<char> {
+        if self.case_sensitive {
             chars.to_vec()
         } else {
             chars.iter().map(|c| c.to_ascii_lowercase()).collect()
-        };
+        }
+    }
+
+    pub(crate) fn unit_at(&self, chars: &[char], i: usize, flush: bool) -> RomajiUnit {
         let n = chars.len();
-        let key = |a: usize, b: usize| -> String { chars[a..b].iter().collect() };
-        let mut units = Vec::new();
-        let mut i = 0;
-        while i < n {
-            // the longest run from `i` that is an input or the start of one
-            let mut reach = 0;
-            for len in 1..=self.max_len.min(n - i) {
-                let k = key(i, i + len);
-                if self.rules.contains_key(&k) || self.prefixes.contains(&k) {
-                    reach = len;
-                } else {
-                    break;
-                }
+        let key = |b: usize| -> String { chars[i..b].iter().collect() };
+        let unit = |end: usize, kind: UnitKind| RomajiUnit {
+            start: i,
+            end,
+            kind,
+        };
+        // the longest run from `i` that is an input or the start of one
+        let mut reach = 0;
+        for len in 1..=self.max_len.min(n - i) {
+            let k = key(i + len);
+            if self.rules.contains_key(&k) || self.prefixes.contains(&k) {
+                reach = len;
+            } else {
+                break;
             }
-            if reach == 0 {
-                units.push(RomajiUnit {
-                    start: i,
-                    end: i + 1,
-                    kind: UnitKind::Char(chars[i]),
-                });
-                i += 1;
-                continue;
-            }
-            let rest = key(i, n);
-            if i + reach == n
-                && self.prefixes.contains(&rest)
+        }
+        if reach == 0 {
+            return unit(i + 1, UnitKind::Char(chars[i]));
+        }
+        if i + reach == n {
+            let rest = key(n);
+            if self.prefixes.contains(&rest)
                 && !((flush || self.shown_while_pending.contains(&rest))
                     && self.rules.contains_key(&rest))
             {
-                units.push(RomajiUnit {
-                    start: i,
-                    end: n,
-                    kind: UnitKind::Pending,
-                });
-                break;
-            }
-            let best = (1..=reach)
-                .rev()
-                .find_map(|len| self.rules.get(&key(i, i + len)).map(|r| (len, r)));
-            match best {
-                Some((len, (out, again))) => {
-                    let used = len - *again;
-                    units.push(RomajiUnit {
-                        start: i,
-                        end: i + used,
-                        kind: UnitKind::Kana(Cow::Owned(out.clone())),
-                    });
-                    i += used;
-                }
-                None => {
-                    units.push(RomajiUnit {
-                        start: i,
-                        end: i + 1,
-                        kind: UnitKind::Char(chars[i]),
-                    });
-                    i += 1;
-                }
+                return unit(n, UnitKind::Pending);
             }
         }
-        units
+        let best = (1..=reach)
+            .rev()
+            .find_map(|len| self.rules.get(&key(i + len)).map(|r| (len, r)));
+        match best {
+            Some((len, (out, again))) => {
+                unit(i + len - *again, UnitKind::Kana(Cow::Owned(out.clone())))
+            }
+            None => unit(i + 1, UnitKind::Char(chars[i])),
+        }
     }
 
     /// The kana `pending` may still become: the first of each rule it starts.

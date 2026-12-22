@@ -89,16 +89,6 @@ pub(crate) fn anchor_matches(s: char, r: char) -> bool {
 /// plus one, times of the other plus one): longer ones are not aligned.
 const MAX_CELLS: usize = 1 << 22;
 
-/// Whether the surface from char `i` on fits the reading from char `j` on,
-/// for every (i, j), filled from the end (a table, not a recursion: a long
-/// text ran the host app out of stack); and for a free run starting at
-/// (i, j), the reading end it takes, the shortest that fits.
-struct Aligner {
-    width: usize,
-    ok: Vec<bool>,
-    choice: Vec<usize>,
-}
-
 /// For each surface char, whether it is a letter or digit typed in the
 /// reading (`to_half` of it the same char there): each one matched to the
 /// next such char of the reading, in order; `None` when none is.
@@ -116,60 +106,6 @@ fn literals(s: &[char], r: &[char]) -> Option<Vec<bool>> {
         }
     }
     out.contains(&true).then_some(out)
-}
-
-impl Aligner {
-    /// `lit`: the surface chars that are their reading char as typed
-    /// (`literals`), anchors rather than free.
-    fn new(s: &[char], r: &[char], lit: &[bool]) -> Option<Self> {
-        let width = r.len() + 1;
-        let cells = (s.len() + 1).checked_mul(width)?;
-        if cells > MAX_CELLS {
-            return None;
-        }
-        let mut a = Aligner {
-            width,
-            ok: vec![false; cells],
-            choice: vec![0; cells],
-        };
-        a.ok[s.len() * width + r.len()] = true;
-        let free = |i: usize| is_free(s[i]) && !lit[i];
-        // where the free run at each char ends
-        let mut run_end = vec![s.len(); s.len() + 1];
-        for i in (0..s.len()).rev() {
-            run_end[i] = if free(i) { run_end[i + 1] } else { i };
-        }
-        for i in (0..s.len()).rev() {
-            // only a free run's start is asked about
-            if free(i) && i > 0 && free(i - 1) {
-                continue;
-            }
-            for j in 0..=r.len() {
-                let at = a.idx(i, j);
-                if lit[i] {
-                    a.ok[at] = j < r.len()
-                        && crate::postprocess::to_half(s[i]) == r[j]
-                        && a.ok[a.idx(i + 1, j + 1)];
-                } else if !free(i) {
-                    a.ok[at] =
-                        j < r.len() && anchor_matches(s[i], r[j]) && a.ok[a.idx(i + 1, j + 1)];
-                } else {
-                    let k = run_end[i];
-                    let max = r.len().min(j + MAX_READING_PER_CHAR * (k - i));
-                    // Shortest reading first.
-                    if let Some(l) = (j + 1..=max).find(|&l| a.ok[a.idx(k, l)]) {
-                        a.ok[at] = true;
-                        a.choice[at] = l;
-                    }
-                }
-            }
-        }
-        Some(a)
-    }
-
-    fn idx(&self, i: usize, j: usize) -> usize {
-        i * self.width + j
-    }
 }
 
 /// The reading range of every surface char (a free run's chars share the
@@ -206,27 +142,81 @@ pub(crate) fn typed_chars(s: &[char], r: &[char]) -> Option<Vec<Option<usize>>> 
 
 /// `align`, the chars `lit` says as their reading chars.
 fn align_with(s: &[char], r: &[char], lit: &[bool]) -> Option<Vec<(usize, usize)>> {
-    let a = Aligner::new(s, r, lit)?;
-    if !a.ok[0] {
+    let width = r.len() + 1;
+    let cells = (s.len() + 1).checked_mul(width)?;
+    if cells > MAX_CELLS {
         return None;
     }
-    let free = |i: usize| is_free(s[i]) && !lit[i];
-    let mut out = Vec::with_capacity(s.len());
+    let free: Vec<bool> = s
+        .iter()
+        .zip(lit)
+        .map(|(&c, &lit)| !lit && is_free(c))
+        .collect();
+    let matches = |i: usize, j: usize| {
+        if lit[i] {
+            crate::postprocess::to_half(s[i]) == r[j]
+        } else {
+            anchor_matches(s[i], r[j])
+        }
+    };
+    let mut tried = vec![false; cells];
+    let mut runs: Vec<FreeRun> = Vec::new();
     let (mut i, mut j) = (0, 0);
-    while i < s.len() {
-        if !free(i) {
-            out.push((j, j + 1));
+    loop {
+        while i < s.len() && !free[i] && j < r.len() && matches(i, j) {
             i += 1;
             j += 1;
-        } else {
-            let k = (i..s.len()).find(|&k| !free(k)).unwrap_or(s.len());
-            let l = a.choice[a.idx(i, j)];
-            out.extend(std::iter::repeat_n((j, l), k - i));
-            i = k;
-            j = l;
         }
+        if i == s.len() && j == r.len() {
+            break;
+        }
+        if i < s.len() && free[i] {
+            let end = (i..s.len()).find(|&k| !free[k]).unwrap_or(s.len());
+            runs.push(FreeRun {
+                start: i,
+                end,
+                from: j,
+                to: j,
+            });
+        }
+        (i, j) = loop {
+            let run = runs.last_mut()?;
+            let max = r
+                .len()
+                .min(run.from + MAX_READING_PER_CHAR * (run.end - run.start));
+            if run.to >= max {
+                runs.pop();
+                continue;
+            }
+            run.to += 1;
+            let seen = &mut tried[run.end * width + run.to];
+            if !std::mem::replace(seen, true) {
+                break (run.end, run.to);
+            }
+        };
+    }
+    let mut out = Vec::with_capacity(s.len());
+    let mut j = 0;
+    for run in &runs {
+        while out.len() < run.start {
+            out.push((j, j + 1));
+            j += 1;
+        }
+        out.resize(run.end, (run.from, run.to));
+        j = run.to;
+    }
+    while out.len() < s.len() {
+        out.push((j, j + 1));
+        j += 1;
     }
     Some(out)
+}
+
+struct FreeRun {
+    start: usize,
+    end: usize,
+    from: usize,
+    to: usize,
 }
 
 #[cfg(test)]
@@ -263,6 +253,31 @@ mod tests {
         // a digit the model wrote for kana is no typed one: 2 for に
         let r: Vec<char> = "にこと2こ".chars().collect();
         assert!(align(&"2個と2個".chars().collect::<Vec<_>>(), &r).is_some());
+    }
+
+    #[test]
+    fn a_run_takes_the_shortest_reading_that_lets_the_rest_fit() {
+        let ranges = |s: &str, r: &str| {
+            align(
+                &s.chars().collect::<Vec<_>>(),
+                &r.chars().collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            ranges("母の木の実", "ははのきのみ").unwrap(),
+            [(0, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+        );
+        assert_eq!(
+            ranges("野の花", "ののはな").unwrap(),
+            [(0, 1), (1, 2), (2, 4)]
+        );
+        assert_eq!(
+            ranges("物の野の", "もののののの").unwrap(),
+            [(0, 1), (1, 2), (2, 5), (5, 6)]
+        );
+        assert_eq!(ranges("木の実", "きのみのはなしです"), None);
+        assert_eq!(ranges("", "").unwrap(), []);
+        assert_eq!(ranges("", "あ"), None);
     }
 
     #[test]

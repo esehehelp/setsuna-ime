@@ -489,67 +489,70 @@ fn reads_numbers(s: &[char], r: &[char]) -> bool {
         Digit,
         Free,
     }
-    let kind = |c: char| match c {
-        c if !is_free(c) => Kind::Anchor,
-        c if c.is_ascii_digit() => Kind::Digit,
-        _ => Kind::Free,
-    };
+    let kinds: Vec<Kind> = s
+        .iter()
+        .map(|&c| match c {
+            c if !is_free(c) => Kind::Anchor,
+            c if c.is_ascii_digit() => Kind::Digit,
+            _ => Kind::Free,
+        })
+        .collect();
     let width = r.len() + 1;
-    let at = |i: usize, j: usize| i * width + j;
-    let mut ok = vec![false; (s.len() + 1) * width];
-    ok[at(s.len(), r.len())] = true;
-    // where the run of digits, or of other free chars, at each char ends
-    let mut run_end = vec![s.len(); s.len() + 1];
-    for i in (0..s.len()).rev() {
-        run_end[i] =
-            if kind(s[i]) != Kind::Anchor && s.get(i + 1).is_some_and(|&c| kind(c) == kind(s[i])) {
-                run_end[i + 1]
-            } else {
-                i + 1
-            };
-    }
+    let mut seen = vec![false; (s.len() + 1) * width];
+    let mut todo = vec![(0, 0)];
     let latin = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_alphabetic());
-    for i in (0..s.len()).rev() {
-        let k = run_end[i];
-        if kind(s[i]) != Kind::Anchor && i > 0 && kind(s[i - 1]) == kind(s[i]) {
+    while let Some((mut i, mut j)) = todo.pop() {
+        while i < s.len() && kinds[i] == Kind::Anchor && j < r.len() && anchor_matches(s[i], r[j]) {
+            i += 1;
+            j += 1;
+        }
+        if i == s.len() {
+            if j == r.len() {
+                return true;
+            }
             continue;
         }
-        for j in 0..=r.len() {
-            ok[at(i, j)] = match kind(s[i]) {
-                Kind::Anchor => j < r.len() && anchor_matches(s[i], r[j]) && ok[at(i + 1, j + 1)],
-                Kind::Digit => {
-                    let digits: String = s[i..k].iter().collect();
-                    let n = k - i;
-                    let typed = r.get(j..j + n).is_some_and(|t| t == &s[i..k]);
-                    if typed && ok[at(k, j + n)] {
-                        true
-                    } else if latin(i.checked_sub(1).and_then(|b| s.get(b))) || latin(s.get(k)) {
-                        // a name (MI6, えむあいしっくす): read as it may be
-                        (j + 1..=r.len().min(j + 4 * n)).any(|l| ok[at(k, l)])
-                    } else {
-                        let follower = s.get(k).copied();
-                        crate::numbers::reading_ends(&digits, r, j).into_iter().any(
-                            |(end, said)| {
-                                let fits = match said {
-                                    crate::numbers::Said::Alone => true,
-                                    crate::numbers::Said::BeforeCounter(next) => {
-                                        follower.is_some_and(|f| {
-                                            !matches!(f, '\u{3041}'..='\u{3096}')
-                                                || "かこつ".contains(f)
-                                        }) && (next.is_empty()
-                                            || r.get(end).is_some_and(|c| next.contains(*c)))
-                                    }
-                                };
-                                fits && end <= r.len() && ok[at(k, end)]
-                            },
-                        )
+        if kinds[i] == Kind::Anchor {
+            continue;
+        }
+        let k = (i..s.len())
+            .find(|&k| kinds[k] != kinds[i])
+            .unwrap_or(s.len());
+        let n = k - i;
+        let mut go = |l: usize| {
+            if !std::mem::replace(&mut seen[k * width + l], true) {
+                todo.push((k, l));
+            }
+        };
+        if kinds[i] == Kind::Free {
+            (j + 1..=r.len().min(j + 4 * n)).for_each(go);
+            continue;
+        }
+        if latin(i.checked_sub(1).and_then(|b| s.get(b))) || latin(s.get(k)) {
+            // a name (MI6, えむあいしっくす): read as it may be
+            (j + 1..=r.len().min(j + 4 * n)).for_each(&mut go);
+        } else {
+            let digits: String = s[i..k].iter().collect();
+            let follower = s.get(k).copied();
+            for (end, said) in crate::numbers::reading_ends(&digits, r, j) {
+                let fits = match said {
+                    crate::numbers::Said::Alone => true,
+                    crate::numbers::Said::BeforeCounter(next) => {
+                        follower.is_some_and(|f| {
+                            !matches!(f, '\u{3041}'..='\u{3096}') || "かこつ".contains(f)
+                        }) && (next.is_empty() || r.get(end).is_some_and(|c| next.contains(*c)))
                     }
+                };
+                if fits && end <= r.len() {
+                    go(end);
                 }
-                Kind::Free => (j + 1..=r.len().min(j + 4 * (k - i))).any(|l| ok[at(k, l)]),
-            };
+            }
+        }
+        if r.get(j..j + n).is_some_and(|t| t == &s[i..k]) {
+            go(j + n);
         }
     }
-    ok[0]
+    false
 }
 
 /// Drop the candidates of kana alone with a katakana char between hiragana

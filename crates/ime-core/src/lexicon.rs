@@ -202,6 +202,60 @@ impl Entry<'_> {
     }
 }
 
+#[derive(Clone)]
+struct Arrival {
+    cost: f32,
+    hash: u64,
+    text: usize,
+    piece: usize,
+    rid: u16,
+}
+
+struct Text {
+    text: String,
+    hash: u64,
+    shift: u64,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl Text {
+    const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    fn new(text: &str) -> Self {
+        let (hash, shift) = text.bytes().fold((0u64, 1u64), |(hash, shift), b| {
+            (
+                hash.wrapping_mul(Self::BASE).wrapping_add(u64::from(b) + 1),
+                shift.wrapping_mul(Self::BASE),
+            )
+        });
+        Self {
+            text: text.to_string(),
+            hash,
+            shift,
+        }
+    }
+
+    fn hash_with(&self, piece: &Text) -> u64 {
+        self.hash.wrapping_mul(piece.shift).wrapping_add(piece.hash)
+    }
+
+    fn followed_by(&self, piece: &Text) -> Self {
+        let mut text = String::with_capacity(self.text.len() + piece.text.len());
+        text.push_str(&self.text);
+        text.push_str(&piece.text);
+        Self {
+            text,
+            hash: self.hash_with(piece),
+            shift: self.shift.wrapping_mul(piece.shift),
+        }
+    }
+}
+
 static NEXT_LEXICON_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Lexicon {
@@ -557,30 +611,51 @@ impl Lexicon {
         let r: Vec<(usize, char)> = reading.char_indices().collect();
         let m = r.len();
         let byte = |j: usize| r.get(j).map_or(reading.len(), |&(b, _)| b);
-        // paths ending at each reading position: (cost, surface, right id)
-        let mut paths: Vec<Vec<(f32, String, u16)>> = vec![Vec::new(); m + 1];
-        paths[0].push((0.0, String::new(), BOS));
+        let mut texts: Vec<Text> = vec![Text::default()];
+        let mut pieces: Vec<Text> = vec![Text::default()];
+        let mut paths: Vec<Vec<Arrival>> = vec![Vec::new(); m + 1];
+        paths[0].push(Arrival {
+            cost: 0.0,
+            hash: 0,
+            text: 0,
+            piece: 0,
+            rid: BOS,
+        });
         for j in 0..m {
             if paths[j].is_empty() {
                 continue;
             }
             // the `BEAM` cheapest surfaces, each ending in its `FORMS`
             // cheapest right ids
-            paths[j].sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut kept: HashMap<String, Vec<u16>> = HashMap::new();
-            paths[j].retain(|p| {
+            let mut arrived = std::mem::take(&mut paths[j]);
+            arrived.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+            let mut kept: Vec<(usize, Vec<u16>)> = Vec::new();
+            let mut here: Vec<(f32, usize, u16)> = Vec::new();
+            for p in &arrived {
+                let (before, piece) = (&texts[p.text], &pieces[p.piece]);
+                let same = |t: &Text| {
+                    t.hash == p.hash
+                        && t.text
+                            .strip_prefix(before.text.as_str())
+                            .is_some_and(|rest| rest == piece.text)
+                };
                 let full = kept.len() == beam;
-                match kept.get_mut(&p.1) {
-                    Some(rids) if rids.len() < FORMS && !rids.contains(&p.2) => rids.push(p.2),
-                    None if !full => {
-                        kept.insert(p.1.clone(), vec![p.2]);
+                match kept.iter_mut().find(|(t, _)| same(&texts[*t])) {
+                    Some((t, rids)) if rids.len() < FORMS && !rids.contains(&p.rid) => {
+                        rids.push(p.rid);
+                        here.push((p.cost, *t, p.rid));
                     }
-                    _ => return false,
+                    None if !full => {
+                        let whole = before.followed_by(piece);
+                        kept.push((texts.len(), vec![p.rid]));
+                        here.push((p.cost, texts.len(), p.rid));
+                        texts.push(whole);
+                    }
+                    _ => {}
                 }
-                true
-            });
+            }
             // (to, surface, cost, lid, rid)
-            let mut steps: Vec<(usize, String, f32, u16, u16)> = Vec::new();
+            let mut steps: Vec<(usize, usize, f32, u16, u16)> = Vec::new();
             let mut per: (usize, Vec<String>) = (usize::MAX, Vec::new());
             self.reading_prefixes(&reading[byte(j)..], |len, surface, e| {
                 // each reading's cheapest few surfaces
@@ -607,9 +682,10 @@ impl Lexicon {
                         let mut it = surface.chars();
                         matches!((it.next(), it.next()), (Some(k), None) if crate::reading_align::is_kanji(k))
                     };
+                pieces.push(Text::new(surface));
                 steps.push((
                     j + chars,
-                    surface.to_string(),
+                    pieces.len() - 1,
                     e.cost + e.ending(last) + if lone { LONE_KANJI } else { 0.0 },
                     e.lid,
                     e.rid,
@@ -618,22 +694,35 @@ impl Lexicon {
             let c = r[j].1;
             if !(words_only && is_kana(c)) {
                 let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
-                let piece = &reading[byte(j)..byte(j + 1)];
-                steps.push((j + 1, piece.to_string(), typed, NO_ID, NO_ID));
+                pieces.push(Text::new(&reading[byte(j)..byte(j + 1)]));
+                steps.push((j + 1, pieces.len() - 1, typed, NO_ID, NO_ID));
             }
-            let here = std::mem::take(&mut paths[j]);
-            for (cost, surface, rid) in &here {
-                for (to, piece, c, lid, next) in &steps {
-                    let (to, c, lid, next) = (*to, *c, *lid, *next);
-                    let c = cost + self.connection(*rid, lid) + c;
-                    paths[to].push((c, format!("{surface}{piece}"), next));
+            let mut joins: Vec<(u16, Vec<f32>)> = Vec::new();
+            for &(cost, text, rid) in &here {
+                let at = joins.iter().position(|(r, _)| *r == rid);
+                let at = at.unwrap_or_else(|| {
+                    let from = steps.iter().map(|s| self.connection(rid, s.3));
+                    joins.push((rid, from.collect()));
+                    joins.len() - 1
+                });
+                for (&(to, piece, c, _, next), join) in steps.iter().zip(&joins[at].1) {
+                    paths[to].push(Arrival {
+                        cost: cost + join + c,
+                        hash: texts[text].hash_with(&pieces[piece]),
+                        text,
+                        piece,
+                        rid: next,
+                    });
                 }
             }
         }
-        let mut done = std::mem::take(&mut paths[m]);
+        let mut done: Vec<(f32, String)> = std::mem::take(&mut paths[m])
+            .iter()
+            .map(|p| (p.cost, texts[p.text].followed_by(&pieces[p.piece]).text))
+            .collect();
         done.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut out: Vec<(String, f32)> = Vec::new();
-        for (cost, surface, _) in done {
+        for (cost, surface) in done {
             if out.len() == n {
                 break;
             }
@@ -1055,16 +1144,21 @@ impl Lexicon {
         const START: u8 = u8::MAX;
         const TYPED: u8 = u8::MAX - 1;
         type Step = (u16, f32, (usize, usize), u8);
-        let mut best: Vec<Vec<Step>> = vec![Vec::new(); (n + 1) * (m + 1)];
-        let idx = |i: usize, j: usize| i * (m + 1) + j;
-        best[idx(0, 0)].push((BOS, 0.0, (0, 0), START));
-        let relax = |v: &mut Vec<Step>, rid: u16, c: f32, p: (usize, usize), k: u8| match v
-            .iter_mut()
-            .find(|x| x.0 == rid)
-        {
-            Some(x) if c < x.1 => (x.1, x.2, x.3) = (c, p, k),
-            Some(_) => {}
-            None => v.push((rid, c, p, k)),
+        let mut best: Vec<Vec<(usize, Vec<Step>)>> = vec![Vec::new(); n + 1];
+        best[0].push((0, vec![(BOS, 0.0, (0, 0), START)]));
+        let relax = |row: &mut Vec<(usize, Vec<Step>)>,
+                     j: usize,
+                     (rid, c, p, k): (u16, f32, (usize, usize), u8)| {
+            let at = row.iter().position(|(x, _)| *x == j).unwrap_or_else(|| {
+                row.push((j, Vec::new()));
+                row.len() - 1
+            });
+            let v = &mut row[at].1;
+            match v.iter_mut().find(|x| x.0 == rid) {
+                Some(x) if c < x.1 => (x.1, x.2, x.3) = (c, p, k),
+                Some(_) => {}
+                None => v.push((rid, c, p, k)),
+            }
         };
         let cheapest = |v: &[Step]| {
             v.iter()
@@ -1075,12 +1169,10 @@ impl Lexicon {
                 )
         };
         for i in 0..n {
-            for j in 0..=m {
-                // what leaves (i, j) arrives further on in the surface
-                let here = std::mem::take(&mut best[idx(i, j)]);
-                if here.is_empty() {
-                    continue;
-                }
+            // what leaves (i, j) arrives further on in the surface
+            let mut row = std::mem::take(&mut best[i]);
+            row.sort_by_key(|(j, _)| *j);
+            for (j, here) in row {
                 let (plain, (pieces, breaks)) = cheapest(&here);
                 let head: String = r[j.saturating_sub(1)..j].iter().collect();
                 for (chars, wr, e) in &words[i] {
@@ -1124,7 +1216,7 @@ impl Lexicon {
                                 && matches!(after, Some("part" | "aux"));
                             let c = c + self.connection(rid, e.lid) + own;
                             let shape = (p + counted + lone, b + usize::from(broke));
-                            relax(&mut best[idx(i2, j2)], e.rid, c, shape, e.class);
+                            relax(&mut best[i2], j2, (e.rid, c, shape, e.class));
                         }
                     }
                 }
@@ -1134,13 +1226,8 @@ impl Lexicon {
                     if rc.is_some_and(|rc| to_hira(c) == rc) {
                         let lone = n > 1 && lone_katakana(&surface[at(i)..at(i + 1)]);
                         let shape = (pieces + 1 + usize::from(lone), breaks);
-                        relax(
-                            &mut best[idx(i + 1, j + 1)],
-                            NO_ID,
-                            plain + KANA_COST,
-                            shape,
-                            TYPED,
-                        );
+                        let step = (NO_ID, plain + KANA_COST, shape, TYPED);
+                        relax(&mut best[i + 1], j + 1, step);
                     }
                     continue;
                 }
@@ -1149,29 +1236,20 @@ impl Lexicon {
                         && rc.is_some_and(|rc| !rc.is_alphanumeric() && !is_kana(rc)))
                 {
                     let shape = (pieces + usize::from(c.is_alphabetic()), breaks);
-                    relax(
-                        &mut best[idx(i + 1, j + 1)],
-                        NO_ID,
-                        plain + TYPED_COST,
-                        shape,
-                        TYPED,
-                    );
+                    let step = (NO_ID, plain + TYPED_COST, shape, TYPED);
+                    relax(&mut best[i + 1], j + 1, step);
                 }
                 if c.is_alphanumeric() {
                     for k in 1..=4.min(m - j) {
                         let shape = (pieces + 1, breaks);
-                        relax(
-                            &mut best[idx(i + 1, j + k)],
-                            NO_ID,
-                            plain + UNKNOWN_COST,
-                            shape,
-                            TYPED,
-                        );
+                        let step = (NO_ID, plain + UNKNOWN_COST, shape, TYPED);
+                        relax(&mut best[i + 1], j + k, step);
                     }
                 }
             }
         }
-        let (total, (pieces, breaks)) = cheapest(&best[idx(n, m)]);
+        let whole = best[n].iter().find(|(j, _)| *j == m)?;
+        let (total, (pieces, breaks)) = cheapest(&whole.1);
         total.is_finite().then_some((total, pieces, breaks))
     }
 
