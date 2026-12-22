@@ -203,6 +203,7 @@ impl Session {
     /// old one, as on Windows.
     pub fn configure_with(&mut self, cfg: &Config, client: Option<Box<dyn EngineClient>>) {
         crate::diagnostics::set_log_typed_text(cfg.diagnostics.log_typed_text);
+        let (learning, predictor) = self.bridge.take_history();
         match client {
             Some(client) => {
                 let mode = self.bridge.input_mode();
@@ -211,13 +212,18 @@ impl Session {
             }
             None => self.bridge.reset_preserving_client(&cfg.frontend),
         }
-        self.bridge.set_learning(Learning::open(&cfg.learning));
+        self.bridge
+            .set_learning(Learning::open_again(learning, &cfg.learning));
         self.bridge.set_lexicon(&cfg.lexicon);
         self.bridge.set_hidden(crate::hidden::Hidden::open());
         self.bridge.set_pinned(crate::pinned::Pinned::open());
         self.bridge.set_saves_settings(true);
         self.bridge.use_user_dictionary_file();
-        self.bridge.open_predictor(&cfg.frontend);
+        self.bridge.set_predictor(if cfg.frontend.prediction {
+            crate::predict::Predictor::open_again(predictor)
+        } else {
+            None
+        });
         self.bridge
             .set_candidate_paging(cfg.ui.candidate_window.page(), true);
         self.bridge.set_live_conversion(live_conversion(cfg));

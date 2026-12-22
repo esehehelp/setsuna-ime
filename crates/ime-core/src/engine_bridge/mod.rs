@@ -925,6 +925,14 @@ impl EngineBridge {
         .min()
     }
 
+    pub(crate) fn take_history(&mut self) -> (Option<Learning>, Option<crate::predict::Predictor>) {
+        let predictor = self.predictor.take();
+        (
+            self.learning.take(),
+            predictor.map(std::cell::RefCell::into_inner),
+        )
+    }
+
     /// Predict from `predictor` (`None`: no prediction).
     pub fn set_predictor(&mut self, predictor: Option<crate::predict::Predictor>) {
         self.predictor = predictor.map(std::cell::RefCell::new);

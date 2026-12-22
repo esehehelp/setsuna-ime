@@ -128,6 +128,11 @@ impl Predictor {
         crate::config::Config::prediction_path().map(Self::at)
     }
 
+    pub fn open_again(before: Option<Self>) -> Option<Self> {
+        let new = Self::open()?;
+        Some(before.filter(|b| b.path == new.path).unwrap_or(new))
+    }
+
     /// The predictions stored at `path` (which need not exist yet).
     pub fn at(path: PathBuf) -> Self {
         Self {

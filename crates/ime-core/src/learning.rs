@@ -246,6 +246,18 @@ impl Learning {
         }
     }
 
+    pub fn open_again(before: Option<Self>, cfg: &LearningCfg) -> Option<Self> {
+        let new = Self::open(cfg)?;
+        Some(before.filter(|b| b.reads_as(&new)).unwrap_or(new))
+    }
+
+    fn reads_as(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.strength == other.strength
+            && self.threshold == other.threshold
+            && self.use_words == other.use_words
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -919,6 +931,28 @@ mod tests {
 
     fn list(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn opened_again_as_it_was_it_is_not_read_again() {
+        let cfg = LearningCfg::default();
+        let Some(mut read) = Learning::open(&cfg) else {
+            return;
+        };
+        read.offset = 7;
+        let kept = Learning::open_again(Some(read), &cfg).unwrap();
+        assert_eq!(kept.offset, 7);
+        let stronger = LearningCfg {
+            strength: 2.0,
+            ..cfg.clone()
+        };
+        let new = Learning::open_again(Some(kept), &stronger).unwrap();
+        assert_eq!((new.offset, new.strength), (0, 2.0));
+        let off = LearningCfg {
+            enabled: false,
+            ..cfg
+        };
+        assert!(Learning::open_again(Some(new), &off).is_none());
     }
 
     #[test]

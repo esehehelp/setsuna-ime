@@ -1054,6 +1054,18 @@ impl ComposingText {
         kept.then_some((start, end))
     }
 
+    fn word_at_cursor(&self) -> (usize, String, usize) {
+        let Some((start, end)) = self.english_word_around(self.cursor) else {
+            return (self.cursor, String::new(), self.cursor);
+        };
+        let word = self
+            .with_cased_mixed(&self.raw, false, |chars, _| {
+                chars[start..end].iter().collect()
+            })
+            .unwrap_or_default();
+        (start, word, end)
+    }
+
     /// Preedit text = converted raw text plus its pending romaji tail.
     pub fn preedit(&self) -> String {
         if self.ascii_mode_active {
@@ -1066,16 +1078,21 @@ impl ComposingText {
         if self.cursor == self.raw.chars().count() {
             return format!("{}{}", self.format_for_mode(&self.hiragana), self.pending);
         }
-        let byte_pos = byte_pos_for_char(&self.raw, self.cursor_cut());
-        let left = self.convert(&self.raw[..byte_pos], false);
-        let right = self.convert(&self.raw[byte_pos..], false);
+        let (start, word, end) = self.word_at_cursor();
+        let left = self.convert(&self.raw[..byte_pos_for_char(&self.raw, start)], false);
+        let right = self.convert(&self.raw[byte_pos_for_char(&self.raw, end)..], false);
         let left_text = self.format_for_mode(&left.text);
         let right_text = self.format_for_mode(&right.text);
         let mut out = String::with_capacity(
-            left_text.len() + left.pending.len() + right_text.len() + right.pending.len(),
+            left_text.len()
+                + left.pending.len()
+                + word.len()
+                + right_text.len()
+                + right.pending.len(),
         );
         out.push_str(&left_text);
         out.push_str(&left.pending);
+        out.push_str(&word);
         out.push_str(&right_text);
         out.push_str(&right.pending);
         out
@@ -2302,6 +2319,35 @@ mod tests {
         assert_eq!(c.preedit(), "Ｔｏｋｙｏ");
         c.set_mode(InputMode::HalfAlnum);
         assert_eq!(c.preedit(), "Tokyo");
+    }
+
+    #[test]
+    fn a_word_the_caret_is_in_shows_as_the_whole_text_reads_it() {
+        let model = Arc::new(crate::mixed::tests::model());
+        let typed = |keys: &str| {
+            let mut c = ComposingText::new();
+            c.set_mixed(
+                Some(model.clone()),
+                &crate::config::default_symbol_map(),
+                crate::mixed::Casing::default(),
+            );
+            keys.chars().for_each(|ch| c.input_char(ch));
+            c
+        };
+        for keys in ["kyouhagoogledesu", "moderukwlshorid", "ikikhitshirab"] {
+            let mut c = typed(keys);
+            for _ in 0..keys.len() {
+                c.move_cursor(-1);
+                let shown = c.preedit();
+                assert!(c.caret() <= shown.chars().count(), "{} {shown}", c.caret());
+                c.move_cursor(1);
+                c.move_cursor(-1);
+                assert_eq!(c.preedit(), shown, "{keys}");
+            }
+        }
+        let mut c = typed("kyouhagoogledesu");
+        (0..5).for_each(|_| c.move_cursor(-1));
+        assert_eq!((c.preedit().as_str(), c.caret()), ("きょうはgoogleです", 7));
     }
 
     #[test]

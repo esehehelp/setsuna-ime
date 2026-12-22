@@ -29,6 +29,10 @@ object Keysym {
     const val SPACE = 0x20
     const val YEN = 0xa5
     const val ZENKAKU_HANKAKU = 0xff2a
+    const val MUHENKAN = 0xff22
+    const val HENKAN = 0xff23
+    const val HIRAGANA_KATAKANA = 0xff27
+    const val EISU_TOGGLE = 0xff30
 
     /** A hardware key's keysym, 0 for one the IME has no use for. */
     fun of(event: KeyEvent): Int {
@@ -54,6 +58,10 @@ object Keysym {
             KeyEvent.KEYCODE_F11 -> return F11
             KeyEvent.KEYCODE_SPACE -> return SPACE
             KeyEvent.KEYCODE_ZENKAKU_HANKAKU -> return ZENKAKU_HANKAKU
+            KeyEvent.KEYCODE_MUHENKAN -> return MUHENKAN
+            KeyEvent.KEYCODE_HENKAN -> return HENKAN
+            KeyEvent.KEYCODE_KATAKANA_HIRAGANA -> return HIRAGANA_KATAKANA
+            KeyEvent.KEYCODE_EISU -> return EISU_TOGGLE
         }
         // the character without Ctrl / Alt / Meta: Ctrl+U is u with MOD_CTRL
         val meta = event.metaState and
