@@ -415,8 +415,24 @@ pub fn drop_misread_digits(reading: &str, candidates: Vec<String>) -> Vec<String
         .collect()
 }
 
+fn particle_after_count(s: &[char], reading: &[char]) -> bool {
+    let kana = |c: char| matches!(c, '\u{3041}'..='\u{3096}') && !"つかこず".contains(c);
+    reading.contains(&'に')
+        && (2..s.len()).any(|i| {
+            matches!(s[i], '2' | '二')
+                && COUNTERS.contains(s[i - 1])
+                && numeral(s[i - 2])
+                && s.get(i + 1).is_none_or(|&c| {
+                    kana(c) || is_symbol(c) && !s.get(i + 2).is_some_and(|&n| numeral(n))
+                })
+        })
+}
+
 fn misreads_digits(candidate: &str, reading: &[char], typed: bool) -> bool {
     let s: Vec<char> = candidate.chars().map(to_half).collect();
+    if particle_after_count(&s, reading) {
+        return true;
+    }
     if !s.iter().any(|c| c.is_ascii_digit()) {
         return false;
     }
@@ -754,7 +770,7 @@ fn kanji_numeral(c: char) -> bool {
     "〇一二三四五六七八九十百千万億兆".contains(c)
 }
 
-fn numeral(c: char) -> bool {
+pub(crate) fn numeral(c: char) -> bool {
     kanji_numeral(c) || c.is_ascii_digit() || ('０'..='９').contains(&c)
 }
 
@@ -826,6 +842,49 @@ pub fn digits_by_symbols(reading: &str, text: &str) -> String {
     out
 }
 
+fn mark_runs(s: &str) -> Vec<(char, usize, usize)> {
+    let mut runs: Vec<(char, usize, usize)> = Vec::new();
+    let mark = |c: char| is_symbol(c) && !c.is_whitespace();
+    for (i, c) in s.chars().enumerate().filter(|&(_, c)| mark(c)) {
+        let class = symbol_class(c);
+        match runs.last_mut() {
+            Some((of, start, n)) if *of == class && *start + *n == i => *n += 1,
+            _ => runs.push((class, i, 1)),
+        }
+    }
+    runs
+}
+
+fn restore_mark_runs(reading: &str, candidate: String) -> Option<String> {
+    let typed = mark_runs(reading);
+    if typed.iter().all(|&(_, _, n)| n < 2) || candidate.contains(['…', '‥']) {
+        return Some(candidate);
+    }
+    let runs = mark_runs(&candidate);
+    let chars: Vec<char> = candidate.chars().collect();
+    let len = reading.chars().count();
+    let same_place = |t: &(char, usize, usize), r: &(char, usize, usize)| {
+        t.0 == r.0 && (t.1 == 0) == (r.1 == 0) && (t.1 + t.2 == len) == (r.1 + r.2 == chars.len())
+    };
+    if typed.len() != runs.len() || !typed.iter().zip(&runs).all(|(t, r)| same_place(t, r)) {
+        let mut left = runs.iter();
+        let kept = typed
+            .iter()
+            .filter(|&&(_, _, n)| n > 1)
+            .all(|t| left.any(|r| t.2 == r.2 && same_place(t, r)));
+        return kept.then_some(candidate);
+    }
+    let mut out = String::with_capacity(candidate.len());
+    let mut at = 0;
+    for (&(_, _, want), &(_, start, n)) in typed.iter().zip(&runs) {
+        out.extend(&chars[at..start]);
+        out.extend(std::iter::repeat_n(chars[start], want));
+        at = start + n;
+    }
+    out.extend(&chars[at..]);
+    Some(out)
+}
+
 pub fn apply(
     reading: &str,
     candidates: Vec<String>,
@@ -836,6 +895,7 @@ pub fn apply(
     let mut seen = std::collections::HashSet::new();
     candidates
         .into_iter()
+        .filter_map(|c| restore_mark_runs(reading, c))
         .map(|c| keep_reading_in_parens(reading, &restore_width(reading, &c, width)))
         .map(|c| {
             if digits {
@@ -1102,6 +1162,64 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_marks_keeps_its_length() {
+        for (reading, raw, want) in [
+            (
+                "てすと、、、、、、、、",
+                "テスト、、、、、、、、、",
+                "テスト、、、、、、、、",
+            ),
+            (
+                "てすと、、、、、、、、",
+                "テスト、、、、、",
+                "テスト、、、、、、、、",
+            ),
+            (
+                "ええ、、、ね。。。。",
+                "ええ、、ね。。。。。",
+                "ええ、、、ね。。。。",
+            ),
+            ("ほんと！！！！", "本当!!!", "本当！！！！"),
+            ("・・・・ね", "・・・ね", "・・・・ね"),
+            ("てすと、、、", "テスト…", "テスト…"),
+            ("てすと、だよ。", "テスト、、だよ。", "テスト、、だよ。"),
+        ] {
+            assert_eq!(one(reading, raw, SymbolWidth::AsTyped), want, "{reading}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_that_loses_a_run_of_marks_is_dropped() {
+        let all = |reading: &str, raw: &[&str]| {
+            let raw = raw.iter().map(|s| s.to_string()).collect();
+            apply(reading, raw, SymbolWidth::AsTyped, "", false)
+        };
+        assert_eq!(
+            all(
+                "OK、、、、、、、、ね、、",
+                &["OK、、、、、、、、", "OK、、、、、、、ね、、", "OKね"]
+            ),
+            ["OK、、、、、、、、ね、、"]
+        );
+        assert_eq!(
+            all(
+                "ん、、、、ね",
+                &["ん、、、、、", "ん、、、、", "ん、、、ね"]
+            ),
+            ["ん、、、、ね"]
+        );
+        assert_eq!(
+            all("ん、、、、ね、", &["ん、、、、", "ん、、、、ね、"]),
+            ["ん、、、、ね、"]
+        );
+        assert_eq!(
+            all("「てすと」、、", &["『テスト』、、", "『テスト』"]),
+            ["『テスト』、、"]
+        );
+        assert_eq!(all("てすと、だよ", &["テストだよ"]), ["テストだよ"]);
+    }
+
+    #[test]
     fn candidates_that_move_a_sentence_end_are_dropped() {
         let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Shiran-v2 s7080's runners-up for a reading of two sentences
@@ -1275,6 +1393,23 @@ mod tests {
             misread("じゃっかんじゅうさんさい", &["若干13歳", "若干103歳"]),
             ["若干13歳"]
         );
+    }
+
+    #[test]
+    fn a_number_standing_for_the_particle_after_a_count_is_dropped() {
+        for (reading, cands, kept) in [
+            ("3がつ5にちに", vec!["3月5日に", "3月5日2", "3月5日二"], 1),
+            ("10じに", vec!["10時に", "10時2"], 1),
+            ("さんがつに、", vec!["三月に、", "3月2、", "三月二、"], 1),
+            ("いちばんにする", vec!["1番にする", "1番2する"], 1),
+            ("さんがつふつか", vec!["3月2日", "三月二日"], 2),
+            ("みっかふたつ", vec!["3日2つ", "三日二つ"], 2),
+            ("もんだいに", vec!["問題に", "問題2", "問題二"], 3),
+            ("いったいに", vec!["1対2", "一対二"], 2),
+            ("いちにちに、さんかい", vec!["1日2、3回", "一日二、三回"], 2),
+        ] {
+            assert_eq!(misread(reading, &cands), cands[..kept], "{reading}");
+        }
     }
 
     #[test]

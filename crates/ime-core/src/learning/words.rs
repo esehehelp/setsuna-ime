@@ -116,6 +116,24 @@ pub(super) fn derive(reading: &str, chosen: &str, rejected: &str) -> Vec<Word> {
     out
 }
 
+pub(super) fn counts_for_kana(shown: &str, other: &str) -> bool {
+    const SOUNDS: [&[char]; 5] = [&['に'], &['し'], &['ご'], &['く'], &['さ', 'ん']];
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    let numeral = |c: Option<&char>| c.is_some_and(|&c| crate::postprocess::numeral(c));
+    hunks(&a, &b).into_iter().any(|(a0, a1, b0, b1)| {
+        SOUNDS.iter().any(|sound| {
+            let starts = a[a0..a1].starts_with(sound)
+                && numeral(b[b0..b1].first())
+                && !numeral(b.get(b0 + 1));
+            let ends = a[a0..a1].ends_with(sound)
+                && numeral(b[b0..b1].last())
+                && !numeral((b1 - b0 > 1).then(|| &b[b1 - 2]));
+            starts || ends
+        })
+    })
+}
+
 /// A span of this many reading chars or more applies with no context: a
 /// reading that long is one word or compound wherever it recurs (第三正規形
 /// for だいさんせいきけい, chosen before では, is the one before にする too).

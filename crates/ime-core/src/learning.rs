@@ -665,6 +665,10 @@ impl Learning {
         // 赤い髪を刻む once 紙 was chosen over 髪).
         let best = (1..learned.len())
             .filter(|&i| learned[i] > 0.0)
+            .filter(|&i| {
+                exact.contains(&candidates[i].as_str())
+                    || !words::counts_for_kana(&candidates[0], &candidates[i])
+            })
             .fold(0, |b, i| if score(i) > score(b) { i } else { b });
         let mut candidates = candidates;
         if best > 0 {
@@ -717,7 +721,9 @@ fn with_learned_forms(
                     places
                         .iter()
                         .filter(move |&&p| {
-                            words::form_at(s, ranges, p, p + n).is_some_and(|f| f != w.word.chosen)
+                            words::form_at(s, ranges, p, p + n).is_some_and(|f| {
+                                f != w.word.chosen && !words::counts_for_kana(&f, &w.word.chosen)
+                            })
                         })
                         .map(move |&p| (p, p + n, w.word.chosen.as_str()))
                 })
@@ -921,6 +927,41 @@ mod tests {
         assert_eq!(got[0], "貴社に連絡します");
         let other = list(&["天気", "転機"]);
         assert_eq!(l.rerank("てんき", other.clone()), other);
+    }
+
+    #[test]
+    fn a_number_chosen_for_one_reading_is_no_particle_of_another() {
+        let t = TempFile::new("ni");
+        let strong = LearningCfg {
+            strength: 0.9,
+            similarity_threshold: 0.65,
+            ..cfg()
+        };
+        let mut l = Learning::at(t.0.clone(), &strong);
+        for _ in 0..3 {
+            l.record("もんだいのに", "問題の2", "問題の二").unwrap();
+            l.record("かいぎはにじから", "会議は2時から", "会議は二時から")
+                .unwrap();
+        }
+        for kept in [
+            list(&["問題に", "問題2", "もんだいに", "モンダイニ", "門第に"]),
+            list(&["問題に", "問題二", "問題2", "もんだいに", "モンダイニ"]),
+        ] {
+            assert_eq!(l.rerank("もんだいに", kept.clone()), kept);
+        }
+        let moved = list(&["問題に行く", "問題2いく", "問題2行く"]);
+        assert_eq!(l.rerank("もんだいにいく", moved.clone()), moved);
+        assert_eq!(
+            l.rerank("もんだいのに", list(&["問題の二", "問題のに", "問題の2"]))[0],
+            "問題の2"
+        );
+        assert_eq!(
+            l.rerank(
+                "かいぎはにじからです",
+                list(&["会議は二時からです", "会議は2時からです"])
+            )[0],
+            "会議は2時からです"
+        );
     }
 
     #[test]

@@ -484,16 +484,27 @@ impl ComposingText {
 
     fn sync_ascii_mode(&mut self) {
         let want = self.mode.is_alnum() || self.is_auto_ascii();
+        let after: String = self.raw.chars().skip(self.cursor).collect();
         if !self.ascii_mode_active && want {
             self.ascii_mode_active = true;
             if !self.typed_raw.is_empty() {
                 self.raw = self.typed_raw.clone();
-                self.cursor = self.raw.chars().count();
+                let after = crate::char_forms::romaji_of(&after);
+                self.cursor = self
+                    .raw
+                    .chars()
+                    .count()
+                    .saturating_sub(after.chars().count());
             }
         } else if self.ascii_mode_active && !want {
             self.ascii_mode_active = false;
             self.raw = self.raw_for_kana_mode(&self.typed_raw, self.auto_ascii_suppressed);
-            self.cursor = self.raw.chars().count();
+            let after = self.raw_for_kana_mode(&after, self.auto_ascii_suppressed);
+            self.cursor = self
+                .raw
+                .chars()
+                .count()
+                .saturating_sub(after.chars().count());
         }
     }
 
@@ -1122,6 +1133,25 @@ impl ComposingText {
     }
 
     fn flush_romaji_and_insert_inner(&mut self, kana: &str) {
+        if self.cursor < self.raw.chars().count() {
+            self.freeze_to_preedit();
+            let inside_word = self.english_word_around(self.cursor).is_some();
+            let right = self
+                .raw
+                .split_off(byte_pos_for_char(&self.raw, self.cursor));
+            if !inside_word {
+                let left = self.convert(&self.raw, false);
+                self.raw = left.text;
+                if left.pending == "n" {
+                    self.raw.push('ん');
+                }
+            }
+            self.raw.push_str(kana);
+            self.cursor = self.raw.chars().count();
+            self.raw.push_str(&right);
+            self.recompute(false);
+            return;
+        }
         let converted = self.convert(&self.raw, false);
         let mut raw = converted.text;
         if converted.pending == "n" {
@@ -2181,6 +2211,32 @@ mod tests {
         assert_eq!(c.preedit(), "Ｔｏｋｙｏ");
         c.set_mode(InputMode::HalfAlnum);
         assert_eq!(c.preedit(), "Tokyo");
+    }
+
+    #[test]
+    fn letters_going_ascii_around_the_caret_leave_it_where_it_was() {
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        c.input_punctuation("ー", Some('-'));
+        c.input_char('n');
+        c.move_cursor(-1);
+        assert_eq!((c.preedit().as_str(), c.caret()), ("ーn", 1));
+        c.input_punctuation("ー", Some('-'));
+        assert_eq!(c.caret(), 2, "{}", c.preedit());
+        c.input_char('a');
+        assert_eq!((c.preedit().as_str(), c.caret()), ("--an", 3));
+
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        for ch in "Tokyo".chars() {
+            c.input_char(ch);
+        }
+        assert_eq!(c.preedit(), "Tokyo");
+        for _ in 0..4 {
+            c.move_cursor(-1);
+        }
+        c.delete_left();
+        assert_eq!(c.caret(), 0, "{}", c.preedit());
     }
 
     #[test]
