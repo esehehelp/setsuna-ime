@@ -235,7 +235,7 @@ impl PendingSignIn {
                 id_token: Some(id_token.clone()),
                 access_token: Some(tokens.access_token.clone()),
                 refresh_token: tokens.refresh_token.clone(),
-                expires_at: now() + tokens.expires_in.unwrap_or(3600),
+                expires_at: expiry(tokens.expires_in),
                 scope: tokens.scope.clone(),
                 saved_at: now(),
             };
@@ -427,17 +427,44 @@ fn post_token(agent: &ureq::Agent, form: &[(&str, &str)]) -> Result<TokenRespons
 /// rotating refresh token). A refresh token that no longer works signs the
 /// account out.
 pub fn access_token(store: &Store, agent: &ureq::Agent) -> Result<String> {
+    token_for(store, agent, false)
+}
+
+pub fn plan_access_token(store: &Store, agent: &ureq::Agent) -> Result<String> {
+    token_for(store, agent, true)
+}
+
+fn no_plan_usage() -> anyhow::Error {
+    Coded::new(
+        "no_plan_usage",
+        "the sign-in did not allow ChatGPT plan usage",
+    )
+    .into()
+}
+
+fn expiry(expires_in: Option<i64>) -> i64 {
+    now().saturating_add(expires_in.unwrap_or(3600).max(0))
+}
+
+fn token_for(store: &Store, agent: &ureq::Agent, plan: bool) -> Result<String> {
     store.update(|c| {
         let account = c
             .active_account_mut()
             .ok_or_else(|| Coded::new("not_signed_in", "not signed in to ChatGPT"))?;
+        if plan && account.signed_in() && !account.plan_usage() {
+            return Err(no_plan_usage());
+        }
+        let at = now();
         if let Some(token) = &account.access_token {
-            if account.expires_at - REFRESH_MARGIN_S > now() {
+            if account.expires_at.saturating_sub(REFRESH_MARGIN_S) > at {
                 return Ok(token.clone());
             }
         }
         let Some(refresh) = account.refresh_token.clone() else {
-            return Err(Coded::new("not_signed_in", "not signed in to ChatGPT").into());
+            return match &account.access_token {
+                Some(token) if account.expires_at > at => Ok(token.clone()),
+                _ => Err(Coded::new("not_signed_in", "not signed in to ChatGPT").into()),
+            };
         };
         let client_id = account.client_id.clone();
         match post_token(
@@ -454,14 +481,22 @@ pub fn access_token(store: &Store, agent: &ureq::Agent) -> Result<String> {
                 if t.refresh_token.is_some() {
                     account.refresh_token = t.refresh_token;
                 }
-                if t.id_token.is_some() {
-                    account.id_token = t.id_token;
+                if let Some(id) = t.id_token {
+                    let same = fetch_jwks(agent).is_ok_and(|jwks| {
+                        same_subject(&jwks, &id, &client_id, &account.sub, now())
+                    });
+                    if same {
+                        account.id_token = Some(id);
+                    }
                 }
-                account.expires_at = now() + t.expires_in.unwrap_or(3600);
+                account.expires_at = expiry(t.expires_in);
                 if !t.scope.is_empty() {
                     account.scope = t.scope;
                 }
                 account.saved_at = now();
+                if plan && !account.plan_usage() {
+                    return Err(no_plan_usage());
+                }
                 Ok(t.access_token)
             }
             Err(e) => {
@@ -552,14 +587,19 @@ fn verify_id_token(
     client_id: &str,
     nonce: Option<&str>,
 ) -> Result<IdClaims> {
-    let jwks: Jwks = {
-        let resp = agent
-            .get(JWKS_URL)
-            .call()
-            .map_err(|e| Coded::new("network", format!("JWKS: {e}")))?;
-        serde_json::from_str(&resp.into_body().read_to_string()?).context("parse the JWKS")?
-    };
-    verify_with(&jwks, token, client_id, nonce, now())
+    verify_with(&fetch_jwks(agent)?, token, client_id, nonce, now())
+}
+
+fn fetch_jwks(agent: &ureq::Agent) -> Result<Jwks> {
+    let resp = agent
+        .get(JWKS_URL)
+        .call()
+        .map_err(|e| Coded::new("network", format!("JWKS: {e}")))?;
+    serde_json::from_str(&resp.into_body().read_to_string()?).context("parse the JWKS")
+}
+
+fn same_subject(jwks: &Jwks, token: &str, client_id: &str, sub: &str, now: i64) -> bool {
+    verify_with(jwks, token, client_id, None, now).is_ok_and(|c| c.sub == sub)
 }
 
 fn verify_with(
@@ -583,19 +623,35 @@ fn verify_with(
     if header.alg != "RS256" {
         bail!("ID token algorithm {} is not RS256", header.alg);
     }
-    let jwk = jwks
+    let keys: Vec<&Jwk> = jwks
         .keys
         .iter()
-        .find(|k| k.kty == "RSA" && (header.kid.is_none() || k.kid == header.kid))
-        .ok_or_else(|| anyhow!("no JWKS key for the ID token"))?;
-    let key = RsaPublicKey::new(
-        BigUint::from_bytes_be(&B64.decode(&jwk.n)?),
-        BigUint::from_bytes_be(&B64.decode(&jwk.e)?),
-    )?;
+        .filter(|k| k.kty == "RSA" && (header.kid.is_none() || k.kid == header.kid))
+        .collect();
+    if keys.is_empty() {
+        bail!("no JWKS key for the ID token");
+    }
     let signature = Signature::try_from(B64.decode(s)?.as_slice())?;
-    VerifyingKey::<Sha256>::new(key)
-        .verify(format!("{h}.{p}").as_bytes(), &signature)
-        .map_err(|_| anyhow!("the ID token's signature does not verify"))?;
+    let signed = format!("{h}.{p}");
+    let verifies = |jwk: &Jwk| -> Result<bool> {
+        let key = RsaPublicKey::new(
+            BigUint::from_bytes_be(&B64.decode(&jwk.n)?),
+            BigUint::from_bytes_be(&B64.decode(&jwk.e)?),
+        )?;
+        Ok(VerifyingKey::<Sha256>::new(key)
+            .verify(signed.as_bytes(), &signature)
+            .is_ok())
+    };
+    let mut verified = false;
+    for jwk in keys {
+        if verifies(jwk)? {
+            verified = true;
+            break;
+        }
+    }
+    if !verified {
+        bail!("the ID token's signature does not verify");
+    }
 
     let claims: serde_json::Value =
         serde_json::from_slice(&B64.decode(p)?).context("ID token claims")?;
@@ -631,8 +687,23 @@ fn check_claims(
         None if audiences > 1 => bail!("ID token for several audiences names no authorized party"),
         _ => {}
     }
-    if claims["exp"].as_i64().unwrap_or(0) + 60 < now {
+    let Some(exp) = claims["exp"].as_i64() else {
+        bail!("the ID token has no expiry");
+    };
+    if exp.saturating_add(60) < now {
         bail!("the ID token expired");
+    }
+    let Some(iat) = claims["iat"].as_i64() else {
+        bail!("the ID token has no issue time");
+    };
+    if iat.saturating_sub(60) > now {
+        bail!("the ID token was issued in the future");
+    }
+    if !claims["nbf"].is_null() {
+        match claims["nbf"].as_i64() {
+            Some(nbf) if nbf.saturating_sub(60) <= now => {}
+            _ => bail!("the ID token is not valid yet"),
+        }
     }
     if let Some(n) = nonce {
         if claims["nonce"].as_str() != Some(n) {
@@ -645,6 +716,560 @@ fn check_claims(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "setsuna-oauth-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    struct Rng(u64);
+
+    impl rsa::rand_core::RngCore for Rng {
+        fn next_u32(&mut self) -> u32 {
+            self.next_u64() as u32
+        }
+        fn next_u64(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            for b in dest {
+                *b = self.next_u64() as u8;
+            }
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl rsa::rand_core::CryptoRng for Rng {}
+
+    fn key(seed: u64) -> rsa::RsaPrivateKey {
+        rsa::RsaPrivateKey::new(&mut Rng(seed), 1024).unwrap()
+    }
+
+    fn jwk_of(key: &rsa::RsaPrivateKey, kid: Option<&str>) -> Jwk {
+        use rsa::traits::PublicKeyParts;
+        Jwk {
+            kid: kid.map(str::to_string),
+            kty: "RSA".into(),
+            n: B64.encode(key.n().to_bytes_be()),
+            e: B64.encode(key.e().to_bytes_be()),
+        }
+    }
+
+    fn signed(
+        key: &rsa::RsaPrivateKey,
+        header: serde_json::Value,
+        claims: serde_json::Value,
+    ) -> String {
+        use rsa::signature::{SignatureEncoding, Signer};
+        let h = B64.encode(header.to_string());
+        let p = B64.encode(claims.to_string());
+        let signer = rsa::pkcs1v15::SigningKey::<Sha256>::new(key.clone());
+        let sig = signer.sign(format!("{h}.{p}").as_bytes());
+        format!("{h}.{p}.{}", B64.encode(sig.to_bytes()))
+    }
+
+    fn good_claims() -> serde_json::Value {
+        serde_json::json!({
+            "iss": ISSUER, "aud": "oaiapp_1", "exp": 2_000_000_000i64, "iat": 0, "sub": "user-1",
+            "email": "u@example.com", "nonce": "n-1",
+        })
+    }
+
+    #[test]
+    fn a_token_signed_by_a_key_of_the_jwks_is_accepted_and_nothing_else() {
+        let (k1, k2) = (key(1), key(2));
+        let jwks = Jwks {
+            keys: vec![jwk_of(&k1, Some("k1")), jwk_of(&k2, Some("k2"))],
+        };
+        let with_kid = |kid: &str| serde_json::json!({"alg": "RS256", "kid": kid});
+        let token = signed(&k2, with_kid("k2"), good_claims());
+        let claims = verify_with(&jwks, &token, "oaiapp_1", Some("n-1"), 1_000).unwrap();
+        assert_eq!(claims.sub, "user-1");
+        assert_eq!(claims.email.as_deref(), Some("u@example.com"));
+        assert_eq!(claims.name, None);
+
+        let no_kid = serde_json::json!({"alg": "RS256"});
+        assert!(verify_with(
+            &jwks,
+            &signed(&k1, no_kid.clone(), good_claims()),
+            "oaiapp_1",
+            None,
+            1_000
+        )
+        .is_ok());
+        assert!(verify_with(
+            &jwks,
+            &signed(&k2, no_kid.clone(), good_claims()),
+            "oaiapp_1",
+            None,
+            1_000,
+        )
+        .is_ok());
+        let reversed = Jwks {
+            keys: vec![jwk_of(&k2, Some("k2")), jwk_of(&k1, Some("k1"))],
+        };
+        assert!(verify_with(
+            &reversed,
+            &signed(&k1, no_kid.clone(), good_claims()),
+            "oaiapp_1",
+            None,
+            1_000,
+        )
+        .is_ok());
+        let err = verify_with(
+            &jwks,
+            &signed(&key(3), no_kid, good_claims()),
+            "oaiapp_1",
+            None,
+            1_000,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "the ID token's signature does not verify");
+
+        let err = verify_with(
+            &jwks,
+            &signed(&k1, with_kid("k3"), good_claims()),
+            "oaiapp_1",
+            None,
+            1_000,
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "no JWKS key for the ID token");
+        let not_rsa = Jwks {
+            keys: vec![Jwk {
+                kty: "EC".into(),
+                ..jwk_of(&k1, Some("k1"))
+            }],
+        };
+        assert!(verify_with(
+            &not_rsa,
+            &signed(&k1, with_kid("k1"), good_claims()),
+            "oaiapp_1",
+            None,
+            1_000
+        )
+        .is_err());
+
+        let (h, _, sig) = {
+            let mut it = token.split('.');
+            (it.next().unwrap(), it.next().unwrap(), it.next().unwrap())
+        };
+        let mut other = good_claims();
+        other["sub"] = "user-2".into();
+        let forged = format!("{h}.{}.{sig}", B64.encode(other.to_string()));
+        let err = verify_with(&jwks, &forged, "oaiapp_1", None, 1_000).unwrap_err();
+        assert!(err.to_string().contains("signature"), "{err}");
+
+        let err = verify_with(
+            &jwks,
+            &signed(&k2, with_kid("k2"), good_claims()),
+            "oaiapp_2",
+            None,
+            1_000,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("audience"), "{err}");
+
+        for bad in [
+            format!("{h}.{sig}"),
+            format!("{token}.x"),
+            String::new(),
+            format!("!!.{token}"),
+        ] {
+            assert!(
+                verify_with(&jwks, &bad, "oaiapp_1", None, 1_000).is_err(),
+                "{bad}"
+            );
+        }
+        let err = verify_with(&jwks, "a.b", "oaiapp_1", None, 0).unwrap_err();
+        assert_eq!(err.to_string(), "the ID token is not a JWS");
+    }
+
+    #[test]
+    fn claims_need_the_issuer_audience_an_unexpired_token_and_the_nonce() {
+        let check = |c: serde_json::Value, nonce: Option<&str>, now: i64| {
+            check_claims(c, "oaiapp_1", nonce, now).map_err(|e| e.to_string())
+        };
+        assert!(check(good_claims(), Some("n-1"), 0).is_ok());
+        assert!(check(good_claims(), None, 0).is_ok());
+        let with = |k: &str, v: serde_json::Value| {
+            let mut c = good_claims();
+            c[k] = v;
+            c
+        };
+        let err = check(with("iss", "https://evil.example".into()), None, 0).unwrap_err();
+        assert!(err.starts_with("ID token issuer"), "{err}");
+        let err = check(with("iss", serde_json::Value::Null), None, 0).unwrap_err();
+        assert!(err.starts_with("ID token issuer"), "{err}");
+        let err = check(with("aud", "oaiapp_2".into()), None, 0).unwrap_err();
+        assert!(err.contains("audience"), "{err}");
+        let err = check(with("aud", serde_json::json!(["a", "b"])), None, 0).unwrap_err();
+        assert!(err.contains("audience"), "{err}");
+        let err = check(with("aud", serde_json::json!(1)), None, 0).unwrap_err();
+        assert!(err.contains("audience"), "{err}");
+        let exp = 2_000_000_000i64;
+        assert!(check(good_claims(), None, exp + 60).is_ok());
+        assert_eq!(
+            check(good_claims(), None, exp + 61).unwrap_err(),
+            "the ID token expired"
+        );
+        let err = check(with("exp", "soon".into()), None, 1_000).unwrap_err();
+        assert_eq!(err, "the ID token has no expiry");
+        let mut no_exp = good_claims();
+        no_exp.as_object_mut().unwrap().remove("exp");
+        assert_eq!(
+            check(no_exp, None, 1_000).unwrap_err(),
+            "the ID token has no expiry"
+        );
+        assert!(check(with("exp", i64::MAX.into()), None, 1_000).is_ok());
+        assert_eq!(
+            check(with("exp", i64::MIN.into()), None, 1_000).unwrap_err(),
+            "the ID token expired"
+        );
+        let mut no_iat = good_claims();
+        no_iat.as_object_mut().unwrap().remove("iat");
+        assert_eq!(
+            check(no_iat, None, 0).unwrap_err(),
+            "the ID token has no issue time"
+        );
+        assert!(check(with("iat", 1_060.into()), None, 1_000).is_ok());
+        assert_eq!(
+            check(with("iat", 1_061.into()), None, 1_000).unwrap_err(),
+            "the ID token was issued in the future"
+        );
+        assert!(check(with("iat", i64::MIN.into()), None, 1_000).is_ok());
+        assert!(check(with("nbf", 1_060.into()), None, 1_000).is_ok());
+        for nbf in [serde_json::json!(1_061), serde_json::json!("now")] {
+            assert_eq!(
+                check(with("nbf", nbf), None, 1_000).unwrap_err(),
+                "the ID token is not valid yet"
+            );
+        }
+        let err = check(good_claims(), Some("n-2"), 0).unwrap_err();
+        assert_eq!(err, "the ID token's nonce does not match");
+        let mut no_nonce = good_claims();
+        no_nonce.as_object_mut().unwrap().remove("nonce");
+        assert!(check(no_nonce.clone(), Some("n-1"), 0).is_err());
+        assert!(check(no_nonce, None, 0).is_ok());
+        let mut no_sub = good_claims();
+        no_sub.as_object_mut().unwrap().remove("sub");
+        assert!(check(no_sub, None, 0).is_err());
+    }
+
+    fn offline() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .proxy(Some(ureq::Proxy::new("http://127.0.0.1:9").unwrap()))
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build()
+            .into()
+    }
+
+    #[test]
+    fn a_refreshed_id_token_is_kept_only_for_the_same_account_and_client() {
+        let k = key(4);
+        let jwks = Jwks {
+            keys: vec![jwk_of(&k, Some("k"))],
+        };
+        let header = serde_json::json!({"alg": "RS256", "kid": "k"});
+        let mut claims = good_claims();
+        claims.as_object_mut().unwrap().remove("nonce");
+        let token = signed(&k, header.clone(), claims.clone());
+        assert!(same_subject(&jwks, &token, "oaiapp_1", "user-1", 1_000));
+        assert!(!same_subject(&jwks, &token, "oaiapp_1", "user-2", 1_000));
+        assert!(!same_subject(&jwks, &token, "oaiapp_2", "user-1", 1_000));
+        assert!(!same_subject(
+            &jwks,
+            &token,
+            "oaiapp_1",
+            "user-1",
+            2_000_000_061
+        ));
+        let forged = signed(&key(5), header, claims);
+        assert!(!same_subject(&jwks, &forged, "oaiapp_1", "user-1", 1_000));
+    }
+
+    #[test]
+    fn an_expiry_never_overflows_nor_goes_back() {
+        let t = now();
+        assert!((t + 3600..=t + 3700).contains(&expiry(None)));
+        assert!((t..=t + 100).contains(&expiry(Some(-5))));
+        assert!((t + 60..=t + 160).contains(&expiry(Some(60))));
+        assert_eq!(expiry(Some(i64::MAX)), i64::MAX);
+    }
+
+    fn get(addr: std::net::SocketAddr, target: &str) -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        write!(s, "GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out.lines().next().unwrap_or("").to_string()
+    }
+
+    fn callback(state: &str, rest: &str) -> String {
+        let q: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("state", state)
+            .finish();
+        format!("{CALLBACK_PATH}?{q}{rest}")
+    }
+
+    #[test]
+    fn the_callback_listener_waits_through_other_requests_for_its_own() {
+        let dir = scratch("callback");
+        let store = Store::at(&dir);
+        let pending = begin(&store, None, Arc::new(AtomicBool::new(false))).unwrap();
+        let addr = pending.listener.local_addr().unwrap();
+        let state = pending.state.clone();
+        let browser = std::thread::spawn(move || {
+            vec![
+                get(addr, "/favicon.ico"),
+                get(addr, &callback("not-this-sign-in", "&code=evil")),
+                get(addr, &format!("{CALLBACK_PATH}?code=nostate")),
+                get(addr, &callback(&state, "&code=c-1&client_id=oaiapp_9")),
+            ]
+        });
+        let cb = pending.wait_callback(Duration::from_secs(20)).unwrap();
+        let statuses = browser.join().unwrap();
+        assert_eq!(cb.code, "c-1");
+        assert_eq!(cb.client_id.as_deref(), Some("oaiapp_9"));
+        assert_eq!(
+            statuses,
+            [
+                "HTTP/1.1 404 Not Found",
+                "HTTP/1.1 400 Bad Request",
+                "HTTP/1.1 400 Bad Request",
+                "HTTP/1.1 200 OK",
+            ]
+        );
+        drop(pending);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_callback_with_an_error_or_without_a_code_ends_the_sign_in() {
+        let dir = scratch("callback-err");
+        let store = Store::at(&dir);
+        for (rest, want) in [
+            ("&error=access_denied", "sign-in was declined"),
+            (
+                "&error=server_error&error_description=boom",
+                "sign-in failed: server_error boom",
+            ),
+            ("", "the sign-in callback had no code"),
+        ] {
+            let pending = begin(&store, None, Arc::new(AtomicBool::new(false))).unwrap();
+            let addr = pending.listener.local_addr().unwrap();
+            let target = callback(&pending.state, rest);
+            let browser = std::thread::spawn(move || get(addr, &target));
+            let err = pending
+                .wait_callback(Duration::from_secs(20))
+                .err()
+                .unwrap();
+            let status = browser.join().unwrap();
+            assert_eq!(err.to_string(), want);
+            assert_eq!(
+                Coded::code_of(&err),
+                (rest == "&error=access_denied").then_some("declined")
+            );
+            assert_eq!(
+                status.starts_with("HTTP/1.1 200"),
+                !rest.is_empty(),
+                "{status}"
+            );
+        }
+        let pending = begin(&store, None, Arc::new(AtomicBool::new(false))).unwrap();
+        let err = pending
+            .wait_callback(Duration::from_millis(10))
+            .err()
+            .unwrap();
+        assert_eq!(err.to_string(), "sign-in timed out");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_registration_needs_a_client_id_issued_on_the_callback() {
+        let dir = scratch("issued");
+        let store = Store::at(&dir);
+        let agent = offline();
+        for rest in [
+            "&code=c",
+            "&code=c&client_id=",
+            "&code=c&client_id=dynamic_agent_client",
+        ] {
+            let pending = begin(&store, None, Arc::new(AtomicBool::new(false))).unwrap();
+            let addr = pending.listener.local_addr().unwrap();
+            let target = callback(&pending.state, rest);
+            let browser = std::thread::spawn(move || get(addr, &target));
+            let err = pending.finish(&agent, Duration::from_secs(20)).unwrap_err();
+            browser.join().unwrap();
+            assert_eq!(
+                err.to_string(),
+                "the registration did not finish (no issued client ID)",
+                "{rest}"
+            );
+        }
+        assert!(store.load().unwrap().chatgpt.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_in_again_hints_the_account_and_keeps_to_its_client() {
+        let dir = scratch("again");
+        let store = Store::at(&dir);
+        let cancel = || Arc::new(AtomicBool::new(false));
+        let err = begin(&store, Some("oaiapp_1"), cancel()).err().unwrap();
+        assert_eq!(err.to_string(), "no saved registration oaiapp_1");
+        store
+            .update(|c| {
+                c.chatgpt.push(ChatGptAccount {
+                    client_id: "oaiapp_1".into(),
+                    sub: "user-1".into(),
+                    email: Some("u@example.com".into()),
+                    id_token: Some("old.id.token".into()),
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .unwrap();
+        let pending = begin(&store, Some("oaiapp_1"), cancel()).unwrap();
+        let query = pending.url.split_once('?').unwrap().1;
+        let q: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(query.as_bytes())
+                .into_owned()
+                .collect();
+        assert_eq!(q["client_id"], "oaiapp_1");
+        assert_eq!(q["id_token_hint"], "old.id.token");
+        assert_eq!(q["login_hint"], "u@example.com");
+        assert!(!q.contains_key("agent_name_hint"));
+        assert_eq!(pending.expected_sub.as_deref(), Some("user-1"));
+        let host = store.load().unwrap().host_id.unwrap();
+        assert_eq!(q["ext_agent_host_id"], host);
+        let addr = pending.listener.local_addr().unwrap();
+        let target = callback(&pending.state, "&code=c&client_id=oaiapp_2");
+        let browser = std::thread::spawn(move || get(addr, &target));
+        let agent = offline();
+        let err = pending.finish(&agent, Duration::from_secs(20)).unwrap_err();
+        browser.join().unwrap();
+        assert_eq!(
+            err.to_string(),
+            "the callback named another client (oaiapp_2, not oaiapp_1)"
+        );
+        let again = begin(&store, None, cancel()).unwrap();
+        assert_eq!(store.load().unwrap().host_id.unwrap(), host);
+        drop(again);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_access_token_far_from_expiry_is_used_as_saved() {
+        let dir = scratch("access");
+        let store = Store::at(&dir);
+        let agent = offline();
+        let err = access_token(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("not_signed_in"));
+        let save = |expires_at: i64, refresh: Option<&str>| {
+            store
+                .update(|c| {
+                    c.chatgpt = vec![ChatGptAccount {
+                        client_id: "oaiapp_1".into(),
+                        sub: "u".into(),
+                        access_token: Some("at-1".into()),
+                        refresh_token: refresh.map(str::to_string),
+                        expires_at,
+                        ..Default::default()
+                    }];
+                    c.active = Some("oaiapp_1".into());
+                    Ok(())
+                })
+                .unwrap()
+        };
+        save(now() + 3600, Some("rt-1"));
+        assert_eq!(access_token(&store, &agent).unwrap(), "at-1");
+        save(now() + REFRESH_MARGIN_S - 5, None);
+        assert_eq!(access_token(&store, &agent).unwrap(), "at-1");
+        save(i64::MAX, None);
+        assert_eq!(access_token(&store, &agent).unwrap(), "at-1");
+        for expired in [now() - 1, i64::MIN] {
+            save(expired, None);
+            let err = access_token(&store, &agent).unwrap_err();
+            assert_eq!(Coded::code_of(&err), Some("not_signed_in"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_plan_request_wants_a_sign_in_that_allows_plan_usage() {
+        let dir = scratch("plan");
+        let store = Store::at(&dir);
+        let agent = offline();
+        let err = plan_access_token(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("not_signed_in"));
+        let save = |scope: &str, active: &str| {
+            store
+                .update(|c| {
+                    c.chatgpt = ["oaiapp_1", "oaiapp_2"]
+                        .iter()
+                        .map(|id| ChatGptAccount {
+                            client_id: id.to_string(),
+                            sub: "u".into(),
+                            access_token: Some(format!("at-{id}")),
+                            expires_at: now() + 3600,
+                            scope: if *id == "oaiapp_1" {
+                                scope.to_string()
+                            } else {
+                                "openid".to_string()
+                            },
+                            ..Default::default()
+                        })
+                        .collect();
+                    c.active = Some(active.into());
+                    Ok(())
+                })
+                .unwrap()
+        };
+        save("openid", "oaiapp_1");
+        let err = plan_access_token(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_plan_usage"));
+        assert_eq!(access_token(&store, &agent).unwrap(), "at-oaiapp_1");
+        save(&format!("openid {PLAN_SCOPE}"), "oaiapp_1");
+        assert_eq!(plan_access_token(&store, &agent).unwrap(), "at-oaiapp_1");
+        save(&format!("openid {PLAN_SCOPE}"), "oaiapp_2");
+        let err = plan_access_token(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_plan_usage"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn signing_out_with_no_account_or_no_refresh_token_needs_no_revocation() {
+        let dir = scratch("out-none");
+        let store = Store::at(&dir);
+        let agent = offline();
+        assert!(sign_out(&store, &agent).unwrap());
+        assert!(!store.path().exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn random_tokens_are_fresh_url_safe_32_bytes() {
+        let a = random_token().unwrap();
+        assert_eq!(B64.decode(&a).unwrap().len(), 32);
+        assert!(a
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+        assert_ne!(a, random_token().unwrap());
+        assert!(now() > 1_700_000_000);
+    }
 
     #[test]
     fn host_ids_are_uuid_v4_urns() {
@@ -717,7 +1342,7 @@ mod tests {
     fn the_authorized_party_is_this_client() {
         let claims = |aud: serde_json::Value, azp: Option<&str>| {
             let mut c = serde_json::json!({
-                "iss": ISSUER, "aud": aud, "exp": 9_999_999_999i64, "sub": "u", "nonce": "n",
+                "iss": ISSUER, "aud": aud, "exp": 9_999_999_999i64, "iat": 0, "sub": "u", "nonce": "n",
             });
             if let Some(azp) = azp {
                 c["azp"] = azp.into();
@@ -760,7 +1385,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        let agent = crate::api::agent(Duration::from_secs(1));
+        let agent = offline();
         assert!(sign_out(&store, &agent).unwrap());
         let c = store.load().unwrap();
         let a = c.active_account().unwrap();
@@ -777,7 +1402,7 @@ mod tests {
         let store = Store::at(&dir);
         let cancel = Arc::new(AtomicBool::new(true));
         let pending = begin(&store, None, cancel).unwrap();
-        let agent = crate::api::agent(Duration::from_secs(1));
+        let agent = offline();
         let err = pending.finish(&agent, Duration::from_secs(5)).unwrap_err();
         assert!(err.to_string().contains("cancelled"), "{err}");
         assert!(store.load().unwrap().chatgpt.is_empty());

@@ -93,19 +93,7 @@ impl Endpoint {
     /// saved API key, or none (a compatible server without one).
     pub fn bearer(&self, store: &Store, agent: &ureq::Agent) -> Result<Option<String>> {
         match self.provider {
-            Provider::ChatGpt => {
-                let creds = store.load()?;
-                if let Some(a) = creds.active_account() {
-                    if a.signed_in() && !a.plan_usage() {
-                        return Err(Coded::new(
-                            "no_plan_usage",
-                            "the sign-in did not allow ChatGPT plan usage",
-                        )
-                        .into());
-                    }
-                }
-                crate::oauth::access_token(store, agent).map(Some)
-            }
+            Provider::ChatGpt => crate::oauth::plan_access_token(store, agent).map(Some),
             Provider::OpenAi | Provider::Compatible => {
                 let key = store
                     .load()?
@@ -252,7 +240,8 @@ fn parse_models(v: &Value) -> Vec<Model> {
         // an API's list is in no order
         models.sort_by(|a, b| a.id.cmp(&b.id));
     }
-    models.dedup_by(|a, b| a.id == b.id);
+    let mut seen = std::collections::HashSet::new();
+    models.retain(|m| seen.insert(m.id.clone()));
     models
 }
 
@@ -336,6 +325,7 @@ const MAX_STREAM_BYTES: u64 = 8 << 20;
 /// `response.completed`.
 fn read_response_stream(reader: impl BufRead) -> Result<String> {
     let mut text = String::new();
+    let mut broken = false;
     for line in reader.lines() {
         let line = line.map_err(|e| Coded::new("network", format!("stream: {e}")))?;
         let Some(data) = line.strip_prefix("data:") else {
@@ -346,13 +336,20 @@ fn read_response_stream(reader: impl BufRead) -> Result<String> {
             continue;
         }
         let Ok(ev) = serde_json::from_str::<Value>(data) else {
+            broken = true;
             continue;
         };
         match ev["type"].as_str().unwrap_or_default() {
             "response.output_text.delta" => text.push_str(ev["delta"].as_str().unwrap_or_default()),
             "response.completed" => {
-                if text.is_empty() {
-                    text = output_text(&ev["response"]);
+                let whole = output_text(&ev["response"]);
+                if !whole.is_empty() {
+                    return Ok(whole);
+                }
+                if broken {
+                    return Err(
+                        Coded::new("incomplete", "a line of the stream could not be read").into(),
+                    );
                 }
                 return Ok(text);
             }
@@ -478,6 +475,490 @@ fn stream_error(err: &Value) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::store::ChatGptAccount;
+    use std::io::{Read, Write};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "setsuna-api-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    struct Seen {
+        head: String,
+        body: String,
+    }
+
+    fn accept(listener: &std::net::TcpListener) -> (std::net::TcpStream, std::net::SocketAddr) {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match listener.accept() {
+                Ok((s, a)) => {
+                    s.set_nonblocking(false).unwrap();
+                    return (s, a);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(std::time::Instant::now() < deadline, "no request came");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+
+    fn serve(
+        replies: Vec<(u16, &'static str, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<Seen>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!(
+            "http://127.0.0.1:{}/v1",
+            listener.local_addr().unwrap().port()
+        );
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for (status, content_type, body) in replies {
+                let (mut s, _) = accept(&listener);
+                s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break i + 4;
+                    }
+                    let n = s.read(&mut chunk).unwrap();
+                    assert!(n > 0, "the request ended early");
+                    buf.extend_from_slice(&chunk[..n]);
+                };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                let len = head
+                    .lines()
+                    .find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let n = s.read(&mut chunk).unwrap();
+                    assert!(n > 0, "the body ended early");
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let body_in = String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
+                write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                s.flush().unwrap();
+                seen.push(Seen {
+                    head,
+                    body: body_in,
+                });
+            }
+            seen
+        });
+        (base, server)
+    }
+
+    fn header<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
+        seen.head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    fn with_key(tag: &str, base: &str, key: &str) -> (Store, std::path::PathBuf) {
+        let dir = scratch(tag);
+        let store = Store::at(&dir);
+        store
+            .update(|c| {
+                c.api_keys.insert(api_key_slot(base), key.to_string());
+                Ok(())
+            })
+            .unwrap();
+        (store, dir)
+    }
+
+    fn request<'a>(model: &'a str) -> Request<'a> {
+        Request {
+            model,
+            instructions: "rewrite",
+            input: "<reading>きょう</reading>",
+            reasoning_effort: None,
+        }
+    }
+
+    #[test]
+    fn providers_and_apis_parse_from_the_config() {
+        assert_eq!(Provider::parse("chatgpt"), Some(Provider::ChatGpt));
+        assert_eq!(Provider::parse("openai"), Some(Provider::OpenAi));
+        assert_eq!(Provider::parse("compatible"), Some(Provider::Compatible));
+        assert_eq!(Provider::parse("ChatGPT"), None);
+        assert_eq!(Api::parse("responses"), Some(Api::Responses));
+        assert_eq!(Api::parse("chat_completions"), Some(Api::ChatCompletions));
+        assert_eq!(Api::parse("chat"), None);
+        let e = Endpoint::new(Provider::OpenAi, None, Some(Api::ChatCompletions));
+        assert_eq!(e.api, Api::ChatCompletions);
+        let e = Endpoint::new(
+            Provider::Compatible,
+            Some("https://x/v1"),
+            Some(Api::Responses),
+        );
+        assert_eq!(e.url("responses").unwrap(), "https://x/v1/responses");
+    }
+
+    #[test]
+    fn only_loopback_hosts_are_local() {
+        for local in [
+            "http://127.0.0.1:8080/v1",
+            "https://localhost/v1",
+            "http://127.9.9.9/x",
+            "http://[::1]:1/",
+            "HTTP://LOCALHOST:1",
+        ] {
+            assert!(is_local_url(local), "{local}");
+        }
+        for remote in [
+            "http://example.com",
+            "http://localhost.example.com/",
+            "http://user@127.0.0.1@evil.example/",
+            "ftp://127.0.0.1/",
+            "127.0.0.1",
+            "http://",
+        ] {
+            assert!(!is_local_url(remote), "{remote}");
+        }
+        assert_eq!(host_of("user:pw@host:8080/x?y#z"), Some("host"));
+        assert_eq!(host_of("[::1]:8080/v1"), Some("::1"));
+        assert_eq!(host_of("/v1"), None);
+        assert_eq!(host_of(":80"), None);
+        let err = check_base_url("https:///v1").unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("bad_base_url"));
+    }
+
+    #[test]
+    fn the_bearer_is_the_key_saved_for_the_server_or_the_chatgpt_token() {
+        let agent = agent(Duration::from_secs(1));
+        let dir = scratch("bearer");
+        let store = Store::at(&dir);
+        let openai = Endpoint::new(Provider::OpenAi, None, None);
+        let err = openai.bearer(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_api_key"));
+        let compatible = Endpoint::new(Provider::Compatible, Some("http://127.0.0.1:1/v1/"), None);
+        assert_eq!(compatible.bearer(&store, &agent).unwrap(), None);
+        store
+            .update(|c| {
+                c.api_keys
+                    .insert(api_key_slot(OPENAI_BASE_URL), String::new());
+                c.api_keys
+                    .insert(api_key_slot("http://127.0.0.1:1/v1"), "sk-local".into());
+                Ok(())
+            })
+            .unwrap();
+        let err = openai.bearer(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_api_key"));
+        assert_eq!(
+            compatible.bearer(&store, &agent).unwrap().as_deref(),
+            Some("sk-local")
+        );
+        let chatgpt = Endpoint::new(Provider::ChatGpt, None, None);
+        let err = chatgpt.bearer(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("not_signed_in"));
+        store
+            .update(|c| {
+                c.chatgpt.push(ChatGptAccount {
+                    client_id: "oaiapp_1".into(),
+                    access_token: Some("at".into()),
+                    expires_at: crate::oauth::now() + 3600,
+                    scope: "openid".into(),
+                    ..Default::default()
+                });
+                c.active = Some("oaiapp_1".into());
+                Ok(())
+            })
+            .unwrap();
+        let err = chatgpt.bearer(&store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_plan_usage"));
+        store
+            .update(|c| {
+                c.chatgpt[0].scope = format!("openid {}", crate::oauth::PLAN_SCOPE);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            chatgpt.bearer(&store, &agent).unwrap().as_deref(),
+            Some("at")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn models_are_listed_from_the_server_with_its_key() {
+        let (base, server) = serve(vec![
+            (
+                200,
+                "application/json",
+                r#"{"data":[{"id":"m-b"},{"id":"m-a"},{"id":"m-b"},{"x":1}]}"#.into(),
+            ),
+            (
+                401,
+                "application/json",
+                r#"{"error":{"message":"bad key"}}"#.into(),
+            ),
+            (200, "application/json", "not json".into()),
+        ]);
+        let (store, dir) = with_key("models", &base, "sk-test");
+        let endpoint = Endpoint::new(Provider::Compatible, Some(&base), None);
+        let agent = agent(Duration::from_secs(10));
+        let models = list_models(&endpoint, &store, &agent).unwrap();
+        assert_eq!(
+            models,
+            [
+                Model {
+                    id: "m-a".into(),
+                    label: "m-a".into()
+                },
+                Model {
+                    id: "m-b".into(),
+                    label: "m-b".into()
+                },
+            ]
+        );
+        let err = list_models(&endpoint, &store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("auth"));
+        assert_eq!(err.to_string(), "HTTP 401 bad key");
+        assert!(list_models(&endpoint, &store, &agent).is_err());
+        let seen = server.join().unwrap();
+        assert!(
+            seen[0].head.starts_with("GET /v1/models HTTP/1.1"),
+            "{}",
+            seen[0].head
+        );
+        assert_eq!(header(&seen[0], "authorization"), Some("Bearer sk-test"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_completion_sends_the_instructions_and_returns_the_reply() {
+        let reply = r#"{"choices":[{"message":{"role":"assistant","content":"今日"}}]}"#;
+        let (base, server) = serve(vec![
+            (200, "application/json", reply.into()),
+            (
+                429,
+                "application/json",
+                r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#.into(),
+            ),
+            (200, "application/json", r#"{"choices":[]}"#.into()),
+        ]);
+        let dir = scratch("chat");
+        let store = Store::at(&dir);
+        let endpoint = Endpoint::new(Provider::Compatible, Some(&base), None);
+        let agent = agent(Duration::from_secs(10));
+        assert_eq!(
+            complete(&endpoint, &store, &agent, &request("local-model")).unwrap(),
+            "今日"
+        );
+        let err = complete(&endpoint, &store, &agent, &request("local-model")).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("usage_limit"));
+        let err = complete(&endpoint, &store, &agent, &request("local-model")).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("bad_response"));
+        let err = complete(&endpoint, &store, &agent, &request("")).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("no_model"));
+        let seen = server.join().unwrap();
+        assert!(seen[0]
+            .head
+            .starts_with("POST /v1/chat/completions HTTP/1.1"));
+        assert_eq!(header(&seen[0], "authorization"), None);
+        let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "model": "local-model",
+                "messages": [
+                    {"role": "system", "content": "rewrite"},
+                    {"role": "user", "content": "<reading>きょう</reading>"},
+                ],
+                "stream": false,
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_responses_request_is_streamed_and_stores_nothing() {
+        let stream = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"明日\"}\n\n\
+                      data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+            .to_string();
+        let (base, server) = serve(vec![
+            (200, "text/event-stream", stream),
+            (500, "text/plain", "down".into()),
+        ]);
+        let (store, dir) = with_key("responses", &base, "sk-r");
+        let endpoint = Endpoint::new(Provider::Compatible, Some(&base), Some(Api::Responses));
+        let agent = agent(Duration::from_secs(10));
+        let req = Request {
+            reasoning_effort: Some("low"),
+            ..request("gpt-x")
+        };
+        assert_eq!(complete(&endpoint, &store, &agent, &req).unwrap(), "明日");
+        let err = complete(&endpoint, &store, &agent, &request("gpt-x")).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("unavailable"));
+        let seen = server.join().unwrap();
+        assert!(seen[0].head.starts_with("POST /v1/responses HTTP/1.1"));
+        assert_eq!(header(&seen[0], "authorization"), Some("Bearer sk-r"));
+        let body: Value = serde_json::from_str(&seen[0].body).unwrap();
+        assert_eq!(body["store"], false);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["model"], "gpt-x");
+        assert_eq!(body["instructions"], "rewrite");
+        assert_eq!(body["input"][0]["role"], "user");
+        assert_eq!(body["input"][0]["content"], "<reading>きょう</reading>");
+        assert_eq!(body["reasoning"]["effort"], "low");
+        let second: Value = serde_json::from_str(&seen[1].body).unwrap();
+        assert!(second.get("reasoning").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_is_never_sent_to_a_server_in_the_clear() {
+        let dir = scratch("clear");
+        let store = Store::at(&dir);
+        let agent = agent(Duration::from_secs(1));
+        let base = "http://setsuna-test.invalid/v1";
+        store
+            .update(|c| {
+                c.api_keys.insert(api_key_slot(base), "sk-secret".into());
+                Ok(())
+            })
+            .unwrap();
+        let endpoint = Endpoint::new(Provider::Compatible, Some(base), None);
+        let err = list_models(&endpoint, &store, &agent).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("bad_base_url"));
+        let err = complete(&endpoint, &store, &agent, &request("m")).unwrap_err();
+        assert_eq!(Coded::code_of(&err), Some("bad_base_url"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_stream_says_why_it_failed() {
+        let code = |text: &str| {
+            let err = read_response_stream(text.as_bytes()).unwrap_err();
+            (Coded::code_of(&err).map(str::to_string), err.to_string())
+        };
+        let (c, m) = code("data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n");
+        assert_eq!(
+            (c.as_deref(), m.as_str()),
+            (
+                Some("incomplete"),
+                "the response was cut off (max_output_tokens)"
+            )
+        );
+        let (c, m) = code("data: {\"type\":\"response.incomplete\",\"response\":{}}\n");
+        assert_eq!(
+            (c.as_deref(), m.as_str()),
+            (Some("incomplete"), "the response was cut off (unknown)")
+        );
+        let (c, _) = code("data: {\"type\":\"error\",\"error\":{\"code\":\"invalid_api_key\",\"message\":\"no\"}}\n");
+        assert_eq!(c.as_deref(), Some("auth"));
+        let (c, _) =
+            code("data: {\"type\":\"error\",\"code\":\"model_not_found\",\"message\":\"no\"}\n");
+        assert_eq!(c.as_deref(), Some("not_found"));
+        let (c, m) = code("data: {\"type\":\"error\",\"message\":\"odd\"}\n");
+        assert_eq!(c.as_deref(), Some("http"));
+        assert!(m.starts_with("the response failed: "), "{m}");
+        let (c, _) = code(
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"x\"}}}\n",
+        );
+        assert_eq!(c.as_deref(), Some("http"));
+        let (c, _) = code("");
+        assert_eq!(c.as_deref(), Some("incomplete"));
+        let noisy = ": comment\nevent: x\ndata:\ndata: [DONE]\ndata: {not json\n\
+                     data: {\"type\":\"response.created\"}\n\
+                     data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\
+                     data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"content\":[{\"type\":\"output_text\",\"text\":\"ignored\"}]}]}}\n";
+        assert_eq!(read_response_stream(noisy.as_bytes()).unwrap(), "ignored");
+        let without_body = noisy.replace(
+            "{\"output\":[{\"content\":[{\"type\":\"output_text\",\"text\":\"ignored\"}]}]}",
+            "{}",
+        );
+        let (c, m) = code(&without_body);
+        assert_eq!(
+            (c.as_deref(), m.as_str()),
+            (Some("incomplete"), "a line of the stream could not be read")
+        );
+        let clean = without_body.replace("data: {not json\n", "");
+        assert_eq!(read_response_stream(clean.as_bytes()).unwrap(), "ok");
+    }
+
+    #[test]
+    fn documented_error_codes_map_to_this_crates_codes() {
+        for (theirs, ours) in [
+            ("subscription_sharing_usage_limit_exceeded", "usage_limit"),
+            ("rate_limit_exceeded", "usage_limit"),
+            ("insufficient_quota", "usage_limit"),
+            ("subscription_sharing_user_not_eligible", "not_eligible"),
+            ("subscription_sharing_usage_unavailable", "unavailable"),
+            ("subscription_sharing_user_unavailable", "unavailable"),
+            ("subscription_sharing_unsupported_capability", "unsupported"),
+            ("subscription_sharing_invalid_user", "auth"),
+            ("invalid_api_key", "auth"),
+            ("model_not_found", "not_found"),
+            ("something_new", "http"),
+        ] {
+            let err = coded_error(&json!({"code": theirs})).unwrap();
+            assert_eq!(Coded::code_of(&err), Some(ours), "{theirs}");
+            assert_eq!(err.to_string(), format!("{theirs}: {theirs}"));
+        }
+        assert!(coded_error(&json!({"message": "no code"})).is_none());
+        for (status, ours) in [
+            (403, "forbidden"),
+            (404, "not_found"),
+            (429, "usage_limit"),
+            (502, "unavailable"),
+            (418, "http"),
+        ] {
+            assert_eq!(
+                Coded::code_of(&http_error(status, "")),
+                Some(ours),
+                "{status}"
+            );
+        }
+        let err = http_error(400, r#"{"error":{"message":"bad input"}}"#);
+        assert_eq!(
+            (Coded::code_of(&err), err.to_string().as_str()),
+            (Some("http"), "HTTP 400 bad input")
+        );
+    }
+
+    #[test]
+    fn a_catalog_entry_without_a_name_is_labelled_by_its_id() {
+        let v = json!({"models": [
+            {"slug": "z-model"},
+            {"slug": "z-model", "display_name": "again"},
+            {"id": "a-model", "display_name": "A"},
+            {"display_name": "nameless"},
+            {"slug": "z-model", "display_name": "later"},
+        ]});
+        let got: Vec<(String, String)> = parse_models(&v)
+            .into_iter()
+            .map(|m| (m.id, m.label))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("z-model".to_string(), "z-model".to_string()),
+                ("a-model".to_string(), "A".to_string())
+            ]
+        );
+        assert!(parse_models(&json!({})).is_empty());
+    }
 
     #[test]
     fn endpoints_default_by_provider() {

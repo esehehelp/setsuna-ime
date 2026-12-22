@@ -41,10 +41,30 @@ impl std::fmt::Debug for Credentials {
             .field("host_id", &self.host_id)
             .field("chatgpt", &self.chatgpt)
             .field("active", &self.active)
-            .field("api_keys", &self.api_keys.keys().collect::<Vec<_>>())
+            .field(
+                "api_keys",
+                &self
+                    .api_keys
+                    .keys()
+                    .map(|k| shown_slot(k))
+                    .collect::<Vec<_>>(),
+            )
             .field("plan_notice_shown", &self.plan_notice_shown)
             .finish()
     }
+}
+
+fn shown_slot(slot: &str) -> String {
+    let (scheme, rest) = slot.split_once("://").unwrap_or(("", slot));
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let scheme = if scheme.is_empty() {
+        String::new()
+    } else {
+        format!("{scheme}://")
+    };
+    format!("{scheme}{host}{path}")
 }
 
 /// A ChatGPT registration: the client ID issued for this user and
@@ -213,36 +233,42 @@ impl Store {
         wipe(&mut plain);
         let bytes = bytes?;
         // write then rename, so a reader never sees half a file
-        let tmp = path.with_extension("tmp");
-        write_private(&tmp, &bytes)?;
-        std::fs::rename(&tmp, &path).with_context(|| format!("replace {}", path.display()))?;
+        let tmp = write_private(&self.dir, &bytes)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("replace {}", path.display()));
+        }
         Ok(())
     }
 }
 
-#[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+fn write_private(dir: &Path, bytes: &[u8]) -> Result<PathBuf> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut f = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("open {}", path.display()))?;
-    // Narrow permissions even if a pre-existing temp file had a wider mode.
-    f.set_permissions(std::fs::Permissions::from_mode(0o600))
-        .with_context(|| format!("chmod {}", path.display()))?;
-    f.write_all(bytes)
-        .with_context(|| format!("write {}", path.display()))?;
-    f.sync_all()
-        .with_context(|| format!("sync {}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))
+    for _ in 0..16 {
+        let mut r = [0u8; 8];
+        getrandom::getrandom(&mut r).map_err(|e| anyhow::anyhow!("random: {e}"))?;
+        let tmp = dir.join(format!("{FILE_NAME}.{:016x}.tmp", u64::from_le_bytes(r)));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("open {}", tmp.display())),
+        };
+        let written = f.write_all(bytes).and_then(|()| f.sync_all());
+        drop(f);
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("write {}", tmp.display()));
+        }
+        return Ok(tmp);
+    }
+    anyhow::bail!("no free temporary name in {}", dir.display())
 }
 
 #[cfg(windows)]
@@ -402,6 +428,193 @@ mod tests {
         assert!(store.load().unwrap().plan_notice_shown);
     }
 
+    fn account(id: &str) -> ChatGptAccount {
+        ChatGptAccount {
+            client_id: id.into(),
+            sub: format!("sub-{id}"),
+            id_token: Some("id-secret".into()),
+            access_token: Some("access-secret".into()),
+            refresh_token: Some("refresh-secret".into()),
+            ..ChatGptAccount::default()
+        }
+    }
+
+    #[test]
+    fn debug_names_no_key_nor_token() {
+        let mut c = Credentials {
+            host_id: Some("urn:uuid:h".into()),
+            active: Some("oaiapp_1".into()),
+            ..Credentials::default()
+        };
+        c.api_keys
+            .insert("https://api.example.com/v1".into(), "sk-key-secret".into());
+        c.api_keys.insert(
+            "https://user:pw-secret@local.example:8443/v1?key=q-secret#f-secret".into(),
+            "sk-2".into(),
+        );
+        c.chatgpt.push(account("oaiapp_1"));
+        let shown = format!("{c:?} {:?}", c.chatgpt[0]);
+        assert!(shown.contains("https://local.example:8443/v1"), "{shown}");
+        for secret in [
+            "sk-key-secret",
+            "sk-2",
+            "pw-secret",
+            "q-secret",
+            "f-secret",
+            "id-secret",
+            "access-secret",
+            "refresh-secret",
+        ] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("https://api.example.com/v1"), "{shown}");
+        assert!(shown.contains("<set>"), "{shown}");
+        assert!(shown.contains("sub-oaiapp_1"), "{shown}");
+        let signed_out = ChatGptAccount::default();
+        assert!(format!("{signed_out:?}").contains("access_token: None"));
+    }
+
+    #[test]
+    fn an_account_is_signed_in_with_either_token_and_labelled_by_what_is_known() {
+        let mut a = ChatGptAccount {
+            sub: "u".into(),
+            ..ChatGptAccount::default()
+        };
+        assert!(!a.signed_in());
+        assert_eq!(a.label(), "u");
+        a.name = Some("Name".into());
+        assert_eq!(a.label(), "Name");
+        a.email = Some("mail@example.com".into());
+        assert_eq!(a.label(), "mail@example.com");
+        a.access_token = Some("a".into());
+        assert!(a.signed_in());
+        a.access_token = None;
+        a.refresh_token = Some("r".into());
+        assert!(a.signed_in());
+        for (scope, plan) in [
+            ("", false),
+            ("openid chatgpt.tokens.use", false),
+            ("chatgpt.tokens.use.directly", false),
+            ("openid  chatgpt.tokens.use.direct", true),
+        ] {
+            a.scope = scope.into();
+            assert_eq!(a.plan_usage(), plan, "{scope}");
+        }
+    }
+
+    #[test]
+    fn the_active_account_is_the_one_named_active() {
+        let mut c = Credentials::default();
+        c.chatgpt.push(account("oaiapp_1"));
+        c.chatgpt.push(account("oaiapp_2"));
+        assert!(c.active_account().is_none());
+        assert!(c.active_account_mut().is_none());
+        c.active = Some("oaiapp_2".into());
+        assert_eq!(c.active_account().unwrap().client_id, "oaiapp_2");
+        c.active_account_mut().unwrap().scope = "changed".into();
+        assert_eq!(c.chatgpt[1].scope, "changed");
+        c.active = Some("oaiapp_9".into());
+        assert!(c.active_account().is_none());
+    }
+
+    #[test]
+    fn an_api_key_slot_is_the_url_without_trailing_slashes() {
+        assert_eq!(
+            api_key_slot("https://api.openai.com/v1/"),
+            "https://api.openai.com/v1"
+        );
+        assert_eq!(api_key_slot("https://x/v1//"), "https://x/v1");
+        assert_eq!(api_key_slot("https://x/v1"), "https://x/v1");
+    }
+
+    #[test]
+    fn a_slot_is_shown_without_what_may_be_a_secret() {
+        for (slot, shown) in [
+            ("https://api.openai.com/v1", "https://api.openai.com/v1"),
+            ("http://u:p@127.0.0.1:8080/v1", "http://127.0.0.1:8080/v1"),
+            ("https://a@b@host/x?k=v", "https://host/x"),
+            ("https://host#frag", "https://host"),
+            ("host/v1?x", "host/v1"),
+            ("", ""),
+        ] {
+            assert_eq!(shown_slot(slot), shown, "{slot}");
+        }
+    }
+
+    #[test]
+    fn a_save_writes_a_file_of_its_own_and_leaves_none_behind() {
+        let t = TempDir::new("tmp");
+        std::fs::create_dir_all(&t.0).unwrap();
+        let stale = t.0.join("credentials.tmp");
+        std::fs::write(&stale, b"left by someone").unwrap();
+        let store = Store::at(&t.0);
+        for key in ["sk-1", "sk-2"] {
+            store
+                .update(|c| {
+                    c.api_keys.insert("https://x/v1".into(), key.into());
+                    Ok(())
+                })
+                .unwrap();
+        }
+        assert_eq!(store.load().unwrap().api_keys["https://x/v1"], "sk-2");
+        assert_eq!(std::fs::read(&stale).unwrap(), b"left by someone");
+        let mut names: Vec<String> = std::fs::read_dir(&t.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let mut want = vec![
+            FILE_NAME.to_string(),
+            LOCK_NAME.to_string(),
+            "credentials.tmp".to_string(),
+        ];
+        want.sort();
+        assert_eq!(names, want);
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_writes_nothing() {
+        let t = TempDir::new("unchanged");
+        let store = Store::at(&t.0);
+        assert_eq!(store.update(|_| Ok(7)).unwrap(), 7);
+        assert!(!store.path().exists());
+        assert!(t.0.join(LOCK_NAME).exists());
+    }
+
+    #[test]
+    fn a_file_that_does_not_decrypt_or_parse_is_an_error() {
+        let t = TempDir::new("corrupt");
+        let store = Store::at(&t.0);
+        std::fs::create_dir_all(&t.0).unwrap();
+        std::fs::write(store.path(), b"not credentials").unwrap();
+        let err = format!("{:#}", store.load().unwrap_err());
+        assert!(err.contains(&store.path().display().to_string()), "{err}");
+        assert!(store.update(|_| Ok(())).is_err());
+        assert_eq!(std::fs::read(store.path()).unwrap(), b"not credentials");
+        let plain = protect(b"{\"host_id\": 5}").unwrap();
+        std::fs::write(store.path(), plain).unwrap();
+        let err = format!("{:#}", store.load().unwrap_err());
+        assert!(err.starts_with("parse "), "{err}");
+    }
+
+    #[test]
+    fn protect_and_unprotect_round_trip() {
+        for plain in [&b""[..], b"x", "秘密の鍵".as_bytes()] {
+            let sealed = protect(plain).unwrap();
+            assert_eq!(unprotect(&sealed).unwrap(), plain);
+            if cfg!(windows) && !plain.is_empty() {
+                assert_ne!(sealed, plain);
+            }
+        }
+    }
+
+    #[test]
+    fn wipe_zeroes_the_buffer() {
+        let mut b = *b"secret";
+        wipe(&mut b);
+        assert_eq!(b, [0; 6]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn credentials_tmp_permissions_are_narrowed_on_unix() {
@@ -409,7 +622,7 @@ mod tests {
         let t = TempDir::new("perms");
         std::fs::create_dir_all(&t.0).unwrap();
         let store = Store::at(&t.0);
-        let tmp = store.path().with_extension("tmp");
+        let tmp = t.0.join("credentials.tmp");
         std::fs::write(&tmp, b"stale").unwrap();
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -428,5 +641,8 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600, "got mode {mode:o}");
+        assert_eq!(std::fs::read(&tmp).unwrap(), b"stale");
+        let stale_mode = std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o777;
+        assert_eq!(stale_mode, 0o644);
     }
 }
