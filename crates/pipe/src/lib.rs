@@ -11,10 +11,13 @@
 //! opened after it, share its server.
 //!
 //!   - win: the Win32 calls of both ends (Windows only)
+//!   - resident: what the server keeps in RAM for itself and the apps (Windows only)
 //!   - server: the server's loop, a worker thread owning the model (Windows only)
 
 use std::path::Path;
 
+#[cfg(windows)]
+pub mod resident;
 #[cfg(windows)]
 pub mod server;
 #[cfg(windows)]

@@ -58,6 +58,10 @@ enum Command {
         /// File to append the server's messages to. Default: stderr.
         #[arg(long)]
         log: Option<PathBuf>,
+        /// A file the IME in the apps reads with every key (the lexicon, the
+        /// mixed-input tables), kept in RAM for all of them. Repeatable.
+        #[arg(long)]
+        resident: Vec<PathBuf>,
     },
 }
 
@@ -857,6 +861,7 @@ fn run_serve(
     pipe: String,
     exit_after_secs: u64,
     log: Option<PathBuf>,
+    resident: Vec<PathBuf>,
 ) -> Result<()> {
     let user = setsuna_pipe::win::user_sid().context("this process's user")?;
     let exit_after = std::time::Duration::from_secs(exit_after_secs);
@@ -871,7 +876,17 @@ fn run_serve(
             log,
             label: "setsuna-engine serve",
         },
-        move || Daemon::load(args),
+        move || {
+            use setsuna_pipe::server::say;
+            if let Err(e) = setsuna_pipe::resident::prefer_this_process() {
+                say(format!("priority not raised: {e}"));
+            }
+            let loaded = Daemon::load(args)?;
+            if let Err(e) = setsuna_pipe::resident::keep(resident, say) {
+                say(format!("nothing kept in RAM: {e}"));
+            }
+            Ok(loaded)
+        },
     )
 }
 
@@ -884,7 +899,8 @@ fn main() -> Result<()> {
             pipe,
             exit_after_secs,
             log,
-        } => run_serve(engine, pipe, exit_after_secs, log),
+            resident,
+        } => run_serve(engine, pipe, exit_after_secs, log, resident),
     }
 }
 

@@ -61,15 +61,17 @@ pub struct PipeEngineClient {
 
 impl PipeEngineClient {
     /// Start the I/O thread, which connects to the server for `manifest`
-    /// (starting `exe serve` when there is none). Returns immediately; on
-    /// an error before any thread runs, `notify` comes back with it.
+    /// (starting `exe serve` when there is none, to keep the files
+    /// `resident` in RAM). Returns immediately; on an error before any
+    /// thread runs, `notify` comes back with it.
     pub fn start(
         manifest: &Path,
         exe: &Path,
         notify: Notify,
         cfg: &crate::config::EngineCfg,
+        resident: &[PathBuf],
     ) -> Result<Self, (io::Error, Notify)> {
-        Self::open(manifest, exe, notify, cfg, true)
+        Self::open(manifest, exe, notify, cfg, Some(resident))
     }
 
     /// The client of a server some other app started: never a server or a
@@ -80,7 +82,7 @@ impl PipeEngineClient {
         notify: Notify,
         cfg: &crate::config::EngineCfg,
     ) -> Result<Self, (io::Error, Notify)> {
-        Self::open(manifest, exe, notify, cfg, false)
+        Self::open(manifest, exe, notify, cfg, None)
     }
 
     fn open(
@@ -88,7 +90,7 @@ impl PipeEngineClient {
         exe: &Path,
         notify: Notify,
         cfg: &crate::config::EngineCfg,
-        start: bool,
+        start: Option<&[PathBuf]>,
     ) -> Result<Self, (io::Error, Notify)> {
         let target = match target(manifest, exe, cfg, start) {
             Ok(t) => t,
@@ -170,15 +172,18 @@ fn take_notify(fallback: Arc<Fallback>) -> Notify {
     notify.unwrap_or_else(|| Box::new(|_| {}))
 }
 
-/// The pipe's name and the server's command line for this config.
+/// The pipe's name and the server's command line for this config; `start`:
+/// the server may be started, with these files to keep in RAM. They are no
+/// part of the name: they change no answer, and an app that cannot tell them
+/// (an AppContainer) must find the same server.
 fn target(
     manifest: &Path,
     exe: &Path,
     cfg: &crate::config::EngineCfg,
-    start: bool,
+    start: Option<&[PathBuf]>,
 ) -> io::Result<PipeTarget> {
     let user = win::user_sid()?;
-    let key = win::login_key(&user, start)?;
+    let key = win::login_key(&user, start.is_some())?;
     let flags = decode_flags(cfg);
     let name = engine_pipe_name(
         &user,
@@ -195,6 +200,10 @@ fn target(
     args.extend(flags.into_iter().map(OsString::from));
     args.push("--pipe".into());
     args.push(name.clone().into());
+    for file in start.unwrap_or_default() {
+        args.push("--resident".into());
+        args.push(file.as_os_str().to_owned());
+    }
     if let Some(log) = crate::diagnostics::log_path("engine-stderr.log") {
         args.push("--log".into());
         args.push(log.into_os_string());
@@ -204,7 +213,7 @@ fn target(
         user,
         exe: exe.to_path_buf(),
         args,
-        start,
+        start: start.is_some(),
         label: "engine",
     })
 }
@@ -545,6 +554,29 @@ mod tests {
         (result.candidates, result.scores)
     }
 
+    #[test]
+    fn the_files_kept_in_ram_go_to_the_server_and_not_into_its_name() {
+        let dir = std::env::temp_dir().join(format!("setsuna-target-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (manifest, exe) = (dir.join("m.json"), dir.join("e.exe"));
+        std::fs::write(&manifest, "{}").unwrap();
+        std::fs::write(&exe, "x").unwrap();
+        let cfg = crate::config::EngineCfg::default();
+        let files = [PathBuf::from("a b.lexicon"), PathBuf::from("t.bin")];
+        let with = target(&manifest, &exe, &cfg, Some(&files)).unwrap();
+        let without = target(&manifest, &exe, &cfg, Some(&[])).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(with.name, without.name);
+        let given: Vec<&OsString> = with
+            .args
+            .iter()
+            .skip_while(|a| *a != "--resident")
+            .take(4)
+            .collect();
+        assert_eq!(given, ["--resident", "a b.lexicon", "--resident", "t.bin"]);
+        assert!(!without.args.iter().any(|a| a == "--resident"));
+    }
+
     /// Two clients of one server convert as a child daemon does, their
     /// requests interleaved; a killed server is started again.
     #[test]
@@ -555,15 +587,15 @@ mod tests {
         let cfg = crate::config::EngineCfg::default();
         let pipe = |n: Notify| -> Box<dyn EngineClient> {
             Box::new(
-                PipeEngineClient::start(&manifest, &exe, n, &cfg)
+                PipeEngineClient::start(&manifest, &exe, n, &cfg, &[])
                     .map_err(|(e, _)| e)
                     .unwrap(),
             )
         };
-        let a = PipeEngineClient::start(&manifest, &exe, Box::new(|_| {}), &cfg)
+        let a = PipeEngineClient::start(&manifest, &exe, Box::new(|_| {}), &cfg, &[])
             .map_err(|(e, _)| e)
             .unwrap();
-        let b = PipeEngineClient::start(&manifest, &exe, Box::new(|_| {}), &cfg)
+        let b = PipeEngineClient::start(&manifest, &exe, Box::new(|_| {}), &cfg, &[])
             .map_err(|(e, _)| e)
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);

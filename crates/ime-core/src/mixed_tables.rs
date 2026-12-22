@@ -525,6 +525,13 @@ pub(crate) fn load(dir: &Path, make: impl FnOnce(&str, &str) -> Vec<u8>) -> Resu
     Tables::from_vec(bytes)
 }
 
+/// The file every process maps for the model in `dir`, made or not yet;
+/// `None` where there is no cache.
+#[cfg(windows)]
+pub(crate) fn mapped_file(dir: &Path) -> Option<PathBuf> {
+    cache_file(&crate::config::cache_dir()?, dir)
+}
+
 /// The cache's file of the model in `dir`: named by the format, the
 /// directory, and the size and time of its two files, so that another
 /// model (or the same updated) has its own.

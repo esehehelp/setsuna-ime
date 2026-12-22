@@ -817,7 +817,14 @@ pub fn spawn_with_config(
                 }
             };
         } else {
-            match pipe::PipeEngineClient::start(&manifest, &engine_exe, notify, &cfg.engine) {
+            let resident = resident_files(cfg);
+            match pipe::PipeEngineClient::start(
+                &manifest,
+                &engine_exe,
+                notify,
+                &cfg.engine,
+                &resident,
+            ) {
                 Ok(c) => return Some(Box::new(c)),
                 Err((e, notify)) => {
                     crate::diagnostics::log(format!(
@@ -885,6 +892,17 @@ fn spawn_child(
             None
         }
     }
+}
+
+/// The files the IME reads with every key, on the app's thread: the lexicon
+/// and the mixed-input tables. The shared server keeps them in RAM for every
+/// app (`setsuna_pipe::resident`).
+#[cfg(windows)]
+fn resident_files(cfg: &crate::config::Config) -> Vec<PathBuf> {
+    let set = |p: &Option<String>| p.clone().filter(|p| !p.is_empty()).map(PathBuf::from);
+    let tables =
+        set(&cfg.frontend.mixed_model).and_then(|dir| crate::mixed_tables::mapped_file(&dir));
+    tables.into_iter().chain(set(&cfg.lexicon.file)).collect()
 }
 
 /// Daemon command line derived from the engine config. Only knobs the
