@@ -332,7 +332,7 @@ pub fn main(args: Vec<String>) -> Result<()> {
             let cases: Vec<Case> = read_jsonl(&need("--cases")?)?;
             let predictions: Vec<Prediction> = read_jsonl(&need("--predictions")?)?;
             let show = flag("--show").map_or(Ok(20), |s| s.parse())?;
-            score(&cases, &predictions, show);
+            score(&cases, &predictions, show, &mut std::io::stdout().lock())?;
         }
         Some("typos") => {
             let cases: Vec<Case> = read_jsonl(&need("--cases")?)?;
@@ -719,7 +719,10 @@ fn type_line(
 }
 
 fn full_width(c: char) -> char {
-    char::from_u32(c as u32 - 0x21 + 0xff01).unwrap_or(c)
+    match c {
+        '!'..='~' => char::from_u32(c as u32 - 0x21 + 0xff01).unwrap_or(c),
+        _ => c,
+    }
 }
 
 fn trace(typed: &str, before: Option<&str>, no_mixed: bool, model: Option<String>) {
@@ -931,8 +934,8 @@ fn mask_of(typed: &str, expected: &str) -> Vec<Option<mixed::Lang>> {
             .find(|&j| !e[j].is_ascii_alphabetic())
             .unwrap_or(e.len());
         let run = &e[i..j];
-        if let Some(k) =
-            (at..=low.len().saturating_sub(run.len())).find(|&k| low[k..k + run.len()] == *run)
+        let last = low.len().checked_sub(run.len());
+        if let Some(k) = last.and_then(|last| (at..=last).find(|&k| low[k..k + run.len()] == *run))
         {
             mask[k..k + run.len()].fill(Some(mixed::Lang::En));
             at = k + run.len();
@@ -1052,6 +1055,7 @@ fn flips(
     for line in lines {
         writeln!(w, "{line}")?;
     }
+    w.flush()?;
     Ok(())
 }
 
@@ -1197,7 +1201,12 @@ fn tune(model: &mut MixedModel, cases: &[Case], fixed: &[&str], typo_weight: f64
     eprintln!("best {best:.4}");
 }
 
-fn score(cases: &[Case], predictions: &[Prediction], show: usize) {
+fn score(
+    cases: &[Case],
+    predictions: &[Prediction],
+    show: usize,
+    out: &mut impl Write,
+) -> std::io::Result<()> {
     let actual: BTreeMap<String, String> = predictions
         .iter()
         .map(|p| (p.id.clone(), p.actual.clone()))
@@ -1221,30 +1230,32 @@ fn score(cases: &[Case], predictions: &[Prediction], show: usize) {
             ));
         }
     }
-    println!("{:<22} {:>11} {:>7}  ignoring case", "", "", "");
+    writeln!(out, "{:<22} {:>11} {:>7}  ignoring case", "", "", "")?;
     let pct = |p: usize, t: usize| 100.0 * p as f64 / t.max(1) as f64;
     let all = crate::score::Tally::default();
     let all = tally.get("all").unwrap_or(&all);
     let cats = tally.iter().filter(|(cat, _)| *cat != "all");
     for (cat, t) in cats.chain([(&"all".to_string(), all)]) {
-        println!(
+        writeln!(
+            out,
             "{cat:<22} {:>5}/{:<5} {:>6.1}%  {:>6.1}%",
             t.exact,
             t.n,
             pct(t.exact, t.n),
             pct(t.right, t.n)
-        );
+        )?;
     }
-    let missing = cases.len() - all.n;
+    let missing = cases.len().saturating_sub(all.n);
     if missing > 0 {
-        println!("{missing} cases have no prediction");
+        writeln!(out, "{missing} cases have no prediction")?;
     }
     for failure in failures.iter().take(show) {
-        println!("  {failure}");
+        writeln!(out, "  {failure}")?;
     }
     if failures.len() > show {
-        println!("  … {} more", failures.len() - show);
+        writeln!(out, "  … {} more", failures.len() - show)?;
     }
+    Ok(())
 }
 
 fn read_jsonl<T: for<'de> Deserialize<'de>>(path: &str) -> Result<Vec<T>> {
@@ -1268,6 +1279,7 @@ fn write_jsonl<T: Serialize>(path: &str, items: &[T]) -> Result<()> {
         serde_json::to_writer(&mut w, item)?;
         w.write_all(b"\n")?;
     }
+    w.flush().with_context(|| path.to_string())?;
     Ok(())
 }
 
@@ -1286,8 +1298,767 @@ mod tests {
         "sudachipydebunkatsu",
     ];
 
+    fn case(id: &str, cat: &str, typed: &str, expected: &str) -> Case {
+        Case {
+            id: id.to_string(),
+            cat: cat.to_string(),
+            typed: typed.to_string(),
+            expected: expected.to_string(),
+            before: None,
+            cased: None,
+        }
+    }
+
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "setsuna-bench-mixed-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Dir(p)
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_string_lossy().into_owned()
+        }
+
+        fn write(&self, name: &str, text: &str) -> String {
+            let p = self.path(name);
+            std::fs::write(&p, text).unwrap();
+            p
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    type Key = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+
+    fn keys(cases: &[Case]) -> Vec<Key> {
+        cases
+            .iter()
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    c.cat.clone(),
+                    c.typed.clone(),
+                    c.expected.clone(),
+                    c.before.clone(),
+                    c.cased.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn run(args: &[&str]) -> Result<()> {
+        setsuna_core::config::disable_cache();
+        main(args.iter().map(|s| s.to_string()).collect())
+    }
+
+    fn model_dir() -> String {
+        setsuna_core::config::disable_cache();
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../ime-core/data/mixed").to_string()
+    }
+
+    fn readings(lines: &[&str]) -> String {
+        lines
+            .iter()
+            .map(|r| serde_json::json!({ "reading": r }).to_string() + "\n")
+            .collect()
+    }
+
+    #[test]
+    fn neighbouring_keys_are_neighbours_both_ways() {
+        for a in 'a'..='z' {
+            let n = neighbours(a);
+            assert!(!n.is_empty(), "{a}");
+            assert!(!n.contains(a), "{a}");
+            for b in n.chars() {
+                assert!(b.is_ascii_lowercase(), "{a}: {b}");
+                assert!(neighbours(b).contains(a), "{a} -> {b} but not back");
+            }
+        }
+        for c in ['A', '1', '-', 'あ', ' '] {
+            assert_eq!(neighbours(c), "");
+        }
+    }
+
+    fn one_slip(from: &str, to: &str) -> bool {
+        let a: Vec<char> = from.chars().collect();
+        let b: Vec<char> = to.chars().collect();
+        let near = |x: char, y: char| neighbours(x).contains(y);
+        if b.len() + 1 == a.len() {
+            return (0..a.len())
+                .any(|i| a[i].is_ascii_lowercase() && a[..i] == b[..i] && a[i + 1..] == b[i..]);
+        }
+        if b.len() == a.len() + 1 {
+            return (0..a.len())
+                .any(|i| a[..=i] == b[..=i] && a[i + 1..] == b[i + 2..] && near(a[i], b[i + 1]));
+        }
+        if a.len() != b.len() {
+            return false;
+        }
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        match diff[..] {
+            [i] => near(a[i], b[i]),
+            [i, j] => j == i + 1 && a[i] == b[j] && a[j] == b[i],
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn typo_cases_slip_one_key_of_each_japanese_case() {
+        let mut before = case(
+            "corpus-00002",
+            "corpus-ja",
+            "kyouhaiitenkidesu.",
+            "きょうはいいてんきです。",
+        );
+        before.before = Some("前の文".to_string());
+        let cases = vec![
+            case(
+                "corpus-00001",
+                "corpus-ja",
+                "watashihagakuseidesu.",
+                "わたしはがくせいです。",
+            ),
+            before,
+            case(
+                "multi-ja-00001",
+                "multi-ja",
+                "arigatou.sayounara.",
+                "ありがとう。さようなら。",
+            ),
+            case("web-00001", "web-mixed", "rustdekaku", "rustでかく"),
+            case("corpus-00003", "corpus-ja", "a1", "あ1"),
+        ];
+        let mut kinds = std::collections::BTreeSet::new();
+        for seed in 0..60 {
+            let typos = typo_cases(&cases, seed);
+            assert_eq!(keys(&typos), keys(&typo_cases(&cases, seed)));
+            for t in &typos {
+                let from = cases
+                    .iter()
+                    .find(|c| t.id == format!("typo-{}", c.id))
+                    .unwrap();
+                assert!(
+                    matches!(from.cat.as_str(), "corpus-ja" | "multi-ja"),
+                    "{}",
+                    t.id
+                );
+                assert_ne!(from.id, "corpus-00003");
+                assert_eq!(t.cat, "typo-ja");
+                assert_eq!(t.before, from.before);
+                assert_eq!(t.cased, None);
+                assert!(
+                    one_slip(&from.typed, &t.typed),
+                    "{} -> {}",
+                    from.typed,
+                    t.typed
+                );
+                let n = t.typed.chars().count();
+                let ja = mixed::Span {
+                    lang: mixed::Lang::Ja,
+                    start: 0,
+                    end: n,
+                };
+                assert_eq!(t.expected, mixed::render(&t.typed, &[ja], true));
+                kinds.insert(t.typed.chars().count() as i64 - from.typed.chars().count() as i64);
+            }
+        }
+        assert_eq!(kinds.into_iter().collect::<Vec<_>>(), [-1, 0, 1]);
+        assert_eq!(keys(&typo_cases(&cases, 0)), keys(&typo_cases(&cases, 1)));
+    }
+
+    #[test]
+    fn hand_made_cases_are_numbered_by_their_line() {
+        let cases = hand_made().unwrap();
+        let lines: Vec<&str> = HAND_MADE.lines().collect();
+        for c in &cases {
+            let n: usize = c.id.strip_prefix("hand-").unwrap().parse().unwrap();
+            let cols: Vec<&str> = lines[n - 1].split('\t').collect();
+            assert_eq!(c.cat, cols[0]);
+            assert_eq!(c.typed, cols[1]);
+            assert_eq!(c.expected, cols[2]);
+            assert_eq!(
+                c.before.as_deref(),
+                cols.get(3).map(|b| b.replace('␣', " ")).as_deref()
+            );
+            assert!(!c.before.as_deref().unwrap_or("").contains('␣'));
+        }
+        assert!(cases
+            .iter()
+            .any(|c| c.before.as_deref().is_some_and(|b| b.ends_with(' '))));
+        let ids: std::collections::BTreeSet<&str> = cases.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids.len(), cases.len());
+    }
+
+    #[test]
+    fn tag_oov_moves_web_cases_with_an_unknown_latin_word() {
+        let mut cases = vec![
+            case("1", "web-mixed", "Rustdekaku", "Rustで書く"),
+            case("2", "web-mixed", "Zigdekaku", "Zigで書く"),
+            case("3", "web-mixed", "Xde", "Xで"),
+            case("4", "web-mixed", "GitHubtoRust", "GitHubとRust"),
+            case("5", "web-mixed-fused", "Zigno", "Zigの"),
+            case("6", "web-mixed-lower", "zigdekaku", "zigで書く"),
+            case("7", "web-mixed", "C++toRust", "C++とRust"),
+        ];
+        tag_oov(&mut cases, "rust\t3\ngithub\t2\n\n");
+        let cats: Vec<&str> = cases.iter().map(|c| c.cat.as_str()).collect();
+        assert_eq!(
+            cats,
+            [
+                "web-mixed",
+                "web-mixed-oov",
+                "web-mixed",
+                "web-mixed",
+                "web-mixed-fused",
+                "web-mixed-lower-oov",
+                "web-mixed",
+            ]
+        );
+    }
+
+    #[test]
+    fn multi_cases_join_two_sentences_in_one_composition() {
+        let corpus = vec![
+            case("c1", "corpus-ja", "a.", "あ。"),
+            case("c2", "corpus-ja", "i.", "い。"),
+            case("c3", "corpus-ja", "u", "う"),
+            case("c4", "corpus-ja", "e.", "え。"),
+        ];
+        let mixed = vec![
+            case("w1", "web-mixed", "Rustda.", "Rustだ。"),
+            case("w2", "web-mixed", "Goda", "Goだ"),
+            case("w3", "web-mixed-lower", "goda.", "goだ。"),
+        ];
+        let got: Vec<(String, String, String, String)> = multi_cases(&corpus, &mixed)
+            .into_iter()
+            .map(|c| (c.id, c.cat, c.typed, c.expected))
+            .collect();
+        let want = [
+            ("multi-ja-00001", "multi-ja", "a.i.", "あ。い。"),
+            (
+                "multi-ja-mixed-00001",
+                "multi-ja-mixed",
+                "a.Rustda.",
+                "あ。Rustだ。",
+            ),
+            (
+                "multi-ja-mixed-00002",
+                "multi-ja-mixed",
+                "i.Goda",
+                "い。Goだ",
+            ),
+            (
+                "multi-mixed-ja-00001",
+                "multi-mixed-ja",
+                "Rustda.e.",
+                "Rustだ。え。",
+            ),
+        ]
+        .map(|(a, b, c, d)| (a.to_string(), b.to_string(), c.to_string(), d.to_string()));
+        assert_eq!(got, want);
+        assert!(multi_cases(&[], &mixed).is_empty());
+    }
+
+    #[test]
+    fn fused_boundary_finds_a_latin_word_running_into_the_romaji_after_it() {
+        for (reading, fused) in [
+            ("5sは", true),
+            ("Japanの", true),
+            ("Gitや", true),
+            ("Macは", true),
+            ("Rustあ", true),
+            ("Japanで", false),
+            ("Appleを", false),
+            ("Rustで", false),
+            ("Linuxの", false),
+            ("1つ", false),
+            ("ぼくのPC", false),
+            ("ねこ", false),
+        ] {
+            assert_eq!(fused_boundary(reading), fused, "{reading}");
+        }
+    }
+
+    #[test]
+    fn is_kept_and_full_width_take_the_keys_a_mixed_reading_keeps_as_typed() {
+        for c in ['a', 'Z', '0', '9', '.', '+', '-', '\''] {
+            assert!(is_kept(c), "{c}");
+        }
+        for c in ['あ', '、', ' ', '!', '_', 'Ａ'] {
+            assert!(!is_kept(c), "{c}");
+        }
+        assert_eq!(full_width('!'), '！');
+        assert_eq!(full_width('A'), 'Ａ');
+        assert_eq!(full_width('~'), '～');
+        assert_eq!(full_width('?'), '？');
+        for c in ['\t', ' ', '\u{7f}', 'あ', '\0'] {
+            assert_eq!(full_width(c), c);
+        }
+    }
+
+    #[test]
+    fn mask_of_marks_the_letters_of_each_latin_run_english_in_order() {
+        use mixed::Lang::{En, Ja};
+        assert_eq!(
+            mask_of("Rustdekaku", "Rustで書く"),
+            [vec![Some(En); 4], vec![Some(Ja); 6]].concat()
+        );
+        assert_eq!(
+            mask_of("githubtogit", "GitHubとgit"),
+            [vec![Some(En); 6], vec![Some(Ja); 2], vec![Some(En); 3]].concat()
+        );
+        assert_eq!(
+            mask_of("kyou1ji", "今日1時"),
+            [vec![Some(Ja); 4], vec![None], vec![Some(Ja); 2]].concat()
+        );
+        assert_eq!(mask_of("neko", "Cat"), vec![Some(Ja); 4]);
+        assert_eq!(mask_of("", "Go"), Vec::<Option<mixed::Lang>>::new());
+        assert_eq!(mask_of("go", "Golang"), vec![Some(Ja); 2]);
+        assert_eq!(
+            mask_of("rustgo", "Rust Golang"),
+            [vec![Some(En); 4], vec![Some(Ja); 2]].concat()
+        );
+    }
+
+    #[test]
+    fn jsonl_round_trips_cases_skipping_blank_lines() {
+        let d = Dir::new("jsonl");
+        let mut with_before = case("2", "context", "sushi", "sushi");
+        with_before.before = Some("I love ".to_string());
+        with_before.cased = Some("Sushi".to_string());
+        let cases = vec![
+            case("1", "web-mixed", "Rustdekaku", "Rustで書く"),
+            with_before,
+        ];
+        let path = d.path("deep/er/cases.jsonl");
+        write_jsonl(&path, &cases).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.lines().next().unwrap().contains("before"));
+        assert!(!text.lines().next().unwrap().contains("cased"));
+        std::fs::write(&path, text.replace('\n', "\n\n  \n")).unwrap();
+        let back: Vec<Case> = read_jsonl(&path).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[1].before.as_deref(), Some("I love "));
+        assert_eq!(back[1].truth(), "Sushi");
+        assert_eq!(back[0].truth(), "Rustで書く");
+        std::fs::write(&path, "{\"id\": \"x\"}\n").unwrap();
+        let err = format!("{:#}", read_jsonl::<Case>(&path).unwrap_err());
+        assert!(err.starts_with("{\"id\": \"x\"}"), "{err}");
+        assert!(read_jsonl::<Case>(&d.path("missing.jsonl")).is_err());
+    }
+
+    #[test]
+    fn the_command_line_wants_a_known_subcommand_and_its_flags() {
+        let err = run(&["nothing"]).unwrap_err().to_string();
+        assert!(err.starts_with("usage: setsuna-bench mixed"), "{err}");
+        assert!(run(&[]).is_err());
+        let err = run(&["prepare"]).unwrap_err().to_string();
+        assert_eq!(err, "--out is required");
+        let err = run(&["score", "--cases"]).unwrap_err().to_string();
+        assert_eq!(err, "--cases is required");
+        let err = run(&["prepare", "--name-case", "loud"])
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "--name-case loud: acronyms, proper or off");
+    }
+
+    #[test]
+    fn prepare_writes_the_hand_made_corpus_mixed_and_multi_cases() {
+        let d = Dir::new("prepare");
+        let corpus = d.write(
+            "corpus.jsonl",
+            &(readings(&[
+                "あ",
+                "きょうはいいてんきです。",
+                "漢字です",
+                "あしたはあめです。",
+            ]) + "not json\n"
+                + &readings(&["さようならまたあした。"])),
+        );
+        let mixed = d.write(
+            "mixed.jsonl",
+            &readings(&["Rustでかく。", "Japanのひと", "zigでかく", "漢字とRust"]),
+        );
+        let vocab = d.write("latin.tsv", "rust\t1\njapan\t1\n");
+        let out = d.path("cases.jsonl");
+        run(&[
+            "prepare",
+            "--corpus",
+            &corpus,
+            "--corpus-n",
+            "2",
+            "--mixed",
+            &mixed,
+            "--vocab",
+            &vocab,
+            "--out",
+            &out,
+        ])
+        .unwrap();
+        let cases: Vec<Case> = read_jsonl(&out).unwrap();
+        let hand = hand_made().unwrap().len();
+        let rest: Vec<(&str, &str, &str, &str, Option<&str>)> = cases[hand..]
+            .iter()
+            .map(|c| {
+                (
+                    c.id.as_str(),
+                    c.cat.as_str(),
+                    c.typed.as_str(),
+                    c.expected.as_str(),
+                    c.cased.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rest,
+            [
+                (
+                    "corpus-00001",
+                    "corpus-ja",
+                    "kyouhaiitenkidesu.",
+                    "きょうはいいてんきです。",
+                    None
+                ),
+                (
+                    "corpus-00002",
+                    "corpus-ja",
+                    "ashitahaamedesu.",
+                    "あしたはあめです。",
+                    None
+                ),
+                (
+                    "web-00001",
+                    "web-mixed",
+                    "Rustdekaku.",
+                    "Rustでかく。",
+                    None
+                ),
+                (
+                    "web-00002",
+                    "web-mixed-fused",
+                    "Japannohito",
+                    "Japanのひと",
+                    None
+                ),
+                ("web-00003", "web-mixed-oov", "zigdekaku", "zigでかく", None),
+                (
+                    "web-lower-00001",
+                    "web-mixed-lower",
+                    "rustdekaku.",
+                    "rustでかく。",
+                    Some("Rustでかく。")
+                ),
+                (
+                    "web-lower-00002",
+                    "web-mixed-lower-fused",
+                    "japannohito",
+                    "japanのひと",
+                    Some("Japanのひと")
+                ),
+                (
+                    "multi-ja-00001",
+                    "multi-ja",
+                    "kyouhaiitenkidesu.ashitahaamedesu.",
+                    "きょうはいいてんきです。あしたはあめです。",
+                    None
+                ),
+                (
+                    "multi-ja-mixed-00001",
+                    "multi-ja-mixed",
+                    "kyouhaiitenkidesu.Rustdekaku.",
+                    "きょうはいいてんきです。Rustでかく。",
+                    None
+                ),
+                (
+                    "multi-mixed-ja-00001",
+                    "multi-mixed-ja",
+                    "Rustdekaku.ashitahaamedesu.",
+                    "Rustでかく。あしたはあめです。",
+                    None
+                ),
+            ]
+        );
+        assert!(run(&["prepare", "--corpus", &d.path("none.jsonl"), "--out", &out]).is_err());
+        assert!(run(&[
+            "prepare",
+            "--corpus",
+            &corpus,
+            "--corpus-n",
+            "two",
+            "--out",
+            &out
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn run_and_score_type_the_cases_with_and_without_the_mixed_model() {
+        let d = Dir::new("run");
+        let mut ctx = case("c-2", "context", "sushi", "sushi");
+        ctx.before = Some("I love ".to_string());
+        let cases = vec![
+            case(
+                "c-1",
+                "corpus-ja",
+                "kyouhaiitenkidesu.",
+                "きょうはいいてんきです。",
+            ),
+            ctx,
+            case("c-3", "web-mixed", "Rustdekaku", "Rustでかく"),
+        ];
+        let path = d.path("cases.jsonl");
+        write_jsonl(&path, &cases).unwrap();
+        let plain = d.path("plain.jsonl");
+        run(&["run", "--cases", &path, "--out", &plain]).unwrap();
+        let p: Vec<Prediction> = read_jsonl(&plain).unwrap();
+        assert_eq!(
+            p.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["c-1", "c-2", "c-3"]
+        );
+        assert_eq!(p[0].actual, "きょうはいいてんきです。");
+        let model = d.path("model.jsonl");
+        run(&[
+            "run",
+            "--cases",
+            &path,
+            "--model",
+            &model_dir(),
+            "--out",
+            &model,
+        ])
+        .unwrap();
+        let m: Vec<Prediction> = read_jsonl(&model).unwrap();
+        assert_eq!(m[0].actual, "きょうはいいてんきです。");
+        assert_eq!(m[2].actual, "Rustでかく");
+        let bridge = d.path("bridge.jsonl");
+        run(&[
+            "run",
+            "--cases",
+            &path,
+            "--model",
+            &model_dir(),
+            "--bridge",
+            "--out",
+            &bridge,
+        ])
+        .unwrap();
+        let b: Vec<Prediction> = read_jsonl(&bridge).unwrap();
+        assert_eq!(b[0].actual, "きょうはいいてんきです。");
+        assert_eq!(b[1].actual, "sushi");
+        assert_eq!(b[2].actual, "Rustでかく");
+        let err = run(&["run", "--cases", &path, "--bridge", "--out", &bridge]).unwrap_err();
+        assert_eq!(err.to_string(), "--model is required");
+        write_jsonl(&model, &m[..2]).unwrap();
+        run(&[
+            "score",
+            "--cases",
+            &path,
+            "--predictions",
+            &model,
+            "--show",
+            "0",
+        ])
+        .unwrap();
+        run(&["score", "--cases", &path, "--predictions", &plain]).unwrap();
+    }
+
+    #[test]
+    fn score_counts_each_category_with_and_without_case_and_lists_failures() {
+        let mut cased = case("c-3", "web-mixed-lower", "rustdekaku", "rustでかく");
+        cased.cased = Some("Rustでかく".to_string());
+        let mut ctx = case("c-4", "context", "sushi", "sushi");
+        ctx.before = Some("I love ".to_string());
+        let cases = vec![
+            case("c-1", "corpus-ja", "kyouha", "きょうは"),
+            case("c-2", "corpus-ja", "ashita", "あした"),
+            cased,
+            ctx,
+            case("c-5", "all", "a", "あ"),
+        ];
+        let predictions: Vec<Prediction> = [
+            ("c-1", "きょうは"),
+            ("c-2", "明日"),
+            ("c-3", "rustでかく"),
+            ("c-4", "すし"),
+            ("c-5", "あ"),
+        ]
+        .into_iter()
+        .map(|(id, actual)| Prediction {
+            id: id.to_string(),
+            actual: actual.to_string(),
+        })
+        .collect();
+        let mut out = Vec::new();
+        score(&cases, &predictions, 1, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let line = |cat: &str| {
+            text.lines()
+                .find(|l| l.split_whitespace().next() == Some(cat))
+                .unwrap_or_else(|| panic!("{cat} not in {text}"))
+                .split_whitespace()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(line("corpus-ja")[1..], ["1/2", "50.0%", "50.0%"]);
+        assert_eq!(line("web-mixed-lower")[1..], ["0/1", "0.0%", "100.0%"]);
+        assert_eq!(line("context")[1..], ["0/1", "0.0%", "0.0%"]);
+        assert_eq!(line("all")[1..], ["2/5", "40.0%", "60.0%"]);
+        assert!(
+            text.contains("  [corpus-ja] ashita → 明日 (expected あした)"),
+            "{text}"
+        );
+        assert!(text.contains("  … 2 more"), "{text}");
+        assert!(!text.contains("have no prediction"), "{text}");
+        let mut out = Vec::new();
+        score(&cases, &predictions[..3], 5, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("2 cases have no prediction"), "{text}");
+        assert!(!text.contains("「I love 」+"), "{text}");
+        let mut out = Vec::new();
+        score(&cases, &predictions, 9, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("  [context] 「I love 」+ sushi → すし (expected sushi)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn typos_writes_a_slip_of_each_japanese_case() {
+        let d = Dir::new("typos");
+        let cases = vec![
+            case(
+                "c-1",
+                "corpus-ja",
+                "kyouhaiitenkidesu.",
+                "きょうはいいてんきです。",
+            ),
+            case("c-2", "web-mixed", "Rustdekaku", "Rustでかく"),
+        ];
+        let path = d.path("cases.jsonl");
+        write_jsonl(&path, &cases).unwrap();
+        let out = d.path("typos.jsonl");
+        run(&["typos", "--cases", &path, "--seed", "5", "--out", &out]).unwrap();
+        let typos: Vec<Case> = read_jsonl(&out).unwrap();
+        assert_eq!(keys(&typos), keys(&typo_cases(&cases, 5)));
+        assert_eq!(typos.len(), 1);
+        assert_eq!(typos[0].id, "typo-c-1");
+    }
+
+    #[test]
+    fn gap_flips_and_live_read_the_cases_with_the_shipped_model() {
+        let d = Dir::new("model");
+        let cases = vec![
+            case(
+                "c-1",
+                "corpus-ja",
+                "kyouhaiitenkidesu.",
+                "きょうはいいてんきです。",
+            ),
+            case("c-2", "web-mixed", "Rustdekaku", "Rustでかく"),
+            case("c-3", "web-mixed", "sushidekaku", "sushiでかく"),
+            case(
+                "c-4",
+                "corpus-ja",
+                "kanojohapenwomotsu",
+                "かのじょはぺんをもつ",
+            ),
+        ];
+        let path = d.path("cases.jsonl");
+        write_jsonl(&path, &cases).unwrap();
+        run(&[
+            "gap",
+            "--cases",
+            &path,
+            "--model",
+            &model_dir(),
+            "--show",
+            "5",
+        ])
+        .unwrap();
+        run(&[
+            "live",
+            "--cases",
+            &path,
+            "--model",
+            &model_dir(),
+            "--show",
+            "5",
+        ])
+        .unwrap();
+        let out = d.path("flips.jsonl");
+        run(&[
+            "flips",
+            "--cases",
+            &path,
+            "--model",
+            &model_dir(),
+            "--out",
+            &out,
+        ])
+        .unwrap();
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.lines().count() > 0, "no flips written");
+        for line in text.lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let word = v["word"].as_str().unwrap();
+            assert!(
+                word.len() >= 3 && word.chars().all(|c| c.is_ascii_alphabetic()),
+                "{line}"
+            );
+            assert!(v["gap"].as_f64().is_some(), "{line}");
+            assert!(v["ok"].is_boolean() && v["ok2"].is_boolean(), "{line}");
+            let case = cases.iter().find(|c| c.id == v["id"]).unwrap();
+            assert!(case.typed.contains(word), "{line}");
+        }
+        let err = run(&["gap", "--cases", &path, "--model", &d.path("none")]);
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn load_model_takes_names_and_params_from_the_command_line() {
+        let d = Dir::new("load");
+        let names = d.write("names.tsv", "Zylqa\t1\n");
+        let args: Vec<String> = ["--names", names.as_str()]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(!load_model(&model_dir(), &[]).unwrap().knows("Zylqa"));
+        let model = load_model(&model_dir(), &args).unwrap();
+        assert!(model.knows("zylqa"));
+        let bad: Vec<String> = ["--param", "no_such_param=1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(load_model(&model_dir(), &bad).is_err());
+        let missing: Vec<String> = ["--names", &d.path("none.tsv")]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert!(load_model(&model_dir(), &missing).is_err());
+    }
+
     #[test]
     fn hand_made_cases_commit_as_expected_with_the_shipped_model() {
+        setsuna_core::config::disable_cache();
         let frontend = setsuna_core::config::FrontendCfg {
             mixed_model: Some(
                 concat!(env!("CARGO_MANIFEST_DIR"), "/../ime-core/data/mixed").to_string(),

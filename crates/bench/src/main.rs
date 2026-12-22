@@ -226,8 +226,8 @@ fn main() -> Result<()> {
         }
         #[cfg(windows)]
         Cmd::Tsf(args) => tsf::run(args)?,
-        Cmd::Score { sets, runs } => score_runs(&sets, &runs)?,
-        Cmd::Report { sets, runs } => report(&sets, &runs)?,
+        Cmd::Score { sets, runs } => score_runs(&sets, &runs, &mut std::io::stdout().lock())?,
+        Cmd::Report { sets, runs } => report(&sets, &runs, &mut std::io::stdout().lock())?,
         Cmd::Rank {
             run,
             lexicons,
@@ -253,7 +253,7 @@ fn read_run(dir: &std::path::Path) -> Result<(BTreeMap<String, String>, serde_js
     Ok((outputs, meta))
 }
 
-fn report(sets: &std::path::Path, runs: &std::path::Path) -> Result<()> {
+fn report(sets: &std::path::Path, runs: &std::path::Path, out: &mut impl Write) -> Result<()> {
     let rows = set::load(sets, &[])?;
     let mut cats: Vec<String> = rows.iter().map(|r| r.category.clone()).collect();
     cats.sort();
@@ -283,36 +283,41 @@ fn report(sets: &std::path::Path, runs: &std::path::Path) -> Result<()> {
         })
         .unwrap_or(0.0);
 
-    println!("Accuracy: exact % per category (rows), CER over all");
-    print!("{:18}", "run");
+    writeln!(
+        out,
+        "Accuracy: % right per category (as scored: width, case and spaces aside), CER over all"
+    )?;
+    write!(out, "{:18}", "run")?;
     for c in &cats {
-        print!("{:>9}", c);
+        write!(out, "{:>9}", c)?;
     }
-    println!("{:>8}", "CER");
+    writeln!(out, "{:>8}", "CER")?;
     for (n, (outputs, _)) in &loaded {
         if n.starts_with("none") {
             continue;
         }
         let t = score::tally(&rows, outputs);
-        print!("{n:18}");
+        write!(out, "{n:18}")?;
         for c in &cats {
             match t.get(c) {
-                Some(x) if x.n > 0 => print!("{:>9.1}", 100.0 * x.right as f64 / x.n as f64),
-                _ => print!("{:>9}", "-"),
-            }
+                Some(x) if x.n > 0 => write!(out, "{:>9.1}", 100.0 * x.right as f64 / x.n as f64),
+                _ => write!(out, "{:>9}", "-"),
+            }?;
         }
         let all = t.get("all");
-        println!(
+        writeln!(
+            out,
             "{:>8.3}",
             all.map_or(f64::NAN, |x| x.cer / x.n.max(1) as f64)
-        );
+        )?;
     }
 
-    println!();
-    println!("Speed and resources, ms p50/p95: a row's keys sent at once to the field still; a key typed alone to");
-    println!("the key shown and to its conversion in; Space to the last change (rows where it changed anything).");
-    println!("CPU a row: in this process less the runner's own ({base_cpu_row:.0} ms), and in the input method's processes.");
-    println!(
+    writeln!(out)?;
+    writeln!(out, "Speed and resources, ms p50/p95: a row's keys sent at once to the field still; a key typed alone to")?;
+    writeln!(out, "the key shown and to its conversion in; Space to the last change (rows where it changed anything).")?;
+    writeln!(out, "CPU a row: in this process less the runner's own ({base_cpu_row:.0} ms), and in the input method's processes.")?;
+    writeln!(
+        out,
         "{:18}{:>8}{:>12}{:>14}{:>14}{:>16}{:>12}{:>12}{:>11}{:>12}{:>12}{:>10}",
         "run",
         "min",
@@ -326,7 +331,7 @@ fn report(sets: &std::path::Path, runs: &std::path::Path) -> Result<()> {
         "mem in MB",
         "mem own MB",
         "disk MB"
-    );
+    )?;
     for (n, (_, m)) in &loaded {
         if n.starts_with("none") {
             continue;
@@ -349,7 +354,8 @@ fn report(sets: &std::path::Path, runs: &std::path::Path) -> Result<()> {
                 f(&format!("{k}_p95"))
             )
         };
-        println!(
+        writeln!(
+            out,
             "{n:18}{:>8.1}{:>12}{:>14}{:>14}{:>16}{:>12.0}{:>12.0}{:>11.1}{:>12.1}{:>12.1}{:>10.0}",
             f("minutes"),
             p("burst_ms"),
@@ -362,7 +368,7 @@ fn report(sets: &std::path::Path, runs: &std::path::Path) -> Result<()> {
             mem_in,
             mem_own,
             f("storage_mb"),
-        );
+        )?;
     }
     Ok(())
 }
@@ -469,6 +475,9 @@ fn rank(run: &std::path::Path, lexicons: &[String], items: Option<&std::path::Pa
         }
         println!();
     }
+    if let Some(w) = items.as_mut() {
+        w.flush()?;
+    }
     Ok(())
 }
 
@@ -495,6 +504,9 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
         rows.len(),
         per
     );
+    if bad > 0 {
+        bail!("{bad} rows not typeable or duplicate");
+    }
     if !analyze {
         return Ok(());
     }
@@ -579,21 +591,22 @@ fn check(sets: &std::path::Path, analyze: bool) -> Result<()> {
     Ok(())
 }
 
-fn score_runs(sets: &std::path::Path, runs: &[String]) -> Result<()> {
+fn score_runs(sets: &std::path::Path, runs: &[String], out: &mut impl Write) -> Result<()> {
     let rows = set::load(sets, &[])?;
     let mut cats: Vec<String> = rows.iter().map(|r| r.category.clone()).collect();
     cats.dedup();
     cats.sort();
     cats.dedup();
     cats.push("all".into());
-    print!("{:24}", "run");
+    write!(out, "{:24}", "run")?;
     for c in &cats {
-        print!("{:>14}", c);
+        write!(out, "{:>14}", c)?;
     }
-    println!(
+    writeln!(
+        out,
         "{:>22}{:>22}",
         "Space shown p50/p95", "Space settled p50/p95"
-    );
+    )?;
     for spec in runs {
         let (name, path) = spec
             .split_once('=')
@@ -614,15 +627,16 @@ fn score_runs(sets: &std::path::Path, runs: &[String]) -> Result<()> {
             }
         }
         let t = score::tally(&rows, &outputs);
-        print!("{name:24}");
+        write!(out, "{name:24}")?;
         for c in &cats {
             match t.get(c) {
-                Some(x) if x.n > 0 => print!(
+                Some(x) if x.n > 0 => write!(
+                    out,
                     "{:>14}",
                     format!("{:.1} ({})", 100.0 * x.right as f64 / x.n as f64, x.n)
                 ),
-                _ => print!("{:>14}", "-"),
-            }
+                _ => write!(out, "{:>14}", "-"),
+            }?;
         }
         let pair = |v: &mut Vec<f64>| {
             format!(
@@ -631,7 +645,267 @@ fn score_runs(sets: &std::path::Path, runs: &[String]) -> Result<()> {
                 score::percentile(v, 0.95)
             )
         };
-        println!("{:>22}{:>22}", pair(&mut first), pair(&mut space));
+        writeln!(out, "{:>22}{:>22}", pair(&mut first), pair(&mut space))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use std::path::Path;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(name: &str) -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "setsuna-bench-main-{name}-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Dir(p)
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let p = self.0.join(name);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, text).unwrap();
+            p
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sets() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("sets/v1")
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn harness_flags_parse_with_their_defaults() {
+        let cli = Cli::try_parse_from([
+            "setsuna-bench",
+            "harness",
+            "--out",
+            "o.jsonl",
+            "--only",
+            "short,tech",
+            "--carry",
+        ])
+        .unwrap();
+        let Cmd::Harness {
+            sets,
+            out,
+            only,
+            no_lexicon,
+            carry,
+            key_ms,
+            quiet_ms,
+            look_ms,
+            limit,
+            ..
+        } = cli.cmd
+        else {
+            panic!("not harness");
+        };
+        assert_eq!(sets, PathBuf::from("crates/bench/sets/v1"));
+        assert_eq!(out, PathBuf::from("o.jsonl"));
+        assert_eq!(only, ["short", "tech"]);
+        assert!(!no_lexicon && carry);
+        assert_eq!(
+            (key_ms, quiet_ms, look_ms, limit),
+            (0, 100, 500, usize::MAX)
+        );
+        assert!(Cli::try_parse_from(["setsuna-bench", "harness"]).is_err());
+    }
+
+    #[test]
+    fn mixed_takes_every_argument_after_it_as_is() {
+        let cli = Cli::try_parse_from([
+            "setsuna-bench",
+            "mixed",
+            "run",
+            "--cases",
+            "c.jsonl",
+            "--bridge",
+            "--param",
+            "x=1",
+        ])
+        .unwrap();
+        let Cmd::Mixed { args } = cli.cmd else {
+            panic!("not mixed");
+        };
+        assert_eq!(
+            args,
+            ["run", "--cases", "c.jsonl", "--bridge", "--param", "x=1"]
+        );
+    }
+
+    #[test]
+    fn rank_wants_a_lexicon() {
+        assert!(Cli::try_parse_from(["setsuna-bench", "rank", "dir"]).is_err());
+        let cli = Cli::try_parse_from(["setsuna-bench", "rank", "dir", "none", "a=b.bin"]).unwrap();
+        let Cmd::Rank {
+            lexicons, items, ..
+        } = cli.cmd
+        else {
+            panic!("not rank");
+        };
+        assert_eq!(lexicons, ["none", "a=b.bin"]);
+        assert!(items.is_none());
+    }
+
+    #[test]
+    fn check_reads_the_shipped_sets_and_one_with_bad_rows() {
+        check(&sets(), false).unwrap();
+        let d = Dir::new("check");
+        d.write(
+            "x.tsv",
+            "x-1\t\tかな\t仮名\nx-1\t\tかな\t仮名\nx-2\t\t漢字\t漢字\n",
+        );
+        let err = check(&d.0, false).unwrap_err();
+        assert_eq!(err.to_string(), "2 rows not typeable or duplicate");
+        d.write("x.tsv", "x-1\t\tかな\t仮名\n");
+        check(&d.0, false).unwrap();
+        assert!(check(&d.0.join("none"), false).is_err());
+    }
+
+    #[test]
+    fn read_run_takes_the_outputs_by_id_and_the_meta() {
+        let d = Dir::new("read-run");
+        d.write(
+            "run/rows.jsonl",
+            "{\"id\":\"short-001\",\"output\":\"確認します\"}\n\n{\"id\":\"short-002\"}\n",
+        );
+        d.write("run/meta.json", "{\"rows\": 2, \"cpu_ms\": [10.0, 4.0]}");
+        let (outputs, meta) = read_run(&d.0.join("run")).unwrap();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs["short-001"], "確認します");
+        assert_eq!(outputs["short-002"], "");
+        assert_eq!(meta["rows"], 2);
+        assert!(read_run(&d.0.join("none")).is_err());
+        d.write("bad/rows.jsonl", "{}\n");
+        assert!(read_run(&d.0.join("bad")).is_err());
+    }
+
+    #[test]
+    fn report_and_score_read_runs_of_the_shipped_sets() {
+        let d = Dir::new("report");
+        let rows = "{\"id\":\"short-004\",\"output\":\"確認します\",\"space_ms\":120.0,\"space_first_ms\":40.0}\n\
+                    {\"id\":\"short-005\",\"output\":\"しょうちしました\",\"space_ms\":80.0}\n";
+        d.write("runs/ime-a/rows.jsonl", rows);
+        d.write(
+            "runs/ime-a/meta.json",
+            "{\"rows\": 2, \"minutes\": 0.5, \"cpu_ms\": [400.0, 30.0], \"idle_cpu_ms\": [5.0, 1.0], \
+             \"peak_private_mb\": [120.0, 40.0], \"base\": {\"private_mb\": 100.0}, \
+             \"burst_ms_p50\": 3.0, \"burst_ms_p95\": 9.0, \"storage_mb\": 250.0}",
+        );
+        d.write("runs/none-0/rows.jsonl", "");
+        d.write(
+            "runs/none-0/meta.json",
+            "{\"rows\": 2, \"cpu_ms\": [100.0, 0.0]}",
+        );
+        d.write("runs/stray/rows.jsonl", rows);
+        let mut out = Vec::new();
+        report(&sets(), &d.0.join("runs"), &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .filter(|l| l.starts_with("ime-a"))
+            .map(|l| l.split_whitespace().collect())
+            .collect();
+        assert_eq!(lines.len(), 2, "{text}");
+        assert_eq!(
+            lines[0],
+            ["ime-a", "-", "-", "-", "-", "-", "50.0", "-", "-", "50.0", "0.333"]
+        );
+        assert_eq!(lines[1][1..3], ["0.5", "3/9"]);
+        assert_eq!(
+            lines[1][lines[1].len() - 6..],
+            ["150", "15", "0.1", "20.0", "40.0", "250"]
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("none") || l.starts_with("stray")),
+            "{text}"
+        );
+        let run = d.write("run.jsonl", rows);
+        let mut out = Vec::new();
+        score_runs(
+            &sets(),
+            &[format!("a={}", run.display()), run.display().to_string()],
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let a: Vec<&str> = text
+            .lines()
+            .find(|l| l.starts_with("a "))
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(a[6..8], ["50.0", "(2)"]);
+        assert_eq!(
+            a[a.len() - 8..],
+            ["50.0", "(2)", "40", "/", "40", "120", "/", "120"]
+        );
+        assert_eq!(text.lines().count(), 3, "{text}");
+        let mut out = Vec::new();
+        assert!(score_runs(&sets(), &["a=missing.jsonl".to_string()], &mut out).is_err());
+        assert!(report(&sets(), &d.0.join("none"), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn rank_orders_each_bench_file_and_writes_the_lists() {
+        let d = Dir::new("rank");
+        d.write(
+            "run/ajimee__beam.full.jsonl",
+            &[
+                serde_json::json!({
+                    "bench": "ajimee", "index": 0, "category": "x",
+                    "reading": "かくにん", "context": "",
+                    "candidates": ["確認", "核人"], "candidate_scores": [-1.0, -3.0],
+                    "references": ["確認"],
+                }),
+                serde_json::json!({
+                    "bench": "ajimee", "index": 1, "category": "x",
+                    "reading": "なし", "context": "", "candidates": [], "references": ["無し"],
+                }),
+            ]
+            .map(|v| v.to_string() + "\n")
+            .concat(),
+        );
+        d.write("run/other.jsonl", "not json\n");
+        let items = d.0.join("items.jsonl");
+        rank(&d.0.join("run"), &["none".to_string()], Some(&items)).unwrap();
+        let text = std::fs::read_to_string(&items).unwrap();
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["index"], 0);
+        assert_eq!(lines[0]["references"], serde_json::json!(["確認"]));
+        assert_eq!(
+            lines[0]["lists"]["engine"],
+            serde_json::json!(["確認", "核人"])
+        );
+        assert_eq!(lines[0]["lists"]["none"][0], "確認");
+        let err = rank(&d.0.join("run"), &["lexicon".to_string()], None).unwrap_err();
+        assert_eq!(err.to_string(), "lexicon: name=path or none");
+        assert!(rank(&d.0.join("run"), &["a=missing.bin".to_string()], None).is_err());
+    }
 }

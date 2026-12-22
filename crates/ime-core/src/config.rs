@@ -1269,6 +1269,12 @@ pub fn config_dir() -> Option<PathBuf> {
     base.map(|b| b.join("setsuna-ime"))
 }
 
+static NO_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn disable_cache() {
+    NO_CACHE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Where data made from the installed files is kept to be read again (the
 /// mixed-input model's tables, `mixed_tables`): `cache` in the app's state
 /// directory where it named one ([`set_app_dirs`]: Android), else
@@ -1278,7 +1284,7 @@ pub fn config_dir() -> Option<PathBuf> {
 pub fn cache_dir() -> Option<PathBuf> {
     // nor this crate's tests, which would leave their models' tables in the
     // user's cache
-    if process_is_elevated() || cfg!(test) {
+    if process_is_elevated() || cfg!(test) || NO_CACHE.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     if let Some(dirs) = app_dirs() {
