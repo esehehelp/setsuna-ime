@@ -1758,7 +1758,7 @@ impl MixedModel {
                 word.iter_mut().for_each(|c| c.make_ascii_uppercase());
             }
         }
-        english_case(&mut chars, &mut spans[..sentence]);
+        english_case(&mut chars, &mut spans[..sentence], before.unwrap_or(""));
         if casing.sentences {
             english_punctuation(&chars, &mut spans, before.unwrap_or(""));
         }
@@ -2183,12 +2183,14 @@ fn english_sentence(chars: &[char], spans: &[Span], before: Option<&str>) -> usi
 /// An English sentence's case (`english_sentence`): its punctuation becomes
 /// English (as typed, not 、。), its words typed in lowercase start with a
 /// capital at its start and after `.` `!` `?`, and `i` (`i'm`) is `I`.
-fn english_case(chars: &mut [char], sentence: &mut [Span]) {
+fn english_case(chars: &mut [char], sentence: &mut [Span], before: &str) {
     let ends_sentence = |s: &[char]| s.iter().any(|c| matches!(c, '.' | '!' | '?'));
     let mut capital = true;
     for span in sentence {
         if span.lang == Lang::Ja {
-            span.lang = Lang::En;
+            if !japanese_colon(chars, *span, before) {
+                span.lang = Lang::En;
+            }
             capital |= ends_sentence(&chars[span.start..span.end]);
             continue;
         }
@@ -2314,6 +2316,22 @@ pub fn english_after(before: &str) -> bool {
     !japanese && (words >= 2 || !prev_ja)
 }
 
+pub fn english_mark_after(mark: char, before: &str) -> bool {
+    english_after(before) && !(mark == ':' && colon_is_japanese(before))
+}
+
+pub(crate) fn colon_is_japanese(before: &str) -> bool {
+    let last = before.chars().rev().find(|c| matches!(c, ':' | '：'));
+    last == Some('：') || last.is_none() && sentence_of(before).2
+}
+
+fn japanese_colon(chars: &[char], mark: Span, before: &str) -> bool {
+    chars[mark.start..mark.end] == [':'] && chars.get(mark.end) != Some(&' ') && {
+        let typed: String = chars[..mark.start].iter().collect();
+        colon_is_japanese(&format!("{before}{typed}"))
+    }
+}
+
 /// The punctuation right after an English word is English when its
 /// sentence is (`english_after`, the text before the caret and the spans
 /// before it read as one text): `this is a pen.`, `hello, world.`, `.`
@@ -2331,7 +2349,11 @@ fn english_punctuation(chars: &[char], spans: &mut [Span], before: &str) {
             } else {
                 k > 0 && spans[k - 1].end == s.start && spans[k - 1].lang == Lang::En
             };
-            let english = s.lang == Lang::En || after_word && !japanese && (words >= 2 || !prev_ja);
+            let english = s.lang == Lang::En
+                || after_word
+                    && !japanese
+                    && (words >= 2 || !prev_ja)
+                    && !japanese_colon(chars, s, before);
             if english {
                 spans[k].lang = Lang::En;
             }

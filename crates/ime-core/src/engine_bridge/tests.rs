@@ -5347,6 +5347,38 @@ fn a_comma_after_english_text_is_one_and_sentence_case_off_keeps_the_japanese() 
 }
 
 #[test]
+fn a_colon_after_english_words_is_the_documents() {
+    let (mut bridge, _mock) = bridge_with_mock();
+    for before in [
+        "もう書けない。Python DSL",
+        "- 検討した\n- Python DSL",
+        "結果：good\nPython DSL",
+    ] {
+        bridge.set_app_context(Some(before));
+        let out = bridge.handle_punctuation("：");
+        assert_eq!(out.actions, [preedit_action("：")], "{before}");
+        bridge.handle_escape();
+    }
+    for before in ["This is it", "note: a\nPython DSL", "結果。note: my DSL"] {
+        bridge.set_app_context(Some(before));
+        let out = bridge.handle_punctuation("：");
+        assert_eq!(out.actions, [commit(":")], "{before}");
+    }
+    bridge.set_app_context(Some("もう書けない。Python DSL"));
+    assert_eq!(bridge.handle_punctuation("。").actions, [commit(".")]);
+
+    let (mut bridge, _mock) = mixed_bridge();
+    bridge.set_app_context(Some("もう書けない。"));
+    type_str(&mut bridge, "hello");
+    bridge.handle_space();
+    type_str(&mut bridge, "google");
+    let out = bridge.handle_punctuation("：");
+    assert_eq!(preedit(&out.actions).as_deref(), Some("Hello google："));
+    let out = bridge.handle_space();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("Hello google: "));
+}
+
+#[test]
 fn a_pinned_candidate_stays_over_a_learned_one_with_mixed_input() {
     let dir = temp_dir("pin-mixed");
     let (mut bridge, mock) = mixed_bridge();

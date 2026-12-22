@@ -806,6 +806,7 @@ pub fn auto_width(cand: &str, context: &str) -> String {
         inside || {
             let before: String = context.chars().chain(chars[..i].iter().copied()).collect();
             !crate::mixed::sentence_of(&before).0
+                && !(half[i] == ':' && crate::mixed::colon_is_japanese(&before))
         }
     };
     (0..chars.len())
@@ -1211,6 +1212,9 @@ mod tests {
             auto("しょうさいはhttps://a.com", "詳細はhttps://a.com", ""),
             "詳細はhttps://a.com"
         );
+        assert_eq!(auto("My DSL:", "My DSL:", "書けない。"), "My DSL：");
+        assert_eq!(auto("My DSL:", "My DSL:", ""), "My DSL:");
+        assert_eq!(auto("See http://a", "See http://a", "あ："), "See http://a");
         // full-width letters: their symbols too
         assert_eq!(auto("Ｏｋ！", "Ok!", "ＸＹＺ"), "Ｏｋ！");
         // English inside Japanese ends as Japanese does

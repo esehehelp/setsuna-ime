@@ -700,10 +700,17 @@ impl ComposingText {
     /// Whether the composition ends in an English word.
     pub fn ends_in_english(&self) -> bool {
         let len = self.raw.chars().count();
-        self.with_cased_mixed(&self.raw, true, |_, spans| {
+        self.with_cased_mixed(&self.raw, true, |chars, spans| {
+            let english = |s: &Span| s.lang == Lang::En;
+            let phrase_colon = match spans {
+                [.., a, b, mark] => {
+                    english(a) && english(b) && b.end == mark.start && chars[mark.start..] == [':']
+                }
+                _ => false,
+            };
             spans
                 .last()
-                .is_some_and(|span| span.lang == Lang::En && span.end == len)
+                .is_some_and(|span| (english(span) || phrase_colon) && span.end == len)
         })
         .unwrap_or(false)
     }

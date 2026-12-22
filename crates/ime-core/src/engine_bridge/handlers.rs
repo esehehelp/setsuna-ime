@@ -1747,7 +1747,10 @@ impl EngineBridge {
             match &self.phase {
                 _ if !self.cfg.sentence_case || self.input_mode.is_alnum() => {}
                 Phase::Alphabet { buffer }
-                    if crate::mixed::english_after(&format!("{}{buffer}", self.ctx.context)) =>
+                    if crate::mixed::english_mark_after(
+                        c,
+                        &format!("{}{buffer}", self.ctx.context),
+                    ) =>
                 {
                     let buf = format!("{buffer}{c}");
                     self.phase = Phase::Alphabet {
@@ -1755,7 +1758,7 @@ impl EngineBridge {
                     };
                     return consumed(vec![Action::UpdatePreedit { text: buf }]);
                 }
-                Phase::Empty if crate::mixed::english_after(&self.ctx.context) => {
+                Phase::Empty if crate::mixed::english_mark_after(c, &self.ctx.context) => {
                     let text = c.to_string();
                     self.append_context(&text);
                     return consumed(vec![Action::Commit { text }]);
