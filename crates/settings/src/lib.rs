@@ -87,7 +87,7 @@ impl Files {
 /// The reply to a user dictionary message: its entries, and a status.
 fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> Value {
     let Some(path) = files.dictionary.clone() else {
-        return json!({"type": "dict", "entries": [], "status": "設定ディレクトリが見つかりません。"});
+        return json!({"type": "dict", "status": "設定ディレクトリが見つかりません。"});
     };
     let as_json = |entries: &[Entry]| -> Vec<Value> {
         entries
@@ -98,20 +98,21 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
     match action {
         "dict_save" if elevated => json!({
             "type": "dict",
-            "entries": as_json(&user_dict::load(&path)),
             "status": "管理者として実行中は辞書を保存できません。",
         }),
         "dict_save" if !message["entries"].is_array() => json!({
             "type": "dict",
-            "entries": as_json(&user_dict::load(&path)),
             "status": "辞書を保存できませんでした: 単語の一覧がありません。",
         }),
         "dict_save" => {
             let mut entries = Vec::new();
-            let mut bad = 0;
+            let mut left: Vec<Value> = Vec::new();
             for v in message["entries"].as_array().into_iter().flatten() {
                 let s = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
                 let (word, pos) = (s("word"), s("pos"));
+                if word.is_empty() && s("reading").is_empty() {
+                    continue;
+                }
                 let reading = match user_dict::normalize_reading(&s("reading")) {
                     Some(r) => r,
                     None if s("reading").is_empty()
@@ -120,12 +121,12 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                         String::new()
                     }
                     None => {
-                        bad += 1;
+                        left.push(v.clone());
                         continue;
                     }
                 };
                 if word.is_empty() {
-                    bad += 1;
+                    left.push(v.clone());
                     continue;
                 }
                 let pos = if pos.is_empty() {
@@ -140,18 +141,27 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                     comment: s("comment"),
                 });
             }
-            let status = match user_dict::save(&path, &entries) {
-                Ok(()) if bad > 0 => format!(
-                    "{} 件の単語を保存しました（読みまたは単語が不正な {bad} 件は除外しました）。",
-                    entries.len()
-                ),
-                Ok(()) => format!(
+            if let Err(e) = user_dict::save(&path, &entries) {
+                return json!({"type": "dict", "status": format!("辞書の保存に失敗しました: {e}")});
+            }
+            let status = if left.is_empty() {
+                format!(
                     "{} 件の単語を保存しました。変換にすぐ反映されます。",
                     entries.len()
-                ),
-                Err(e) => format!("辞書の保存に失敗しました: {e}"),
+                )
+            } else {
+                format!(
+                    "{} 件の単語を保存しました。読みまたは単語が不正な {} 件は保存していません（先頭に残しています）。",
+                    entries.len(),
+                    left.len()
+                )
             };
-            json!({"type": "dict", "entries": as_json(&user_dict::load(&path)), "status": status})
+            json!({
+                "type": "dict",
+                "entries": as_json(&user_dict::load(&path)),
+                "left": left,
+                "status": status,
+            })
         }
         "dict_import" => {
             let text = message["text"].as_str().unwrap_or_default();
@@ -166,7 +176,7 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                 )
             } else {
                 format!(
-                    "{} 件の単語を読み込みました（{} 行はスキップ: {}）。",
+                    "{} 件の単語を読み込みました（{} 行はスキップ: {}）。「辞書を保存」を押すと反映されます。",
                     entries.len(),
                     skipped.len(),
                     skipped
@@ -722,6 +732,9 @@ mod tests {
             reply["status"],
             "管理者として実行中は辞書を保存できません。"
         );
+        assert!(reply.get("entries").is_none());
+        let reply = dictionary(&s.files, true, "dict_load", &json!({}));
+        assert_eq!(reply["entries"].as_array().unwrap().len(), 1);
         assert_eq!(reply["entries"][0]["word"], "今日");
         let reply = s.lookup(&json!({"reading": "きょう"}));
         assert_eq!(
@@ -897,11 +910,16 @@ mod tests {
                 {"reading": "きょう", "word": "今日", "pos": "", "comment": "c"},
                 {"reading": "漢字", "word": "単語"},
                 {"reading": "かな", "word": "  "},
+                {"reading": "", "word": " ", "pos": "名詞", "comment": ""},
             ]}))
             .unwrap();
         assert_eq!(
             reply["status"],
-            "1 件の単語を保存しました（読みまたは単語が不正な 2 件は除外しました）。"
+            "1 件の単語を保存しました。読みまたは単語が不正な 2 件は保存していません（先頭に残しています）。"
+        );
+        assert_eq!(
+            reply["left"],
+            json!([{"reading": "漢字", "word": "単語"}, {"reading": "かな", "word": "  "}])
         );
         assert_eq!(
             reply["entries"],
@@ -917,7 +935,7 @@ mod tests {
                 reply["status"],
                 "辞書を保存できませんでした: 単語の一覧がありません。"
             );
-            assert_eq!(reply["entries"][0]["word"], "今日");
+            assert!(reply.get("entries").is_none());
         }
         assert_eq!(
             std::fs::read(dir.join("user_dictionary.txt")).unwrap(),
@@ -938,6 +956,31 @@ mod tests {
         };
         let reply = nowhere.handle(&json!({"type": "dict_load"})).unwrap();
         assert_eq!(reply["status"], "設定ディレクトリが見つかりません。");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dictionary_that_cannot_be_saved_leaves_the_page_its_words() {
+        let dir = scratch("dict-unsaved");
+        let files = Files {
+            dictionary: Some(dir.join("a-file").join("user_dictionary.txt")),
+            ..Files::default()
+        };
+        std::fs::write(dir.join("a-file"), "").unwrap();
+        let words =
+            json!({"type": "dict_save", "entries": [{"reading": "きょう", "word": "今日"}]});
+        for (elevated, status) in [(false, "辞書の保存に失敗しました"), (true, "管理者")]
+        {
+            let mut page = Page {
+                settings: Settings::load_from(files.clone(), elevated),
+            };
+            let reply = page.handle(&words).unwrap();
+            assert!(
+                reply["status"].as_str().unwrap().contains(status),
+                "{reply}"
+            );
+            assert!(reply.get("entries").is_none());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

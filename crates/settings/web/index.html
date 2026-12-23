@@ -591,8 +591,8 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 <div class="card">
   <div class="row">
     <div class="text">
-      <div class="title">登録単語</div>
-      <div class="desc" id="dict_desc">読みはひらがなで入力します（ローマ字入力可）。英字・記号のみの読み（例: w → (笑)）はそのまま入力して Space キーで変換できます。読み全体だけでなく一部に一致した場合も候補に表示されます。品詞に「短縮よみ」を指定すると完全一致時のみ表示され、「抑制単語」を指定すると変換候補から除外されます。</div>
+      <div class="title" id="dict_title">登録単語</div>
+      <div class="desc">読みはひらがなで入力します（ローマ字入力可）。英字・記号のみの読み（例: w → (笑)）はそのまま入力して Space キーで変換できます。読み全体だけでなく一部に一致した場合も候補に表示されます。品詞に「短縮よみ」を指定すると完全一致時のみ表示され、「抑制単語」を指定すると変換候補から除外されます。</div>
     </div>
     <div class="control">
       <input type="text" id="dict_search" placeholder="検索">
@@ -1054,6 +1054,9 @@ let canSave = false;   // false while the file could not be read
 let learned = null;
 let hasHistory = false;
 let dict = [];
+let dictEdited = false;
+let awaited = 0;
+const DICT_SHOWN = 300;
 const DICT_POS = ["名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "抑制単語"];
 let hidden = [];
 let pinned = [];
@@ -1453,21 +1456,33 @@ function renderDict() {
   const rows = dict
     .map((e, i) => [e, i])
     .filter(([e]) => !query || e.reading.includes(query) || e.word.includes(query));
-  $("dict_rows").replaceChildren(...rows.slice(0, 300).map(([e, i]) => {
+  const shown = rows.slice(0, DICT_SHOWN).map(([e, i]) => {
     const reading = el("input", { type: "text", value: e.reading, placeholder: "読み" });
     const word = el("input", { type: "text", value: e.word, placeholder: "単語" });
     const pos = el("select", {}, ...[...new Set([...DICT_POS, e.pos])].map((p) =>
       el("option", { value: p, textContent: p, selected: p === e.pos })));
     const comment = el("input", { type: "text", value: e.comment, placeholder: "コメント" });
-    reading.addEventListener("input", () => { e.reading = reading.value; });
-    word.addEventListener("input", () => { e.word = word.value; });
-    pos.addEventListener("change", () => { e.pos = pos.value; });
-    comment.addEventListener("input", () => { e.comment = comment.value; });
+    reading.addEventListener("input", () => { e.reading = reading.value; editedDict(); });
+    word.addEventListener("input", () => { e.word = word.value; editedDict(); });
+    pos.addEventListener("change", () => { e.pos = pos.value; editedDict(); });
+    comment.addEventListener("input", () => { e.comment = comment.value; editedDict(); });
     const del = el("button", { textContent: "削除", className: "danger" });
-    del.addEventListener("click", () => { dict.splice(i, 1); renderDict(); });
+    del.addEventListener("click", () => { dict.splice(i, 1); renderDict(); editedDict(); });
     return el("div", { className: "rep" }, reading, word, pos, comment, del);
-  }));
-  $("dict_desc").dataset.count = dict.length;
+  });
+  if (rows.length > shown.length) {
+    shown.push(el("div", {
+      className: "empty",
+      textContent: `${rows.length} 件のうち ${shown.length} 件を表示しています。検索で絞り込めます。`,
+    }));
+  }
+  $("dict_rows").replaceChildren(...shown);
+  $("dict_title").textContent = dict.length ? `登録単語（${dict.length} 件）` : "登録単語";
+}
+
+function editedDict() {
+  dictEdited = true;
+  changed();
 }
 
 $("dict_search").addEventListener("input", renderDict);
@@ -1475,6 +1490,8 @@ $("dict_add").addEventListener("click", () => {
   dict.unshift({ reading: "", word: "", pos: "名詞", comment: "" });
   $("dict_search").value = "";
   renderDict();
+  editedDict();
+  $("dict_rows").querySelector("input")?.focus();
 });
 $("dict_save").addEventListener("click", () => send({ type: "dict_save", entries: dict }));
 $("dict_import").addEventListener("click", () => $("dict_file").click());
@@ -1583,8 +1600,8 @@ function changed() {
     row.classList.toggle("disabled", !cfg.learning.enabled);
   }
   const dirty = configDirty() || keyboardDirty();
-  $("save").disabled = !(dirty && canSave);
-  $("revert").disabled = !dirty;
+  $("save").disabled = !(dirty && canSave || dictEdited);
+  $("revert").disabled = !(dirty || dictEdited);
 }
 
 $("punctuation").addEventListener("change", (e) => { cfg.frontend.punctuation = e.target.value; changed(); });
@@ -1765,12 +1782,18 @@ $("plan_ok").addEventListener("click", () => {
 });
 
 $("save").addEventListener("click", () => {
-  if (configDirty()) send({ type: "save", config: cfg });
-  if (keyboardDirty()) send({ type: "keyboard_save", keyboard: kb });
+  const messages = [];
+  if (canSave && configDirty()) messages.push({ type: "save", config: cfg });
+  if (canSave && keyboardDirty()) messages.push({ type: "keyboard_save", keyboard: kb });
+  if (dictEdited) messages.push({ type: "dict_save", entries: dict });
+  awaited = messages.length;
+  $("status").textContent = "";
+  messages.forEach(send);
 });
 $("revert").addEventListener("click", () => {
   cfg = JSON.parse(saved);
   if (kb) kb = JSON.parse(kbSaved);
+  if (dictEdited) send({ type: "dict_load" });
   render();
   $("status").textContent = "";
 });
@@ -1816,7 +1839,11 @@ $("app_get_dicts").addEventListener("click", () => startDownload("dictionaries")
 
 window.setsuna = {
   receive(msg) {
-    if (msg.status !== undefined && msg.status !== null) $("status").textContent = msg.status;
+    if (msg.status !== undefined && msg.status !== null) {
+      const before = awaited > 0 ? $("status").textContent : "";
+      $("status").textContent = before ? `${before} ${msg.status}` : msg.status;
+    }
+    if (awaited > 0) awaited -= 1;
     if (msg.type === "rewriter") {
       rw = msg;
       if (cfg) renderAccount();
@@ -1851,11 +1878,16 @@ window.setsuna = {
       if (msg.imported) {
         const key = (e) => `${e.reading}\t${e.word}\t${e.pos}`;
         const have = new Set(dict.map(key));
-        dict.push(...msg.imported.filter((e) => !have.has(key(e))));
+        const added = msg.imported.filter((e) => !have.has(key(e)));
+        dict = dict.concat(added);
+        if (added.length) dictEdited = true;
       } else if (msg.entries) {
-        dict = msg.entries;
+        const left = msg.left ?? [];
+        dict = left.concat(msg.entries);
+        dictEdited = left.length > 0;
       }
       renderDict();
+      changed();
       return;
     }
     if (msg.type !== "state") return;
