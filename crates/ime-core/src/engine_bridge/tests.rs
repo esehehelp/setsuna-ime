@@ -926,6 +926,108 @@ fn a_pending_n_shows_as_typed_after_the_conversion_before_it() {
     assert_eq!(mock.dispatched_readings().len(), sent);
 }
 
+fn paused_on_n(
+    typed: &str,
+    before: (&str, &str),
+    with_n: (&str, &str),
+) -> (EngineBridge, MockClient) {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, typed);
+    mock.set_result(before.0, &[before.1]);
+    bridge.apply_async_result();
+    bridge.handle_char('n');
+    mock.set_result(with_n.0, &[with_n.1]);
+    bridge.apply_async_result();
+    (bridge, mock)
+}
+
+fn pause(bridge: &mut EngineBridge) -> Option<String> {
+    let left = bridge.deferred_for()?;
+    assert!(left > Duration::from_millis(200), "{left:?}");
+    assert!(bridge.tick().is_empty());
+    bridge.comp.done_due = Some(Instant::now());
+    let shown = preedit(&bridge.tick());
+    assert!(bridge.comp.done_due.is_none());
+    shown
+}
+
+#[test]
+fn a_pause_on_a_final_n_shows_the_conversion_enter_commits() {
+    let kaizen = || paused_on_n("kaize", ("かいぜ", "カイゼ"), ("かいぜん", "改善"));
+    let (mut bridge, _) = kaizen();
+    assert_eq!(bridge.live_preedit(), "カイゼn");
+    assert_eq!(pause(&mut bridge).as_deref(), Some("改善"));
+    assert_eq!(bridge.live_preedit(), "改善");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["改善"]);
+
+    let (mut bridge, _) = kaizen();
+    pause(&mut bridge);
+    let out = bridge.handle_char('a');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("カイゼな"));
+
+    let (mut bridge, _) = kaizen();
+    pause(&mut bridge);
+    bridge.comp.list_starts.insert("改善".into(), vec![0, 2]);
+    assert_eq!(
+        preedit(&bridge.handle_backspace().actions).as_deref(),
+        Some("改")
+    );
+
+    let (mut bridge, _) = kaizen();
+    assert_eq!(
+        preedit(&bridge.handle_backspace().actions).as_deref(),
+        Some("カイゼ")
+    );
+
+    let (mut bridge, _) = kaizen();
+    pause(&mut bridge);
+    assert_eq!(
+        preedit(&bridge.handle_escape().actions).as_deref(),
+        Some("かいぜn")
+    );
+
+    let (mut bridge, _) = kaizen();
+    pause(&mut bridge);
+    let (list, _) = shown(&bridge.handle_space().actions).unwrap();
+    assert_eq!(list[0], "改善");
+}
+
+#[test]
+fn a_pause_on_an_n_that_ends_no_word_leaves_it_as_typed() {
+    let table = "今日\tきょう\t6.0\tnoun\nは\tは\t2.0\tpart\n共犯\tきょうはん\t14.0\tnoun\n\
+                 カイゼ\tかいぜ\t18.0\tnoun\n改善\tかいぜん\t8.0\tnoun\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-pause-on-n-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let lexicon = crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    };
+    let (mut bridge, _) = paused_on_n("kyouha", ("きょうは", "今日は"), ("きょうはん", "共犯"));
+    bridge.set_lexicon(&lexicon);
+    assert_eq!(pause(&mut bridge), None);
+    assert_eq!(bridge.live_preedit(), "今日はn");
+    let (mut bridge, _) = paused_on_n("kaize", ("かいぜ", "カイゼ"), ("かいぜん", "改善"));
+    bridge.set_lexicon(&lexicon);
+    assert_eq!(pause(&mut bridge).as_deref(), Some("改善"));
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn a_result_after_the_pause_is_shown_at_once() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "kaizen");
+    bridge.comp.done_due = Some(Instant::now());
+    assert!(bridge.tick().is_empty());
+    assert!(bridge.deferred_for().is_none());
+    mock.set_result("かいぜん", &["改善"]);
+    bridge.apply_async_result();
+    assert_eq!(preedit(&bridge.tick()).as_deref(), Some("改善"));
+}
+
 #[test]
 fn a_reading_whose_end_changed_keeps_the_conversion_it_shares() {
     // mixed input reading letters otherwise, a kana replaced: the shared
@@ -1849,14 +1951,57 @@ fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_bette
         scores: vec![-1.3, -2.3],
         ..Default::default()
     };
-    super::ranking::order_candidates_with(Some(&lex), &mut r, super::ranking::Order::Whole, false);
+    super::ranking::order_candidates_with(
+        Some(&lex),
+        &mut r,
+        super::ranking::Order::Whole,
+        super::ranking::Mend::Never,
+    );
     assert_eq!(r.candidates[0], "カ事");
     let _ = std::fs::remove_file(&path);
 }
 
 #[test]
+fn a_reading_put_right_takes_the_first_place_only_from_a_slip_of_the_keys() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let table =
+        "時間\tじかん\t5.0\tnoun\nが\tが\t2.0\tparticle\n足りません\tたりません\t19.0\tverb\n\
+                 ありません\tありません\t4.0\tverb\n";
+    let lex = crate::lexicon::Lexicon::from_table(table);
+    let first = |order: Order, mend: Mend, corrected: Option<&str>| {
+        let mut r = EngineResult {
+            reading: "じかんがたりません".into(),
+            candidates: v(&["時間が足りません", "時間がありません"]),
+            scores: vec![-0.1, -0.1],
+            corrected_reading: corrected.map(str::to_string),
+            ..Default::default()
+        };
+        order_candidates_with(Some(&lex), &mut r, order, mend);
+        r.candidates[0].clone()
+    };
+    let fixed = Some("じかんがありません");
+    for order in [Order::Quick, Order::Whole] {
+        assert_eq!(
+            first(order, Mend::AsTyped, fixed),
+            "時間が足りません",
+            "{order:?}"
+        );
+        assert_eq!(
+            first(order, Mend::Slip, fixed),
+            "時間がありません",
+            "{order:?}"
+        );
+        assert_eq!(
+            first(order, Mend::Never, fixed),
+            "時間が足りません",
+            "{order:?}"
+        );
+    }
+}
+
+#[test]
 fn the_quick_order_and_the_whole_one_have_the_same_first_candidate() {
-    use super::ranking::{order_candidates_with, Order};
+    use super::ranking::{order_candidates_with, Mend, Order};
     let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\n\
                  カ\tか\t20.0\tnoun\nじ\tじ\t0.5\tparticle\n";
     let path = std::env::temp_dir().join(format!(
@@ -1872,6 +2017,7 @@ fn the_quick_order_and_the_whole_one_have_the_same_first_candidate() {
             scores: scores.to_vec(),
             ..Default::default()
         };
+        let mend = if mend { Mend::AsTyped } else { Mend::Never };
         order_candidates_with(Some(&lex), &mut r, order, mend);
         assert_eq!(r.scores.len(), r.candidates.len());
         assert!(r.scores.iter().all(|s| *s <= r.scores[0]), "{r:?}");
@@ -4993,6 +5139,8 @@ fn composition_state_clear_resets_all_transient_fields() {
             text: "今日".into(),
             held: true,
         }),
+        done_due: Some(Instant::now()),
+        done_shown: Some(("kaizen".into(), "改善".into())),
         live_out: Some((1, "きょう".into())),
         last_segment_due: true,
         list_scores: HashMap::from([("今日".into(), -1.0)]),
@@ -5029,6 +5177,8 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.unfinished.is_none());
     assert!(comp.end_reveal.is_none());
     assert!(comp.live_pick.is_none());
+    assert!(comp.done_due.is_none());
+    assert!(comp.done_shown.is_none());
     assert!(comp.live_out.is_none());
     assert!(!comp.last_segment_due);
     assert!(comp.list_scores.is_empty());

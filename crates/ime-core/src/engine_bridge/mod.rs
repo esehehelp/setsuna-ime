@@ -917,6 +917,7 @@ impl EngineBridge {
         }
         [
             self.end_reveal_for(),
+            self.done_for(),
             self.uncertain_for(),
             self.translate_ahead_for(),
         ]

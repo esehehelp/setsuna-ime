@@ -204,6 +204,8 @@ pub(super) struct CompositionState {
     pub(super) unfinished: Option<crate::engine_client::EngineResult>,
     pub(super) end_reveal: Option<(String, String, Instant)>,
     pub(super) live_pick: Option<LivePick>,
+    pub(super) done_due: Option<Instant>,
+    pub(super) done_shown: Option<(String, String)>,
     /// The request and the reading of the last live conversion asked for
     /// (`dispatch_live`), while it is on its way: what `settle_live` waits
     /// for and Space does not ask for again. Gone once a result of it or of
@@ -267,6 +269,10 @@ pub(super) struct LivePick {
 }
 
 pub(super) const STEADY_WITHIN: f32 = 4.0;
+
+pub(super) const N_DONE_AFTER: Duration = Duration::from_millis(300);
+
+pub(super) const WORD_DONE_AFTER: Duration = Duration::from_millis(600);
 
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 

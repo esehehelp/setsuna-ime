@@ -502,6 +502,7 @@ impl EngineBridge {
                 }
             }
             Phase::Composing { .. } => {
+                self.take_done();
                 if let Some(out) = self.backspace_shown() {
                     return out;
                 }
@@ -1024,6 +1025,9 @@ impl EngineBridge {
         // the last one first, as Space on it (`on_last_segment`); the
         // conversion stays, where moving the caret into it brought the kana
         // typed back
+        if delta < 0 {
+            self.take_done();
+        }
         if delta < 0 && self.shows_whole_conversion() {
             self.comp.end_reveal = None;
             let out = self.convert_typed(false, true);

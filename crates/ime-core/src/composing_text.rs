@@ -420,6 +420,10 @@ impl ComposingText {
         &self.typed_raw
     }
 
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
+    }
+
     /// Switch the input mode while preserving any uncommitted buffer and
     /// re-rendering it according to `mode`.
     pub fn set_mode(&mut self, mode: InputMode) {

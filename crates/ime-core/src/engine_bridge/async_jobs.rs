@@ -175,6 +175,8 @@ impl EngineBridge {
             let n_read = whole && self.composing.n_pending();
             if !n_read {
                 self.cache_conversion(&result.reading, &result.candidates);
+            } else if self.comp.done_due.is_none() && self.comp.done_shown.is_none() {
+                self.comp.done_due = Some(Instant::now());
             }
             self.comp.last_applied_reading = current_hira;
             return vec![Action::UpdatePreedit {
@@ -601,6 +603,10 @@ impl EngineBridge {
         let revealed = self.reveal_end();
         if !revealed.is_empty() {
             return revealed;
+        }
+        let done = self.show_done();
+        if !done.is_empty() {
+            return done;
         }
         self.uncertain_marks()
     }

@@ -17,7 +17,7 @@ use super::EngineBridge;
 /// does not has lost a char or put a kana out of place (ゼロプラモデル for
 /// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE.
 pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut EngineResult) {
-    order_candidates_with(lexicon, result, Order::Whole, true);
+    order_candidates_with(lexicon, result, Order::Whole, Mend::AsTyped);
 }
 
 /// An engine's candidate the model scores no more than this (nats) below its
@@ -35,6 +35,14 @@ const NEAR_TOP: f32 = 2.0;
 
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
+const SLIP_GAP: f64 = 8.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mend {
+    Never,
+    AsTyped,
+    Slip,
+}
 
 fn repaired(
     candidates: &[String],
@@ -72,7 +80,7 @@ pub(super) fn order_candidates_with(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &mut EngineResult,
     mode: Order,
-    mend: bool,
+    mend: Mend,
 ) {
     use unicode_normalization::UnicodeNormalization;
     // the lexicon that judges the engine's candidates: not a partial one,
@@ -133,15 +141,30 @@ pub(super) fn order_candidates_with(
         lex.cost_and_shape(&c, &r)
             .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
     };
+    let of_the_fixed = |lex: &crate::lexicon::Lexicon, c: &str| {
+        let c: String = c.nfkc().collect();
+        lex.cost_and_shape(&c, &r).is_none()
+    };
+    let alike = |lex: &crate::lexicon::Lexicon, candidates: &[String], top: usize| -> Vec<bool> {
+        if mend == Mend::Slip || fixed.is_none() {
+            return vec![true; candidates.len()];
+        }
+        let of_top = of_the_fixed(lex, &candidates[top]);
+        candidates
+            .iter()
+            .map(|c| of_the_fixed(lex, c) == of_top)
+            .collect()
+    };
     if let (Some(lex), true) = (
-        ranking.filter(|_| mode == Order::Quick && mend && scored),
+        ranking.filter(|_| mode == Order::Quick && mend != Mend::Never && scored),
         order.len() > 1,
     ) {
         let top = order[0];
         let near = |i: usize| result.scores[top] - result.scores[i] <= BROKEN_WITHIN;
         if order[1..].iter().any(|&i| near(i)) {
             let mut costs: Vec<Option<f32>> = vec![None; n];
-            for &i in order.iter().filter(|&&i| i == top || near(i)) {
+            let alike = alike(lex, &result.candidates, top);
+            for &i in order.iter().filter(|&&i| i == top || near(i) && alike[i]) {
                 costs[i] = judge(lex, &result.candidates[i]).map(|(c, _, _)| c);
             }
             if let Some(t) = repaired(&result.candidates, top, &order, &costs, &result.scores) {
@@ -268,7 +291,14 @@ pub(super) fn order_candidates_with(
             }
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
             let first = model_top.map(|t| {
-                mend.then(|| repaired(&result.candidates, t, &order, &costs, &result.scores))
+                let alike = alike(lex, &result.candidates, t);
+                let costs: Vec<Option<f32>> = costs
+                    .iter()
+                    .zip(&alike)
+                    .map(|(c, &a)| c.filter(|_| a))
+                    .collect();
+                (mend != Mend::Never)
+                    .then(|| repaired(&result.candidates, t, &order, &costs, &result.scores))
                     .flatten()
                     .unwrap_or(t)
             });
@@ -339,12 +369,29 @@ impl EngineBridge {
     }
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
+        let mend = if !self.cfg.replace_broken_top {
+            Mend::Never
+        } else if self.is_a_slip(result) {
+            Mend::Slip
+        } else {
+            Mend::AsTyped
+        };
         order_candidates_with(
             self.lexicon.as_ref().and_then(|l| l.get()),
             result,
             order,
-            self.cfg.replace_broken_top,
+            mend,
         );
+    }
+
+    fn is_a_slip(&self, result: &EngineResult) -> bool {
+        let (Some(fixed), Some(kana)) = (
+            result.corrected_reading.as_deref(),
+            self.composing.mixed_model(),
+        ) else {
+            return false;
+        };
+        kana.kana_cost(&result.reading) - kana.kana_cost(fixed) >= SLIP_GAP
     }
 
     /// Whether the lexicon's costs would change the order of a result: a
