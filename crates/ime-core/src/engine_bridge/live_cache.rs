@@ -303,7 +303,17 @@ impl EngineBridge {
                 .filter(|c| crate::reading_align::is_kanji(*c))
                 .count()
         };
-        let converted = kanji(top);
+        let was_kanji = before
+            .text
+            .chars()
+            .zip(top.chars())
+            .find(|(a, b)| a != b)
+            .is_some_and(|(a, _)| crate::reading_align::is_kanji(a));
+        let converted = if was_kanji {
+            kanji(top).min(kanji(&before.text))
+        } else {
+            kanji(top)
+        };
         let scores = &self.comp.list_scores;
         let best = *scores.get(top)?;
         list.iter()

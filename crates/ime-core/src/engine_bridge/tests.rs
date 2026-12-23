@@ -3226,7 +3226,7 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
 
     for (hold, scores) in [
         (hold, [-0.5, -5.0]),
-        (hold, [-0.5, -2.5]),
+        (hold, [-0.5, -3.7]),
         (Duration::ZERO, [-0.5, -0.9]),
     ] {
         let (mut bridge, mock) = typed(hold);
@@ -3234,6 +3234,20 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
         let actions = bridge.apply_async_result();
         assert_eq!(preedit(&actions).as_deref(), Some("タスク官僚がそ"));
     }
+}
+
+#[test]
+fn a_kanji_shown_stands_before_a_rival_with_more_of_them() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.end_hold = Duration::ZERO;
+    bridge.cfg.start_hold = Duration::from_millis(300);
+    type_str(&mut bridge, "amenohouga");
+    answer_scored(&mock, &["雨の方が"], &[-0.5]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "ya");
+    answer_scored(&mock, &["雨の萌芽や", "雨の方がや"], &[-0.5, -2.9]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "雨の方がや");
 }
 
 #[test]
