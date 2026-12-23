@@ -342,6 +342,8 @@ mod tests {
             ("kr", "ふ"),
             ("krl", "ぶ"),
             ("k", "[k]"),
+            ("ek", "し[k]"),
+            ("ekb", "しゃ"),
         ] {
             assert_eq!(read(&preset("shingetsu"), typed, false), shown, "{typed}");
         }

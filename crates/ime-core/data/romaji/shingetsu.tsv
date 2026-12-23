@@ -29,12 +29,12 @@ w	こ		DisplayAmbiguousResult
 x	け		DisplayAmbiguousResult
 y	つ		DisplayAmbiguousResult
 z	す		DisplayAmbiguousResult
-;k	き	k
+;k	き	k	DisplayAmbiguousResult
 ;l	ぎ
 ;t	きょ
 al	ば		DisplayAmbiguousResult
 bl	ざ
-ck	に	k
+ck	に	k	DisplayAmbiguousResult
 ct	にょ
 d;	ち		DisplayAmbiguousResult
 dd	ら
@@ -49,7 +49,7 @@ do	や		DisplayAmbiguousResult
 dp	ー
 du	え		DisplayAmbiguousResult
 dy	ぬ
-ek	し	k
+ek	し	k	DisplayAmbiguousResult
 el	じ
 et	しょ
 fl	ど
@@ -74,7 +74,7 @@ kw	ひ		DisplayAmbiguousResult
 kx	へ		DisplayAmbiguousResult
 kz	ね
 ll	゜
-pk	り	k
+pk	り	k	DisplayAmbiguousResult
 pt	りょ
 ql	ぞ
 rl	で		DisplayAmbiguousResult
@@ -120,16 +120,16 @@ klx	びゃ
 klz	ぴゃ
 kql	ゅ
 krl	ぶ		DisplayAmbiguousResult
-kwk	ひ	k
+kwk	ひ	k	DisplayAmbiguousResult
 kwl	び		DisplayAmbiguousResult
 kwt	ひょ
 kxl	べ		DisplayAmbiguousResult
 pkb	りゃ
 pkv	りゅ
 rli	でい		DisplayAmbiguousResult
-rlk	で	k
+rlk	で	k	DisplayAmbiguousResult
 rlt	でょ
-d;lk	ぢ	k
+d;lk	ぢ	k	DisplayAmbiguousResult
 d;lt	ぢょ
 kell	ぽ
 krll	ぷ
