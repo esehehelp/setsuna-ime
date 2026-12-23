@@ -613,9 +613,10 @@ const GOING_ON: &[&str] = &[
 
 pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let mends = reading.contains("なお");
+    let scares = reading.contains("こわ") && !reading.contains("つよ");
     let Some(top) = candidates
         .first()
-        .filter(|_| mends || reading.contains("すすめ"))
+        .filter(|_| mends || scares || reading.contains("すすめ"))
     else {
         return candidates;
     };
@@ -645,6 +646,7 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
             '治' if mends && !compound && verb("らりるれろっしすさせそ") && !ill() => {
                 '直'
             }
+            '強' if scares && verb("いくかさ") => '怖',
             '勧' if begins(i)
                 && after.strip_prefix('め').is_some_and(|rest| {
                     rest.is_empty() && !context.ends_with('の')
@@ -703,7 +705,7 @@ pub fn counters_after_digits(reading: &str, context: &str, candidates: Vec<Strin
     let counted = |text: &str, i: usize| {
         digit(text[..i].chars().next_back()) || i == 0 && digit(context.chars().next_back())
     };
-    let read = ["まん", "ふん"].iter().any(|kana| {
+    let read = ["まん", "ふん", "じかい"].iter().any(|kana| {
         reading
             .match_indices(kana)
             .any(|(i, _)| counted(reading, i))
@@ -718,10 +720,18 @@ pub fn counters_after_digits(reading: &str, context: &str, candidates: Vec<Strin
             ("満天", "万点"),
             ("マンコ", "万個"),
             ("糞", "分"),
+            ("次回", "次会"),
         ];
         let mut text = text;
         for (from, to) in wrong {
-            while let Some((i, _)) = text.match_indices(from).find(|&(i, _)| counted(&text, i)) {
+            let whole = |text: &str, i: usize| {
+                let next = text[i + from.len()..].chars().next();
+                from != "次回" || !next.is_some_and(crate::reading_align::is_kanji)
+            };
+            while let Some((i, _)) = text
+                .match_indices(from)
+                .find(|&(i, _)| counted(&text, i) && whole(&text, i))
+            {
                 text.replace_range(i..i + from.len(), to);
             }
         }
@@ -2172,6 +2182,7 @@ mod tests {
             ("じゃあすすめて", "", "じゃあ勧めて", "じゃあ進めて"),
             ("つぎはすすめてくれ", "", "次は勧めてくれ", "次は進めてくれ"),
             ("すすめといて", "", "勧めといて", "進めといて"),
+            ("おばけがこわい", "", "お化けが強い", "お化けが怖い"),
             ("じゃあすすめ", "", "じゃあ勧め", "じゃあ進め"),
             (
                 "くるからすすめておいて",
@@ -2195,6 +2206,8 @@ mod tests {
             ("ともだちにすすめて", "", "友達に勧めて"),
             ("すすめどおり", "", "勧めどおり"),
             ("すすめというか", "", "勧めというか"),
+            ("こわいしつよい", "", "怖いし強い"),
+            ("てごわい", "", "手強い"),
             ("すすめ", "学問の", "勧め"),
             ("がくもんのすすめ", "", "学問の勧め"),
             ("ともだちからすすめられた", "", "友達から勧められた"),
@@ -2222,6 +2235,11 @@ mod tests {
             listed("3まんこのねじ", "", &["3マンコのネジ"]),
             ["3万個のネジ"]
         );
+        assert_eq!(
+            listed("2じかいにいく", "", &["2次回に行く", "2次会に行く"]),
+            ["2次会に行く"]
+        );
+        assert_eq!(listed("2じかいとう", "", &["2次回答"]), ["2次回答"]);
         for (reading, context, top) in [
             ("まんかい", "", "満開"),
             ("さくらがまんかい", "2", "桜が満開"),
