@@ -625,9 +625,18 @@ impl Lexicon {
     /// Every reading of the lexicon that `text` starts with, as its length
     /// in bytes and the surfaces read so with their entries, shortest first,
     /// each reading's cheapest first.
-    pub fn reading_prefixes<'a>(&'a self, text: &str, mut f: impl FnMut(usize, &str, Entry<'a>)) {
+    pub fn reading_prefixes<'a>(&'a self, text: &str, f: impl FnMut(usize, &str, Entry<'a>)) {
+        self.reading_prefixes_of(text, MAX_KEY_CHARS, f);
+    }
+
+    fn reading_prefixes_of<'a>(
+        &'a self,
+        text: &str,
+        max: usize,
+        mut f: impl FnMut(usize, &str, Entry<'a>),
+    ) {
         if let Some(p) = &self.packed {
-            p.reading_prefixes(&self.bytes, text, MAX_KEY_CHARS, |len, s, e| f(len, s, e));
+            p.reading_prefixes(&self.bytes, text, max, |len, s, e| f(len, s, e));
             return;
         }
         let at = |k: usize| self.u32_in(5, k);
@@ -644,7 +653,7 @@ impl Lexicon {
         };
         let (mut lo, mut hi) = (0, self.entries);
         for (n, (i, c)) in text.char_indices().enumerate() {
-            if n == MAX_KEY_CHARS || lo == hi {
+            if n == max || lo == hi {
                 break;
             }
             let prefix = &text.as_bytes()[..i + c.len_utf8()];
@@ -757,7 +766,7 @@ impl Lexicon {
             // (to, surface, cost, lid, rid)
             let mut steps: Vec<(usize, usize, f32, u16, u16)> = Vec::new();
             let mut per: (usize, Vec<&str>) = (usize::MAX, Vec::new());
-            for e in &known.at[j] {
+            for e in known.at[j].iter().filter(|e| e.chars <= MAX_KEY_CHARS) {
                 let (chars, surface) = (e.chars, known.surface(e));
                 // each reading's cheapest few surfaces
                 if per.0 != chars {
@@ -1263,7 +1272,7 @@ impl Lexicon {
         for (start, _) in reading.char_indices() {
             let mut here: Vec<Known> = Vec::new();
             let mut read = (0, 0);
-            self.reading_prefixes(&reading[start..], |len, surface, e| {
+            self.reading_prefixes_of(&reading[start..], usize::MAX, |len, surface, e| {
                 if read.0 != len {
                     read = (len, reading[start..start + len].chars().count());
                 }
@@ -1474,7 +1483,7 @@ impl Lexicon {
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (s.len(), r.len());
         let at = |i: usize| s.get(i).map_or(surface.len(), |&(b, _)| b);
-        let known = self.latest_words(reading).filter(|_| m <= MAX_KEY_CHARS);
+        let known = self.latest_words(reading);
         // the lexicon's words starting at each char: (chars, reading chars, entry)
         let mut words: Vec<Vec<(usize, Vec<char>, Entry<'_>)>> = vec![Vec::new(); n];
         for (i, w) in words.iter_mut().enumerate().filter(|_| known.is_none()) {
@@ -2611,6 +2620,30 @@ mod tests {
         lex.reading_words("ひとびと");
         assert!(lex.reads_as("人びと", "ひとびと"));
         assert!(lex.reads_as("人人", "ひとびと"));
+    }
+
+    #[test]
+    fn a_long_reading_s_words_cost_a_surface_as_the_surface_s_own_words_do() {
+        let drawn = "ー".repeat(24);
+        let table = format!(
+            "検収\tけんしゅう\t12.0\tnoun\n研修\tけんしゅう\t10.0\tnoun\n\
+             担当\tたんとう\t9.0\tnoun\n者\tしゃ\t8.0\tsuff\n\
+             の\tの\t3.0\tpart\n波\tなみ{drawn}\t5.0\tnoun\n"
+        );
+        let lex = Lexicon::from_table(&table);
+        let reading = format!("けんしゅうたんとうしゃのなみ{drawn}のけんしゅう");
+        let surfaces = [
+            "研修担当者の波の検収",
+            "検収担当者の波の研修",
+            "ケンシュウ担当者の波の研修",
+            "研修担当者の波",
+        ];
+        let read = |s: &str| lex.cost_and_shape(s, &reading);
+        let own: Vec<_> = surfaces.iter().map(|s| read(s)).collect();
+        lex.reading_words(&reading);
+        let shared: Vec<_> = surfaces.iter().map(|s| read(s)).collect();
+        assert_eq!(own, shared);
+        assert!(own[0].is_some() && own[3].is_none());
     }
 
     #[test]
