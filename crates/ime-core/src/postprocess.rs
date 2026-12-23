@@ -804,6 +804,14 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
     candidates
 }
 
+fn ends_what_is_said(before: &str, kana: &str, after: &str) -> bool {
+    let of_a_noun = |c: char| "のはがをにでとも".contains(c);
+    let says = |c: char| matches!(c, 'ぁ'..='ゖ') && !of_a_noun(c);
+    kana.starts_with(|c| "るかねよぞぜわなさ".contains(c))
+        && before.ends_with(says)
+        && (after.starts_with(|c| "、。，．！？!?…".contains(c)) || before.ends_with("すぎ"))
+}
+
 pub fn drawn_out_in_hiragana(
     reading: &str,
     mut candidates: Vec<String>,
@@ -820,9 +828,12 @@ pub fn drawn_out_in_hiragana(
         let (word, after) = from.split_at(from.find(|c| !katakana(c)).unwrap_or(from.len()));
         let kana: String = word.chars().map(crate::reading_align::to_hira).collect();
         let casual = word.contains('ー')
-            && kana.chars().nth(2).is_some()
             && reading.contains(&kana)
-            && drawn_out(&kana);
+            && if kana.chars().nth(2).is_some() {
+                drawn_out(&kana)
+            } else {
+                ends_what_is_said(before, &kana, after)
+            };
         said.push_str(before);
         said.push_str(if casual { &kana } else { word });
         rest = after;
@@ -2382,6 +2393,33 @@ mod tests {
                 "今日も有りガトー！"
             ]
         );
+        for (reading, list, top) in [
+            (
+                "こうせいぶひんたかすぎるー。",
+                ["構成部品高すぎルー。", "構成部品高すぎるー。"],
+                "構成部品高すぎるー。",
+            ),
+            (
+                "やばすぎるー",
+                ["ヤバすぎルー", "やば杉ルー"],
+                "ヤバすぎるー",
+            ),
+            (
+                "せいどきょうかするかー。",
+                ["精度強化するカー。", "精度強化するかー。"],
+                "精度強化するかー。",
+            ),
+            (
+                "かれーのるー。",
+                ["カレーのルー。", "カレーのるー。"],
+                "カレーのルー。",
+            ),
+            ("しゅきー。", ["主キー。", "シュキー。"], "主キー。"),
+            ("ふるいきー。", ["古いキー。", "古いきー。"], "古いキー。"),
+            ("あたらしいさー", ["新しいサー", "新しいさー"], "新しいサー"),
+        ] {
+            assert_eq!(listed(reading, &list)[0], top);
+        }
         for (reading, top) in [
             ("こーひー", "コーヒー"),
             ("だめ", "ダメ"),

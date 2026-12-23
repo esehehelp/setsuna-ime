@@ -442,11 +442,17 @@ pub fn path() -> Option<PathBuf> {
     crate::config::Config::user_dictionary_path()
 }
 
+pub fn read(path: &Path) -> std::io::Result<Vec<Entry>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(parse(&text).0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The entries of the file at `path` (none when there is none).
 pub fn load(path: &Path) -> Vec<Entry> {
-    std::fs::read_to_string(path)
-        .map(|t| parse(&t).0)
-        .unwrap_or_default()
+    read(path).unwrap_or_default()
 }
 
 /// Write `entries` to `path`.
@@ -506,8 +512,11 @@ fn read_again(path: PathBuf, before: Option<Stamp>) -> Option<Known> {
     if before == Some(stamp) {
         return None;
     }
-    let dict = Arc::new(UserDict::new(&load(&path)));
-    Some((path, stamp, dict))
+    match read(&path) {
+        Ok(entries) => Some((path, stamp, Arc::new(UserDict::new(&entries)))),
+        Err(_) if before.is_some() => None,
+        Err(_) => Some((path, None, Arc::new(UserDict::new(&[])))),
+    }
 }
 
 #[cfg(test)]
@@ -675,6 +684,27 @@ mod tests {
         assert_eq!(normalize_reading("わ").as_deref(), Some("わ"));
         assert_eq!(normalize_reading("wあ"), None);
         assert_eq!(normalize_reading("a b"), None);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_does_not_empty_the_dictionary() {
+        let dir = std::env::temp_dir().join(format!("setsuna-user-dict-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user_dictionary.txt");
+        assert_eq!(read(&path).unwrap(), []);
+        std::fs::write(&path, "かさ\t笠\t名詞\n").unwrap();
+        let (_, stamp, dict) = read_again(path.clone(), None).unwrap();
+        assert_eq!(dict.words("かさ"), ["笠"]);
+        assert!(read_again(path.clone(), Some(stamp)).is_none());
+        std::fs::write(&path, [0x82u8, 0xa9, 0x82, 0xb3, b'\t', 0x8a, 0x7d]).unwrap();
+        assert!(read(&path).is_err());
+        assert!(read_again(path.clone(), Some(stamp)).is_none());
+        let (_, stamp, dict) = read_again(path.clone(), None).unwrap();
+        assert!(dict.is_empty());
+        std::fs::write(&path, "かさ\t傘\t名詞\n").unwrap();
+        let (_, _, dict) = read_again(path, Some(stamp)).unwrap();
+        assert_eq!(dict.words("かさ"), ["傘"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

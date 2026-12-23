@@ -141,6 +141,12 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                     comment: s("comment"),
                 });
             }
+            if let Err(e) = user_dict::read(&path) {
+                return json!({
+                    "type": "dict",
+                    "status": format!("辞書の保存に失敗しました: 今の辞書ファイルを読めません（{e}）。上書きすると登録済みの単語が消えるため、保存していません。ファイル: {}", path.display()),
+                });
+            }
             if let Err(e) = user_dict::save(&path, &entries) {
                 return json!({"type": "dict", "status": format!("辞書の保存に失敗しました: {e}")});
             }
@@ -189,9 +195,16 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
             };
             json!({"type": "dict", "imported": as_json(&entries), "status": status})
         }
-        _ => {
-            json!({"type": "dict", "entries": as_json(&user_dict::load(&path)), "path": path.display().to_string()})
-        }
+        _ => match user_dict::read(&path) {
+            Ok(entries) => {
+                json!({"type": "dict", "entries": as_json(&entries), "path": path.display().to_string()})
+            }
+            Err(e) => json!({
+                "type": "dict",
+                "status": format!("ユーザー辞書を読めません（{e}）。ファイル: {}", path.display()),
+                "path": path.display().to_string(),
+            }),
+        },
     }
 }
 
@@ -981,6 +994,31 @@ mod tests {
             );
             assert!(reply.get("entries").is_none());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dictionary_that_cannot_be_read_is_not_written_over() {
+        let dir = scratch("dict-unread");
+        let path = dir.join("user_dictionary.txt");
+        let bytes = [0x82u8, 0xa9, 0x82, 0xb3, b'\t', 0x8a, 0x7d];
+        std::fs::write(&path, bytes).unwrap();
+        let files = Files {
+            dictionary: Some(path.clone()),
+            ..Files::default()
+        };
+        let status = |v: &Value| v["status"].as_str().unwrap_or_default().to_string();
+        let reply = dictionary(&files, false, "dict_load", &json!({}));
+        assert!(status(&reply).contains("読めません"), "{reply}");
+        assert!(reply.get("entries").is_none());
+        let words = json!({"entries": [{"reading": "きょう", "word": "今日"}]});
+        let reply = dictionary(&files, false, "dict_save", &words);
+        assert!(status(&reply).contains("保存していません"), "{reply}");
+        assert!(reply.get("entries").is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_file(&path).unwrap();
+        let reply = dictionary(&files, false, "dict_save", &words);
+        assert_eq!(reply["entries"][0]["word"], "今日");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
