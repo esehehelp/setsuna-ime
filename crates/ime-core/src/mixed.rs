@@ -258,7 +258,7 @@ pub struct MixedModel {
     /// the counts: the mass of a prefix, for a word still being typed. A
     /// block of bytes in place (`mixed_tables`), the pages of a file every
     /// process maps.
-    tables: crate::mixed_tables::Tables,
+    tables: crate::mixed_tables::Later,
     /// The names dictionary by lowercase form: the name as written, its
     /// weight and whether it is a common one (an acronym or an ordinary
     /// word too: OK, Word).
@@ -433,7 +433,7 @@ impl MixedModel {
     /// A model from the contents of its files.
     pub fn from_texts(kana_tsv: &str, latin_tsv: &str, params_txt: Option<&str>) -> Result<Self> {
         let tables = crate::mixed_tables::Tables::from_vec(Self::tables_of(kana_tsv, latin_tsv))?;
-        Self::with_tables(tables, params_txt)
+        Self::with_tables(crate::mixed_tables::ready(tables), params_txt)
     }
 
     /// The tables' block of the contents of kana.tsv and latin.tsv.
@@ -471,7 +471,7 @@ impl MixedModel {
         crate::mixed_tables::write(&kana, &letters, words)
     }
 
-    fn with_tables(tables: crate::mixed_tables::Tables, params_txt: Option<&str>) -> Result<Self> {
+    fn with_tables(tables: crate::mixed_tables::Later, params_txt: Option<&str>) -> Result<Self> {
         // Tuned parameters, if any.
         let mut params = MixedParams::default();
         for line in params_txt

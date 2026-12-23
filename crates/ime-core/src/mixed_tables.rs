@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use anyhow::{bail, ensure, Context, Result};
 
@@ -530,19 +531,56 @@ impl Tables {
 /// kana.tsv and latin.tsv) and put there for the next process. Without a
 /// cache ([`crate::config::cache_dir`]: an elevated process) or when it
 /// cannot be written, in this process's heap.
-pub(crate) fn load(dir: &Path, make: impl FnOnce(&str, &str) -> Vec<u8>) -> Result<Tables> {
+pub(crate) fn load(dir: &Path, make: fn(&str, &str) -> Vec<u8>) -> Result<Later> {
+    let cached = crate::config::cache_dir().and_then(|cache| cache_file(&cache, dir));
+    if let Some(t) = cached.as_deref().and_then(|path| open(path).ok()) {
+        return Ok(ready(t));
+    }
+    for name in FILES {
+        let path = dir.join(name);
+        std::fs::File::open(&path).with_context(|| path.display().to_string())?;
+    }
+    let dir = dir.to_path_buf();
+    let later = later(move || {
+        made(&dir, cached.as_deref(), make).unwrap_or_else(|e| {
+            crate::diagnostics::log(format!("mixed model {}: {e:#}", dir.display()));
+            none()
+        })
+    });
+    let ahead = later.clone();
+    let _ = std::thread::Builder::new()
+        .name("setsuna-mixed".into())
+        .spawn(move || {
+            LazyLock::force(&ahead);
+        });
+    Ok(later)
+}
+
+const FILES: [&str; 2] = ["kana.tsv", "latin.tsv"];
+
+pub(crate) type Later = Arc<LazyLock<Tables, Box<dyn FnOnce() -> Tables + Send>>>;
+
+fn later(make: impl FnOnce() -> Tables + Send + 'static) -> Later {
+    Arc::new(LazyLock::new(Box::new(make)))
+}
+
+pub(crate) fn ready(tables: Tables) -> Later {
+    later(move || tables)
+}
+
+fn none() -> Tables {
+    let block = write(&Counts::default(), &Counts::default(), Vec::new());
+    Tables::from_vec(block).expect("an empty block")
+}
+
+fn made(dir: &Path, cached: Option<&Path>, make: fn(&str, &str) -> Vec<u8>) -> Result<Tables> {
     let read = |name: &str| {
         let path = dir.join(name);
         std::fs::read_to_string(&path).with_context(|| path.display().to_string())
     };
-    let cached = crate::config::cache_dir().and_then(|cache| cache_file(&cache, dir));
-    if let Some(path) = &cached {
-        if let Ok(t) = open(path) {
-            return Ok(t);
-        }
-    }
-    let bytes = make(&read("kana.tsv")?, &read("latin.tsv")?);
-    if let Some(path) = &cached {
+    let [kana, latin] = FILES;
+    let bytes = make(&read(kana)?, &read(latin)?);
+    if let Some(path) = cached {
         publish(path, &bytes);
         if let Ok(t) = open(path) {
             return Ok(t);
@@ -573,7 +611,7 @@ fn cache_file(cache: &Path, dir: &Path) -> Option<PathBuf> {
     let mut h = d;
     let mut add = |bytes: &[u8]| fnv(&mut h, bytes);
     add(MAGIC);
-    for name in ["kana.tsv", "latin.tsv"] {
+    for name in FILES {
         let m = std::fs::metadata(dir.join(name)).ok()?;
         let at = m
             .modified()
@@ -776,6 +814,29 @@ mod tests {
         fallen[end - 8..].fill(0);
         let t = Tables::from_vec(fallen).unwrap();
         assert_eq!(t.prefix_counts("b"), (1, 0));
+    }
+
+    #[test]
+    fn tables_not_made_yet_are_there_when_they_are_read() {
+        let dir = std::env::temp_dir().join(format!("setsuna-mixed-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |kana: &str, latin: &str| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let (gram, n) = kana.trim_end().split_once('\t').unwrap();
+            let words = words(&[(latin.trim_end(), 1, 2)]);
+            write(&counts(&[(gram, n.parse().unwrap())]), &counts(&[]), words)
+        };
+        std::fs::write(dir.join("kana.tsv"), "あ\t3\n").unwrap();
+        assert!(load(&dir, make).is_err());
+        std::fs::write(dir.join("latin.tsv"), "go\n").unwrap();
+        let t = load(&dir, make).unwrap();
+        assert_eq!((t.word("go"), t.n_words()), (Some((1, 2)), 1));
+        std::fs::write(dir.join("latin.tsv"), [0xff, 0xfe]).unwrap();
+        let t = load(&dir, make).unwrap();
+        assert_eq!((t.word("go"), t.n_words()), (None, 0));
+        assert!(t.kana_cost(NONE, NONE, 'あ').is_finite());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
