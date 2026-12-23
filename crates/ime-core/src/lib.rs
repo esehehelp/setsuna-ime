@@ -23,6 +23,7 @@ pub mod emoji;
 pub mod engine_bridge;
 pub mod engine_client;
 pub mod external_dict;
+pub mod file_tail;
 pub mod hidden;
 pub mod kana_candidates;
 pub mod keysym;

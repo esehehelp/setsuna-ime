@@ -459,27 +459,53 @@ pub fn save(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
 /// (two saves within the clock's tick of each other differ in length, or
 /// in nothing that matters).
 type Stamp = Option<(SystemTime, u64)>;
-type Cached = Option<(PathBuf, Stamp, Arc<UserDict>)>;
-static SHARED: Mutex<Cached> = Mutex::new(None);
+type Known = (PathBuf, Stamp, Arc<UserDict>);
+
+struct Cached {
+    known: Option<Known>,
+    reading: crate::file_tail::Later<Option<Known>>,
+}
+
+static SHARED: Mutex<Cached> = Mutex::new(Cached {
+    known: None,
+    reading: crate::file_tail::Later::new(),
+});
 
 /// The user dictionary of the default config directory, read again when
 /// the file changed (the settings GUI saves it while the IME runs).
 pub fn shared() -> Option<Arc<UserDict>> {
     let path = path()?;
-    let stamp = std::fs::metadata(&path)
-        .and_then(|m| Ok((m.modified()?, m.len())))
-        .ok();
     let mut cache = SHARED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((p, t, d)) = cache.as_ref() {
-        if *p == path && *t == stamp {
-            return Some(d.clone());
+    let cache = &mut *cache;
+    if cache.known.as_ref().is_some_and(|(p, _, _)| *p != path) {
+        cache.known = None;
+        cache.reading = crate::file_tail::Later::new();
+    }
+    if cache.reading.is_out() {
+        if let Some(changed) = cache.reading.arrived() {
+            cache.known = changed.or(cache.known.take());
         }
+    } else if !cache.reading.is_fresh() {
+        let before = cache.known.as_ref().map(|(_, stamp, _)| *stamp);
+        let changed = cache
+            .reading
+            .ask(before.is_none(), move || read_again(path, before));
+        cache.known = changed.flatten().or(cache.known.take());
+    }
+    cache.known.as_ref().map(|(_, _, dict)| dict.clone())
+}
+
+fn read_again(path: PathBuf, before: Option<Stamp>) -> Option<Known> {
+    let stamp = std::fs::metadata(&path)
+        .and_then(|m| Ok((m.modified()?, m.len())))
+        .ok();
+    if before == Some(stamp) {
+        return None;
     }
     let dict = Arc::new(UserDict::new(&load(&path)));
-    *cache = Some((path, stamp, dict.clone()));
-    Some(dict)
+    Some((path, stamp, dict))
 }
 
 #[cfg(test)]

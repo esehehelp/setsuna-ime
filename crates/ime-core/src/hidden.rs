@@ -6,11 +6,12 @@
 //! it does not bring them back.
 
 use std::collections::HashSet;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::file_tail::{News, Tail};
 
 #[derive(Debug, Serialize, Deserialize)]
 struct Record {
@@ -21,9 +22,7 @@ struct Record {
 }
 
 pub struct Hidden {
-    path: PathBuf,
-    /// Bytes of the file already applied.
-    offset: u64,
+    tail: Tail,
     pairs: HashSet<(String, String)>,
 }
 
@@ -36,8 +35,7 @@ impl Hidden {
     /// The hidden candidates stored at `path` (which need not exist yet).
     pub fn at(path: PathBuf) -> Self {
         let mut h = Self {
-            path,
-            offset: 0,
+            tail: Tail::of(path),
             pairs: HashSet::new(),
         };
         h.sync();
@@ -45,12 +43,13 @@ impl Hidden {
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.tail.path()
     }
 
     /// The pairs hidden, sorted.
     pub fn list(&mut self) -> Vec<(String, String)> {
-        self.sync();
+        let news = self.tail.all_news();
+        self.take(news);
         let mut v: Vec<_> = self.pairs.iter().cloned().collect();
         v.sort();
         v
@@ -59,33 +58,18 @@ impl Hidden {
     /// Apply the lines appended since the last sync; a file that shrank or
     /// went away was cleared.
     fn sync(&mut self) {
-        let len = match std::fs::metadata(&self.path) {
-            Ok(m) => m.len(),
-            Err(_) => {
-                self.offset = 0;
-                self.pairs.clear();
-                return;
-            }
+        let news = self.tail.news();
+        self.take(news);
+    }
+
+    fn take(&mut self, news: Option<News>) {
+        let Some(news) = news else {
+            return;
         };
-        if len < self.offset {
-            self.offset = 0;
+        if news.anew {
             self.pairs.clear();
         }
-        if len == self.offset {
-            return;
-        }
-        let mut buf = Vec::new();
-        let read = File::open(&self.path).and_then(|mut f| {
-            f.seek(SeekFrom::Start(self.offset))?;
-            f.read_to_end(&mut buf)
-        });
-        if read.is_err() {
-            return;
-        }
-        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else {
-            return;
-        };
-        for line in buf[..end].split(|&b| b == b'\n') {
+        for line in news.lines() {
             if let Ok(r) = serde_json::from_slice::<Record>(line) {
                 let pair = (r.reading, r.surface);
                 if r.show {
@@ -95,16 +79,16 @@ impl Hidden {
                 }
             }
         }
-        self.offset += end as u64 + 1;
     }
 
     fn append(&mut self, record: &Record) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path().parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut line = serde_json::to_vec(record)?;
         line.push(b'\n');
-        crate::private_file::append(&self.path)?.write_all(&line)?;
+        crate::private_file::append(self.path())?.write_all(&line)?;
+        self.tail.soon();
         self.sync();
         Ok(())
     }

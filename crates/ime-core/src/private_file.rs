@@ -179,10 +179,12 @@ impl Appender {
         }
     }
 
-    pub fn settle(&mut self) {
-        if self.waited < self.sent {
+    pub fn settle(&mut self) -> bool {
+        let sent = self.waited < self.sent;
+        if sent {
             self.wait(SETTLE);
         }
+        sent
     }
 
     pub fn settle_all(&mut self) {

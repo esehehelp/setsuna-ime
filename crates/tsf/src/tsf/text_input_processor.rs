@@ -126,6 +126,7 @@ pub(crate) struct Inner {
     pub(crate) cfg: Config,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) config_stamp: Option<ConfigStamp>,
+    pub(crate) config_seen: setsuna_core::file_tail::Later<Option<ConfigStamp>>,
     /// When the file was last looked at from the key path.
     pub(crate) config_checked: Option<Instant>,
     /// What the engine client and the candidate window were
@@ -222,6 +223,7 @@ impl SetsunaTextService {
                 cfg: Config::default(),
                 config_path: None,
                 config_stamp: None,
+                config_seen: Default::default(),
                 config_checked: None,
                 engine_started: None,
                 window_made: None,
@@ -759,7 +761,14 @@ impl SetsunaTextService_Impl {
             state.converts.set(alive);
             state.set(state.on.get());
         }
-        let new_stamp = config_stamp(path.as_deref());
+        let seen = {
+            let path = path.clone();
+            let mut inner = self.inner.borrow_mut();
+            inner
+                .config_seen
+                .answer(move || config_stamp(path.as_deref()))
+        };
+        let new_stamp = seen.unwrap_or(stamp);
         let changed = new_stamp != stamp;
         if !changed && !retry_engine {
             return;

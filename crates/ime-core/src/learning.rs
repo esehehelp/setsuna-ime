@@ -69,13 +69,12 @@
 //! going back to it loses the counts (each choice is as if made once).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::LearningCfg;
+use crate::file_tail::{News, Tail};
 
 mod words;
 
@@ -155,9 +154,6 @@ struct Record {
 
 /// A file of fewer lines is not compacted.
 const COMPACT_FLOOR: usize = 500;
-/// The first bytes of the file kept to tell a compacted file from the one
-/// read before (`sync`).
-const HEAD: usize = 64;
 
 struct Entry {
     /// Times this choice was made; 0 once the opposite choice cancelled it.
@@ -194,13 +190,7 @@ pub struct Learning {
     threshold: f32,
     /// Whether word-level choices apply (`LearningCfg::words`).
     use_words: bool,
-    /// Bytes of the file already applied.
-    offset: u64,
-    /// Its time of change when last read: a compaction by another process
-    /// may leave it as long as it was.
-    stamp: Option<std::time::SystemTime>,
-    /// Its first bytes (up to `HEAD`) and lines, as read.
-    head: Vec<u8>,
+    tail: Tail,
     lines: usize,
     entries: Vec<Entry>,
     by_key: HashMap<(String, String, String), usize>,
@@ -226,14 +216,13 @@ impl Learning {
     /// The learning stored at `path` (which need not exist yet), the file
     /// compacted when it is due (the module docs).
     pub fn at(path: PathBuf, cfg: &LearningCfg) -> Self {
+        let tail = Tail::of(path.clone());
         Self {
             path,
             strength: cfg.strength,
             threshold: cfg.similarity_threshold,
             use_words: cfg.words,
-            offset: 0,
-            stamp: None,
-            head: Vec::new(),
+            tail,
             lines: 0,
             entries: Vec::new(),
             by_key: HashMap::new(),
@@ -264,7 +253,7 @@ impl Learning {
 
     /// Number of choices in effect.
     pub fn len(&mut self) -> usize {
-        self.sync();
+        self.sync_whole();
         self.entries.iter().filter(|e| e.count > 0).count()
     }
 
@@ -273,9 +262,6 @@ impl Learning {
     }
 
     fn reset(&mut self) {
-        self.offset = 0;
-        self.stamp = None;
-        self.head.clear();
         self.lines = 0;
         self.entries.clear();
         self.by_key.clear();
@@ -288,9 +274,22 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
+        if self.appends.settle() {
+            self.tail.soon();
+        }
+        let news = self.tail.news();
+        self.take(news);
+    }
+
+    fn sync_whole(&mut self) {
         self.appends.settle();
-        self.read_log();
-        if !self.loaded {
+        let news = self.tail.all_news();
+        self.take(news);
+    }
+
+    fn take(&mut self, news: Option<News>) {
+        self.apply_news(news);
+        if !self.loaded && self.tail.known() {
             self.loaded = true;
             let live = self.entries.iter().filter(|e| e.count > 0).count()
                 + self.words.iter().filter(|w| w.count > 0).count()
@@ -305,65 +304,30 @@ impl Learning {
     fn load(path: PathBuf, cfg: &LearningCfg) -> Self {
         let mut l = Self::at(path, cfg);
         l.loaded = true;
-        l.read_log();
+        l.sync_whole();
         l
     }
 
-    fn read_log(&mut self) {
-        let (len, stamp) = match std::fs::metadata(&self.path) {
-            Ok(m) => (m.len(), m.modified().ok()),
-            Err(_) => {
-                self.reset();
-                return;
-            }
+    fn apply_news(&mut self, news: Option<News>) {
+        let Some(news) = news else {
+            return;
         };
-        if len < self.offset {
+        if news.anew {
             self.reset();
         }
-        if len == self.offset && stamp == self.stamp {
-            return;
-        }
-        let Ok(mut f) = File::open(&self.path) else {
-            return;
-        };
-        if self.offset > 0 {
-            let mut head = vec![0; self.head.len()];
-            if f.read_exact(&mut head).is_err() || head != self.head {
-                self.reset();
-            }
-        }
-        self.stamp = stamp;
-        let mut buf = Vec::new();
-        let read = f
-            .seek(SeekFrom::Start(self.offset))
-            .and_then(|_| f.read_to_end(&mut buf));
-        if read.is_err() {
-            return;
-        }
-        // Only whole lines: another process may be mid-append.
-        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else {
-            return;
-        };
-        if self.offset == 0 {
-            self.head = buf[..(end + 1).min(HEAD)].to_vec();
-        }
-        for line in buf[..end].split(|&b| b == b'\n') {
-            if line.is_empty() {
-                continue;
-            }
+        for line in news.lines() {
             self.lines += 1;
             if let Ok(rec) = serde_json::from_slice::<Record>(line) {
                 self.apply(rec);
             }
         }
-        self.offset += end as u64 + 1;
     }
 
     /// Write what is in effect as a compacted file (the module docs) and
     /// move it over the log; false when the log changed meanwhile (another
     /// process appended a line) and was left as it is.
     fn compact(&mut self) -> std::io::Result<bool> {
-        if std::fs::metadata(&self.path)?.len() != self.offset {
+        if std::fs::metadata(&self.path)?.len() != self.tail.offset() {
             // a line being appended
             return Ok(false);
         }
@@ -408,7 +372,7 @@ impl Learning {
         // after the file is replaced, or before the check that finds it
         // (and is compacted another time); with the lock held elsewhere,
         // another time too
-        let offset = self.offset;
+        let offset = self.tail.offset();
         let path = self.path.clone();
         let moved = crate::private_file::try_locked(&self.path, || {
             if std::fs::metadata(&path)?.len() != offset {
@@ -418,7 +382,8 @@ impl Learning {
         })?;
         if moved == Some(true) {
             self.reset();
-            self.sync();
+            self.tail.restart();
+            self.sync_whole();
             return Ok(true);
         }
         Ok(false)
@@ -559,7 +524,7 @@ impl Learning {
     /// when nothing was.
     pub fn forget(&mut self, reading: &str, surface: &str) -> std::io::Result<bool> {
         self.appends.settle_all();
-        self.sync();
+        self.sync_whole();
         if reading.is_empty() || surface.is_empty() || self.learned(reading, surface).is_empty() {
             return Ok(false);
         }
@@ -632,7 +597,7 @@ impl Learning {
         // One append-mode write per line keeps lines from different
         // processes whole; the lock keeps them out of a compaction's way.
         crate::private_file::append_locked(&self.path, &line)?;
-        self.sync();
+        self.sync_whole();
         Ok(())
     }
 
@@ -939,15 +904,15 @@ mod tests {
         let Some(mut read) = Learning::open(&cfg) else {
             return;
         };
-        read.offset = 7;
+        read.lines = 7;
         let kept = Learning::open_again(Some(read), &cfg).unwrap();
-        assert_eq!(kept.offset, 7);
+        assert_eq!(kept.lines, 7);
         let stronger = LearningCfg {
             strength: 2.0,
             ..cfg.clone()
         };
         let new = Learning::open_again(Some(kept), &stronger).unwrap();
-        assert_eq!((new.offset, new.strength), (0, 2.0));
+        assert_eq!((new.lines, new.strength), (0, 2.0));
         let off = LearningCfg {
             enabled: false,
             ..cfg
@@ -1597,8 +1562,8 @@ mod tests {
         let mut l = Learning::at(t.0.clone(), &cfg());
         l.len();
         assert_eq!(in_effect(&l), before);
-        assert!(std::fs::metadata(&t.0).unwrap().len() > short.offset);
-        assert!(std::fs::metadata(&t.0).unwrap().len() < long.offset);
+        assert!(std::fs::metadata(&t.0).unwrap().len() > short.tail.offset());
+        assert!(std::fs::metadata(&t.0).unwrap().len() < long.tail.offset());
         short.sync();
         long.sync();
         assert_eq!(in_effect(&short), before);
