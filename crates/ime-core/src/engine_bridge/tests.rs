@@ -3044,6 +3044,23 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
     let (mut bridge, mock) = typed(hold);
     other_way(&mock, &[-0.5, -0.9]);
     bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "タスク完了がそ");
+    let out = bridge.handle_enter();
+    assert!(
+        out.actions
+            .iter()
+            .any(|a| matches!(a, Action::Commit { text } if text == "タスク完了がそ")),
+        "{:?}",
+        out.actions
+    );
+
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    if let Some((_, _, at)) = bridge.comp.end_reveal.as_mut() {
+        *at = Instant::now();
+    }
+    while !bridge.tick().is_empty() {}
     let out = bridge.handle_enter();
     assert!(
         out.actions

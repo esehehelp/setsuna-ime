@@ -866,6 +866,7 @@ impl EngineBridge {
         if wait && !non_hiragana {
             self.await_live_conversion(convert_done);
         }
+        let steady = self.steady_shown();
         self.invalidate_engine_results();
         match &self.phase {
             Phase::Empty => not_consumed(),
@@ -939,7 +940,7 @@ impl EngineBridge {
                             && !kana
                             && !short
                     })
-                    .cloned();
+                    .map(|top| steady.unwrap_or_else(|| top.clone()));
                 let text = match cand_top {
                     _ if done_otherwise || kana => self.composing.commit(),
                     Some(t) if !t.is_empty() => format!("{t}{}", self.composing.commit_live_tail()),

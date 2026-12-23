@@ -446,7 +446,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="row" data-range="frontend.start_hold_ms" data-min="0" data-max="500" data-step="50" data-unit="ms">
     <div class="text">
       <div class="title">ライブ変換で前の語の切り替えを待つ時間</div>
-      <div class="desc">入力を続けている間に前の語の変換が変わるときは、次の入力でも同じ結果になるか、この時間だけ手が止まってから切り替えます（例: 完了が→官僚が→完了が、という入れ替わりを抑えます）。確定する内容は変わりません。0 にすると入力のたびに切り替えます。既定は 300ms です。</div>
+      <div class="desc">入力を続けている間に前の語の変換が変わるときは、次の入力でも同じ結果になるか、この時間だけ手が止まってから切り替えます（例: 完了が→官僚が→完了が、という入れ替わりを抑えます）。Enter で確定するのは、そのとき表示されている方です。0 にすると入力のたびに切り替えます。既定は 200ms です。</div>
     </div>
   </div>
 </div>

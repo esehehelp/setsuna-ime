@@ -390,6 +390,20 @@ impl EngineBridge {
             .map(|(_, _, at)| at.saturating_duration_since(Instant::now()))
     }
 
+    pub(super) fn steady_shown(&self) -> Option<String> {
+        self.comp
+            .live_pick
+            .as_ref()
+            .filter(|p| {
+                p.held
+                    && self.comp.end_reveal.is_some()
+                    && p.reading == self.composing.live_reading()
+                    && p.reading == self.comp.cached_prefix_reading
+                    && p.text == self.comp.cached_prefix_kanji
+            })
+            .map(|p| p.text.clone())
+    }
+
     fn done_shown(&self) -> Option<&str> {
         self.comp
             .done_shown

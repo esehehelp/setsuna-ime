@@ -796,7 +796,7 @@ impl Default for FrontendCfg {
             escape_to_kana: Default::default(),
             mark_uncertain: true,
             end_hold_ms: 400,
-            start_hold_ms: 300,
+            start_hold_ms: 200,
             preedit_cursor_at_start: Default::default(),
             mixed_model: None,
             name_dictionary_file: None,
