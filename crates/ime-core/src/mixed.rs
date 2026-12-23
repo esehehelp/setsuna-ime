@@ -312,6 +312,11 @@ const DOT_FILES: &[&str] = &[
 const ROMAJI_ENGLISH: u32 = 7;
 const ROMAJI_COMPOUND: u32 = 20;
 const ROMAJI_WORD: f32 = 16.0;
+const ROMAJI_OWN_WORD: f32 = 17.8;
+const ROMAJI_OWN_COMMON: f32 = 14.0;
+const ROMAJI_LONG_WORD: f32 = 2.8;
+const ROMAJI_BRAND: u32 = 100;
+const ROMAJI_FAR_MORE: u32 = 8;
 const ROMAJI_PHRASE_SEEN: u32 = 20;
 const ROMAJI_PHRASE: f64 = 4.2;
 const ROMAJI_INSIDE: f64 = 5.6;
@@ -843,7 +848,8 @@ impl MixedModel {
         let Some((ja, en)) = self.tables.word(&text) else {
             return false;
         };
-        if en > ROMAJI_ENGLISH {
+        let far_more = en.saturating_mul(ROMAJI_FAR_MORE) <= ja;
+        if en > ROMAJI_ENGLISH && !far_more {
             return false;
         }
         let Some(kana) = whole_kana(word) else {
@@ -857,9 +863,21 @@ impl MixedModel {
             if word.is_ascii() {
                 return false;
             }
-            if *cost <= ROMAJI_WORD {
+            let own = word
+                .chars()
+                .any(|c| matches!(c, 'ぁ'..='ん') || crate::reading_align::is_kanji(c));
+            if en > ROMAJI_ENGLISH {
+                return own && *cost <= ROMAJI_OWN_COMMON;
+            }
+            if *cost <= ROMAJI_WORD
+                || own && (en <= 1 || far_more) && ja < ROMAJI_BRAND && *cost <= ROMAJI_OWN_WORD
+                || n >= 5 && en <= 1 && *cost <= ROMAJI_LONG_WORD * n as f32
+            {
                 return true;
             }
+        }
+        if en > ROMAJI_ENGLISH {
+            return false;
         }
         let each = if inside { ROMAJI_INSIDE } else { ROMAJI_PHRASE };
         let english = |w: &str| {
@@ -3486,10 +3504,14 @@ pub(crate) mod tests {
         let m = model_with(
             "takahashi\t103\t0\nokumura\t8\t2\nheroku\t289\t0\nsumomomomo\t3\t0\n\
              hayakukaesitai\t3\t0\ntoronto\t75\t76\nfunhouse\t7\t0\nfun\t30\t90\n\
-             house\t40\t200\ngaruna\t9\t0\n",
+             house\t40\t200\ngaruna\t9\t0\nkeisuke\t23\t0\nmottainai\t38\t0\n\
+             samurai\t162\t8\nraison\t15\t3\nmineo\t998\t2\nandante\t37\t1\n",
         );
         let lexicon = Lexicon::from_table(
-            "高橋\tたかはし\t12.3\tname\n奥村\tおくむら\t14.6\tname\nHeroku\tへろく\t15.9\tname\n\
+            "圭介\tけいすけ\t16.6\tname\nモッタイナイ\tもったいない\t16.3\tnoun\n\
+             侍\tさむらい\t13.4\tnoun\n来村\tらいそん\t17.0\tname\n峯尾\tみねお\t17.6\tname\n\
+             アンダンテ\tあんだんて\t16.2\tnoun\n\
+             高橋\tたかはし\t12.3\tname\n奥村\tおくむら\t14.6\tname\nHeroku\tへろく\t15.9\tname\n\
              すもも\tすもも\t15.0\tnoun\nもも\tもも\t11.0\tnoun\n早く\tはやく\t8.0\tadj\n\
              返し\tかえし\t8.0\tverb\nたい\tたい\t4.0\taux\nトロント\tとろんと\t13.8\tname\n\
              分\tふん\t6.0\tnoun\n方\tほう\t5.0\tnoun\nせ\tせ\t5.0\tverb\n\
@@ -3512,6 +3534,12 @@ pub(crate) mod tests {
             ("toronto", "toronto"),
             ("funhouse", "funhouse"),
             ("garuna", "garuna"),
+            ("keisuke", "けいすけ"),
+            ("mottainai", "もったいない"),
+            ("samurai", "さむらい"),
+            ("raison", "raison"),
+            ("mineo", "mineo"),
+            ("andante", "andante"),
             ("Takahashi", "Takahashi"),
             ("hello takahashi", "hello takahashi"),
             ("takahashi@example.com", "takahashi@example.com"),

@@ -479,6 +479,30 @@ pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -
     candidates
 }
 
+pub fn casual_end_in_hiragana(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let mark = |c: char| "、。，．！？!?…ー".contains(c);
+    let said = reading.trim_end_matches(mark);
+    let end = ["っす", "っすね", "っすよ", "っすか", "っすわ", "っすよね"]
+        .into_iter()
+        .find(|end| said.ends_with(end));
+    let Some(end) = end.filter(|end| said[..said.len() - end.len()].chars().count() >= 2) else {
+        return candidates;
+    };
+    let katakana = |c: &String| {
+        c.trim_end_matches(mark)
+            .chars()
+            .all(|c| matches!(c, '\u{30A1}'..='\u{30FA}' | 'ー'))
+    };
+    if !candidates.first().is_some_and(katakana) {
+        return candidates;
+    }
+    let hiragana = |c: &String| c.trim_end_matches(mark).ends_with(end);
+    if let Some(at) = candidates.iter().position(hiragana) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -1613,6 +1637,32 @@ mod tests {
             assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
         }
         assert!(listed("てじっそう", "。", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_casual_ending_is_hiragana_first() {
+        let listed = |reading: &str, cands: &[&str]| {
+            casual_end_in_hiragana(reading, cands.iter().map(|s| s.to_string()).collect())
+        };
+        assert_eq!(
+            listed("いくっす", &["イクッス", "いくっす", "行くっす"]),
+            ["いくっす", "イクッス", "行くっす"]
+        );
+        assert_eq!(
+            listed(
+                "くるっすよ。",
+                &["クルッスヨ。", "クルっすよ。", "来るっすよ。"]
+            )[0],
+            "クルっすよ。"
+        );
+        for (reading, cands) in [
+            ("きっす", ["キッス", "きっす"]),
+            ("だめっす", ["ダメっす", "だめっす"]),
+            ("いくっす", ["イクッス", "行くッス"]),
+            ("れっすん", ["レッスン", "れっすん"]),
+        ] {
+            assert_eq!(listed(reading, &cands), cands);
+        }
     }
 
     #[test]
