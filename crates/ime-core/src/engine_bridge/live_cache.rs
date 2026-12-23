@@ -68,7 +68,7 @@ impl EngineBridge {
         // Skip OOD partial-input conversions during live typing.
         // Clear the cache so `live_preedit` falls through to raw hira;
         // we'll resume dispatching once the reading grows past the gate.
-        if !force && hira.chars().count() < self.cfg.live_min_chars {
+        if !force && self.too_short(&hira) {
             self.comp.last_applied_reading.clear();
             // a conversion of this very reading stays (what Backspace left
             // of one, 東 of 東京, again after its list)

@@ -760,6 +760,8 @@ impl EngineBridge {
         };
         let processed =
             crate::postprocess::pieces_after_a_number(reading, &self.ctx.context, processed);
+        let processed =
+            crate::postprocess::hours_before_orders(reading, &self.ctx.context, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not

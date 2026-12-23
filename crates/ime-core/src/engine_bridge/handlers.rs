@@ -933,7 +933,7 @@ impl EngineBridge {
                 // a reading too short to convert while typing shows its kana
                 // unless a conversion of it is shown: so it is committed (its
                 // list, back from the candidate window, committed the first)
-                let short = self.composing.live_reading().chars().count() < self.cfg.live_min_chars
+                let short = self.too_short(&self.composing.live_reading())
                     && self.comp.cached_prefix_kanji.is_empty();
                 let cand_top = candidates
                     .first()

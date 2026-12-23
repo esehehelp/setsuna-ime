@@ -2122,6 +2122,28 @@ fn the_live_conversion_starts_at_the_length_set() {
     assert_eq!(mock.dispatched_readings(), ["か"]);
 }
 
+#[test]
+fn a_number_and_a_counter_of_one_kana_are_converted_live() {
+    for (keys, reading, list, want) in [
+        ("3ko", "3こ", ["3個", "3戸"], "3個"),
+        ("3ji", "3じ", ["3次", "3時"], "3時"),
+    ] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.set_live_conversion(true);
+        type_str(&mut bridge, keys);
+        assert_eq!(mock.dispatched_readings(), [reading]);
+        mock.set_result(reading, &list);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), want);
+        let out = bridge.handle_enter();
+        assert_eq!(out.actions, vec![Action::Commit { text: want.into() }]);
+    }
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_live_conversion(true);
+    type_str(&mut bridge, "3ga");
+    assert!(mock.dispatched_readings().is_empty());
+}
+
 /// A letter typed before a kana stays in the reading as it is (`kna` is
 /// kな) and goes back to romaji pending when the kana after it goes:
 /// what Backspace keeps shown leaves it to the pending romaji (含め and

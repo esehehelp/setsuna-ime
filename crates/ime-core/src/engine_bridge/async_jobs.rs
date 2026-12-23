@@ -523,7 +523,7 @@ impl EngineBridge {
             return;
         }
         let reading = self.composing.live_reading();
-        if reading.chars().count() < self.cfg.live_min_chars {
+        if self.too_short(&reading) {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;
@@ -542,6 +542,11 @@ impl EngineBridge {
             // what it shows is committed next: its actions go
             let _ = self.apply_engine_result();
         }
+    }
+
+    pub(super) fn too_short(&self, reading: &str) -> bool {
+        let counted = usize::from(crate::postprocess::is_a_short_count(reading));
+        reading.chars().count() + counted < self.cfg.live_min_chars
     }
 
     pub fn live_settle(&self) -> Duration {

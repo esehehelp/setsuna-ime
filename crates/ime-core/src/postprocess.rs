@@ -493,6 +493,43 @@ pub fn pieces_after_a_number(
     candidates
 }
 
+pub fn is_a_short_count(reading: &str) -> bool {
+    let number = reading.trim_end_matches(['こ', 'ど', 'じ', 'わ', 'い']);
+    reading.chars().count() == number.chars().count() + 1
+        && !number.is_empty()
+        && number.chars().all(|c| to_half(c).is_ascii_digit())
+}
+
+pub fn hours_before_orders(
+    reading: &str,
+    context: &str,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let Some((number, rest)) = reading.split_once('じ') else {
+        return candidates;
+    };
+    let hour = number.chars().map(to_half).collect::<String>();
+    let of_a_day =
+        hour.bytes().all(|b| b.is_ascii_digit()) && hour.parse::<u32>().is_ok_and(|h| h <= 24);
+    let ends = [
+        "", "に", "で", "は", "も", "を", "が", "の", "と", "か", "だ", "です",
+    ];
+    if !of_a_day || !ends.contains(&rest) || context.ends_with('第') {
+        return candidates;
+    }
+    let is = |c: &String, unit: char| {
+        c.split_once(unit)
+            .is_some_and(|(n, r)| r == rest && n.chars().map(to_half).eq(hour.chars()))
+    };
+    if !candidates.first().is_some_and(|c| is(c, '次')) {
+        return candidates;
+    }
+    if let Some(at) = candidates.iter().position(|c| is(c, '時')) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let said = reading.trim_end_matches(['、', '。', '，', '．', '！', '？', '…', 'ー']);
     let wish = matches!(said, "したいが" | "したいがな" | "したいし" | "したいしな");
@@ -1910,6 +1947,42 @@ mod tests {
             ("れっすん", ["レッスン", "れっすん"]),
         ] {
             assert_eq!(listed(reading, &cands), cands);
+        }
+    }
+
+    #[test]
+    fn a_number_and_its_counter_are_a_short_count() {
+        for reading in ["3こ", "1ど", "５じ", "12わ", "2い"] {
+            assert!(is_a_short_count(reading), "{reading}");
+        }
+        for reading in ["3", "こ", "3が", "3ほ", "3ここ", "3kこ", "ここ", ""] {
+            assert!(!is_a_short_count(reading), "{reading}");
+        }
+    }
+
+    #[test]
+    fn an_hour_comes_before_an_order() {
+        let v = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = |reading: &str, context: &str, list: &[&str]| {
+            hours_before_orders(reading, context, v(list))
+        };
+        assert_eq!(
+            got("3じ", "", &["3次", "3時", "3字"]),
+            v(&["3時", "3次", "3字"])
+        );
+        assert_eq!(
+            got("3じに", "明日", &["3次に", "3自に", "3時に"]),
+            v(&["3時に", "3次に", "3自に"])
+        );
+        for (reading, context, list) in [
+            ("3じ", "第", ["3次", "3時"]),
+            ("25じ", "", ["25次", "25時"]),
+            ("3じかい", "", ["3次会", "3時会"]),
+            ("だい3じ", "", ["第3次", "第3時"]),
+            ("3じ", "", ["3字", "3時"]),
+            ("じ", "", ["次", "時"]),
+        ] {
+            assert_eq!(got(reading, context, &list), v(&list), "{reading}");
         }
     }
 
