@@ -3167,11 +3167,35 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
     assert_eq!(bridge.live_preedit(), "さわりごこち");
     assert_eq!(commits(&bridge.handle_enter().actions), vec!["触り心地"]);
 
-    for (hold, scores) in [(hold, [-0.5, -5.0]), (Duration::ZERO, [-0.5, -0.9])] {
+    for (hold, scores) in [
+        (hold, [-0.5, -5.0]),
+        (hold, [-0.5, -2.5]),
+        (Duration::ZERO, [-0.5, -0.9]),
+    ] {
         let (mut bridge, mock) = typed(hold);
         other_way(&mock, &scores);
         let actions = bridge.apply_async_result();
         assert_eq!(preedit(&actions).as_deref(), Some("タスク官僚がそ"));
+    }
+}
+
+#[test]
+fn kana_do_not_stand_before_the_kanji_they_turned_into() {
+    for (first, second, kana, kanji) in [
+        ("yozaku", "ra", "ヨザク", ["夜桜", "ヨザクラ"]),
+        ("subara", "sii", "すばら", ["素晴らしい", "すばらしい"]),
+    ] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.end_hold = Duration::ZERO;
+        bridge.cfg.start_hold = Duration::from_millis(300);
+        type_str(&mut bridge, first);
+        answer_scored(&mock, &[kana], &[-0.5]);
+        bridge.apply_async_result();
+        type_str(&mut bridge, second);
+        answer_scored(&mock, &kanji, &[-0.5, -0.9]);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), kanji[0]);
+        assert_eq!(commits(&bridge.handle_enter().actions), vec![kanji[0]]);
     }
 }
 

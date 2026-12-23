@@ -295,11 +295,19 @@ impl EngineBridge {
         if keeps(top) {
             return None;
         }
+        let kanji = |text: &str| {
+            text.chars()
+                .filter(|c| crate::reading_align::is_kanji(*c))
+                .count()
+        };
+        let converted = kanji(top);
         let scores = &self.comp.list_scores;
         let best = *scores.get(top)?;
         list.iter()
             .find(|c| {
-                scores.get(*c).is_some_and(|s| best - s <= STEADY_WITHIN) && keeps(c.as_str())
+                scores.get(*c).is_some_and(|s| best - s <= STEADY_WITHIN)
+                    && keeps(c.as_str())
+                    && kanji(c.as_str()) >= converted
             })
             .cloned()
     }
