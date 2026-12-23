@@ -273,6 +273,8 @@ public:
             event.filterAndAccept();
             render(ic);
             armDeferred();
+        } else if (const SetsunaView *v = setsuna_session_view(session_); v && v->n_commits > 0) {
+            render(ic);
         }
         bool nowEnabled = setsuna_session_enabled(session_);
         if (wasEnabled != nowEnabled) {

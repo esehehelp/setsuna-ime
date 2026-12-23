@@ -372,6 +372,18 @@ pub fn classify(key: &Key, symbols: &BTreeMap<String, String>) -> Option<KeyKind
     }
 }
 
+pub fn pastes(key: &Key) -> bool {
+    let held = key.mods & (MOD_CTRL | MOD_ALT | MOD_SUPER | MOD_SHIFT);
+    if held & (MOD_ALT | MOD_SUPER) != 0 {
+        return false;
+    }
+    if held & MOD_CTRL != 0 {
+        matches!(key.sym, 0x56 | 0x76)
+    } else {
+        held == MOD_SHIFT && normalize_keypad(key.sym) == INSERT
+    }
+}
+
 /// Whether a key the app receives (the IME not composing) may change the
 /// text before the caret or move the caret, making the left context stale.
 /// Modifiers alone, Escape, function keys and Ctrl+C leave it.

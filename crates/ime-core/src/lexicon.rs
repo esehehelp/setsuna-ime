@@ -1106,6 +1106,113 @@ impl Lexicon {
         best[n][m].take().map(|(_, s)| s)
     }
 
+    pub fn split_run(&self, text: &str, reading: &str) -> Option<Vec<usize>> {
+        let mut starts = self
+            .split_reading(text, reading)
+            .or_else(|| self.split_words(text, reading))
+            .or_else(|| self.split_by_the_rest(text, reading))?;
+        let t: Vec<char> = text.chars().collect();
+        let r: Vec<char> = reading.chars().collect();
+        if starts.len() != t.len() {
+            return None;
+        }
+        let mut i = 0;
+        while i < t.len() {
+            let from = starts[i];
+            let j = (i..t.len()).find(|&j| starts[j] != from).unwrap_or(t.len());
+            let to = starts.get(j).copied().unwrap_or(r.len());
+            if j - i > 1 && from < to {
+                let piece: String = t[i..j].iter().collect();
+                let read: String = r[from..to].iter().collect();
+                if let Some(split) = self.split_by_the_rest(&piece, &read) {
+                    for (k, s) in split.into_iter().enumerate() {
+                        starts[i + k] = from + s;
+                    }
+                }
+            }
+            i = j;
+        }
+        Some(starts)
+    }
+
+    pub fn split_by_the_rest(&self, text: &str, reading: &str) -> Option<Vec<usize>> {
+        let t: Vec<char> = text.chars().collect();
+        let r: Vec<char> = reading.chars().collect();
+        if t.len() < 2 || !t.iter().all(|&c| crate::reading_align::is_kanji(c)) {
+            return None;
+        }
+        let options = self.char_readings(&t);
+        let mut found: Option<(f32, Vec<usize>)> = None;
+        for guessed in 0..t.len() {
+            let mut paths: Vec<(usize, f32, Vec<usize>)> = vec![(0, 0.0, Vec::new())];
+            for (i, known) in options.iter().enumerate() {
+                let mut next: Vec<(usize, f32, Vec<usize>)> = Vec::new();
+                for &(at, cost, ref starts) in paths.iter().filter(|p| p.0 < r.len()) {
+                    let mut take = |len: usize, c: f32| {
+                        let mut s = starts.clone();
+                        s.push(at);
+                        next.push((at + len, cost + c, s));
+                    };
+                    if i == guessed {
+                        (1..=3)
+                            .filter(|len| at + len <= r.len() && is_an_on_reading(&r[at..at + len]))
+                            .for_each(|len| take(len, 0.0));
+                    } else {
+                        known
+                            .iter()
+                            .filter(|(w, _)| !w.is_empty() && r[at..].starts_with(w))
+                            .for_each(|(w, c)| take(w.len(), *c));
+                    }
+                }
+                paths = next;
+            }
+            for (at, cost, starts) in paths {
+                if at == r.len() && found.as_ref().is_none_or(|f| cost < f.0) {
+                    found = Some((cost, starts));
+                }
+            }
+        }
+        found.map(|(_, starts)| starts)
+    }
+
+    pub fn reads_as(&self, text: &str, reading: &str) -> bool {
+        use crate::reading_align::{to_hira, unvoiced};
+        let t: Vec<char> = text.chars().collect();
+        let r: Vec<char> = reading.chars().collect();
+        let (n, m) = (t.len(), r.len());
+        let mut reached = vec![vec![false; m + 1]; n + 1];
+        reached[0][0] = true;
+        for i in 0..n {
+            if !reached[i].contains(&true) {
+                continue;
+            }
+            for k in i + 1..=n {
+                let piece: String = t[i..k].iter().collect();
+                let mut readings: Vec<Vec<char>> = self
+                    .get(&piece)
+                    .iter()
+                    .map(|e| e.reading.chars().collect())
+                    .collect();
+                if k == i + 1 && is_kana(t[i]) {
+                    readings.push(vec![to_hira(t[i])]);
+                }
+                for w in readings.iter().filter(|w| !w.is_empty()) {
+                    for j in 0..m {
+                        let q = j + w.len();
+                        if q > m || !reached[i][j] {
+                            continue;
+                        }
+                        let first = r[j] == w[0] || i > 0 && unvoiced(r[j]) == unvoiced(w[0]);
+                        if first && r[j + 1..q] == w[1..] {
+                            reached[k][q] = true;
+                        }
+                    }
+                }
+            }
+        }
+        reached[n][m]
+    }
+
     fn char_readings(&self, t: &[char]) -> Vec<Vec<(Vec<char>, f32)>> {
         let mut options: Vec<Vec<(Vec<char>, f32)>> = Vec::with_capacity(t.len());
         for (i, &c) in t.iter().enumerate() {
@@ -1755,6 +1862,17 @@ fn attaches((after, head): (&str, &str), surface: &str, class: &str) -> bool {
     }
 }
 
+fn is_an_on_reading(kana: &[char]) -> bool {
+    let whole = |c: char| !"ぁぃぅぇぉっゃゅょゎんー".contains(c);
+    let ends = |c: char| "いうくきつちん".contains(c);
+    match *kana {
+        [a] => whole(a),
+        [a, b] => whole(a) && (ends(b) || "ゃゅょ".contains(b)),
+        [a, b, c] => whole(a) && "ゃゅょ".contains(b) && ends(c),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1983,6 +2101,57 @@ mod tests {
         assert_eq!(lex.split_reading("人々", "ひとびと"), Some(vec![0, 2]));
         // a word read whole (今日) has no reading of its chars
         assert_eq!(lex.split_reading("今日", "きょう"), None);
+    }
+
+    #[test]
+    fn a_kanji_of_no_reading_takes_what_the_others_leave() {
+        let table = "続\tぞく\t9.0\tsuff\n継\tつぐ\t9.0\tverb\n大\tお\t9.0\tpref\n\
+                     今\tいま\t9.0\tnoun\n日\tひ\t9.0\tnoun\n本\tほん\t9.0\tnoun\n\
+                     営\tえい\t9.0\tnoun\n継続\tけいぞく\t9.0\tnoun\n\
+                     運営\tうんえい\t9.0\tnoun\n今日\tきょう\t9.0\tnoun\n";
+        let lex = Lexicon::from_table(table);
+        let split = |text: &str, reading: &str| lex.split_by_the_rest(text, reading);
+        assert_eq!(split("継続", "けいぞく"), Some(vec![0, 2]));
+        assert_eq!(split("運営", "うんえい"), Some(vec![0, 2]));
+        assert_eq!(split("本省", "ほんしょう"), Some(vec![0, 2]));
+        assert_eq!(
+            lex.split_run("継続運営", "けいぞくうんえい"),
+            Some(vec![0, 2, 4, 6])
+        );
+        for (text, reading) in [
+            ("大人", "おとな"),
+            ("今日", "きょう"),
+            ("継承", "けいしょう"),
+            ("続", "ぞく"),
+        ] {
+            assert_eq!(split(text, reading), None, "{text}");
+        }
+        assert_eq!(lex.split_run("今日", "きょう"), Some(vec![0, 0]));
+    }
+
+    #[test]
+    fn a_text_reads_as_a_reading_by_its_words_and_chars() {
+        let table = "空\tそら\t9.0\tnoun\n青空\tあおぞら\t9.0\tnoun\n宇宙\tそら\t15.0\tnoun\n\
+                     淹れ\tいれ\t9.0\tverb\n今日\tきょう\t8.0\tnoun\n川\tかわ\t9.0\tnoun\n\
+                     小\tお\t9.0\tpref\n";
+        let lex = Lexicon::from_table(table);
+        for (text, reading) in [
+            ("空", "そら"),
+            ("宇宙", "そら"),
+            ("淹れて", "いれて"),
+            ("今日は", "きょうは"),
+            ("小川", "おがわ"),
+        ] {
+            assert!(lex.reads_as(text, reading), "{text}");
+        }
+        for (text, reading) in [
+            ("青空", "そら"),
+            ("空", "ぞら"),
+            ("淹れ", "いれて"),
+            ("", "そら"),
+        ] {
+            assert!(!lex.reads_as(text, reading), "{text}");
+        }
     }
 
     #[test]

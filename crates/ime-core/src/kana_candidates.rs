@@ -65,6 +65,52 @@ const LONG_READING: usize = 6;
 
 const KEEP_ON_TOP_OF_LONG: usize = 7;
 
+pub const SHORT_READING: usize = 3;
+
+const WORDS_ABOVE_KATAKANA: usize = 6;
+
+pub fn arrange_short(
+    reading: &str,
+    list: Vec<String>,
+    reads: impl Fn(&str) -> bool,
+    listed: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if list.len() < 3 || reading.chars().count() > SHORT_READING || !is_kana_only(reading) {
+        return list;
+    }
+    let katakana = to_katakana(reading);
+    let (mut words, mut other_script, mut misread) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut kana, mut in_katakana) = (None, None);
+    for (i, c) in list.into_iter().enumerate() {
+        let written = |f: fn(char) -> bool| c.chars().any(f);
+        let kanji = written(crate::reading_align::is_kanji);
+        if i == 0 {
+            words.push(c);
+        } else if c == reading {
+            kana = Some(c);
+        } else if c == katakana && i > 1 {
+            in_katakana = Some(c);
+        } else if written(|c| crate::postprocess::to_half(c).is_ascii_digit()) || listed(&c) {
+            words.push(c);
+        } else if written(|c| crate::postprocess::to_half(c).is_ascii_alphabetic()) || !kanji {
+            other_script.push(c);
+        } else if reads(&c) {
+            words.push(c);
+        } else {
+            misread.push(c);
+        }
+    }
+    if let Some(c) = kana {
+        words.insert(words.len().min(2), c);
+    }
+    if let Some(c) = in_katakana {
+        words.insert(words.len().min(WORDS_ABOVE_KATAKANA), c);
+    }
+    words.extend(other_script);
+    words.extend(misread);
+    words
+}
+
 /// Every char is hiragana (including ゝゞ) or the prolonged sound mark.
 fn is_hiragana(s: &str) -> bool {
     !s.is_empty()
@@ -161,6 +207,50 @@ mod tests {
     fn wrong_hiragana_is_dropped_and_reading_inserted() {
         let got = arrange("もじ", None, v(&["文字", "もし", "模字"]));
         assert_eq!(got, v(&["文字", "模字", "もじ", "モジ"]));
+    }
+
+    #[test]
+    fn a_short_reading_lists_its_words_before_other_scripts_and_misreadings() {
+        let words = ["橋", "端", "箸", "椅", "土師", "嘴", "梯"];
+        let short = |reading: &str, list: &[&str]| {
+            arrange_short(reading, v(list), |c| words.contains(&c), |c| c == "ハッシ")
+        };
+        let list = [
+            "橋",
+            "橋本",
+            "はし",
+            "ハシ",
+            "端",
+            "箸",
+            "hashi",
+            "椅",
+            "土師",
+            "嘴",
+            "2し",
+            "ハッシ",
+        ];
+        assert_eq!(
+            short("はし", &list),
+            v(&[
+                "橋",
+                "端",
+                "はし",
+                "箸",
+                "椅",
+                "土師",
+                "ハシ",
+                "嘴",
+                "2し",
+                "ハッシ",
+                "hashi",
+                "橋本"
+            ])
+        );
+        assert_eq!(short("はし", &["橋本", "橋", "はし"])[0], "橋本");
+        let two = ["ハシ", "橋"];
+        assert_eq!(short("はし", &two), v(&two));
+        let long = ["橋を", "橋本", "はしをを", "端を"];
+        assert_eq!(short("はしをを", &long), v(&long));
     }
 
     #[test]

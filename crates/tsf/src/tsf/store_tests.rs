@@ -3,7 +3,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::core::*;
-use windows::Win32::Foundation::{BOOL, E_INVALIDARG, E_NOTIMPL, FALSE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    BOOL, E_INVALIDARG, E_NOTIMPL, FALSE, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, IDataObject, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     FORMATETC,
@@ -366,6 +368,57 @@ impl Typing {
 
     fn composing(&self) -> bool {
         self.service.inner.borrow().composition.is_some()
+    }
+
+    fn press(&self, vk: u16, held: &[usize], asks_first: bool) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState;
+        let mut state = [0u8; 256];
+        for &k in held {
+            state[k] = 0x80;
+        }
+        unsafe { SetKeyboardState(&state) }.unwrap();
+        self.field.in_a_key.set(true);
+        let keys: ITfKeyEventSink = self.service.to_interface();
+        let key = WPARAM(usize::from(vk));
+        let eaten = unsafe {
+            (!asks_first
+                || keys
+                    .OnTestKeyDown(&self.context, key, LPARAM(0))
+                    .unwrap()
+                    .as_bool())
+                && keys
+                    .OnKeyDown(&self.context, key, LPARAM(0))
+                    .unwrap()
+                    .as_bool()
+        };
+        self.field.in_a_key.set(false);
+        unsafe { SetKeyboardState(&[0u8; 256]) }.unwrap();
+        eaten
+    }
+}
+
+#[test]
+fn a_paste_key_goes_to_the_app_after_what_is_typed_is_committed() {
+    const CTRL: usize = 0x11;
+    const SHIFT: usize = 0x10;
+    let t = Typing::new();
+    for asks_first in [true, false] {
+        for (vk, held) in [
+            (0x56, &[CTRL][..]),
+            (0x56, &[CTRL, SHIFT][..]),
+            (0x2D, &[SHIFT][..]),
+        ] {
+            let before = t.field.shown();
+            for key in *b"KONO" {
+                assert!(t.press(u16::from(key), &[], asks_first));
+            }
+            assert!(t.composing());
+            assert!(!t.press(0x43, &[CTRL], asks_first));
+            assert!(t.composing());
+            assert!(!t.press(vk, held, asks_first));
+            assert!(!t.composing(), "{vk:#x} {held:?}");
+            assert_eq!(t.field.shown().chars().count(), before.chars().count() + 2);
+        }
     }
 }
 

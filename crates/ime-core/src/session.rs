@@ -375,6 +375,15 @@ impl Session {
         if self.bridge.is_active() && self.translate_keys.matches(key) {
             return self.translate_async();
         }
+        if self.bridge.is_active() && keys::pastes(key) {
+            let cleared = self.bridge.cancel_translate();
+            self.apply(cleared.into_iter().collect());
+            let outcome = self.bridge.handle_enter();
+            self.apply(outcome.actions);
+            self.apply(vec![Action::HideCandidates, Action::EndComposition]);
+            self.bridge.forget_context();
+            return false;
+        }
         let kind = keys::classify(key, &self.symbols);
         if let Some(kind) = &kind {
             if !self.bridge.is_active() && self.bridge.would_consume(kind) {
@@ -1104,6 +1113,29 @@ mod tests {
         assert!(press(&mut s, RETURN, 0));
         assert_eq!(s.view().commits, vec!["Linux"]);
         assert!(!press(&mut s, 'c' as u32, MOD_CTRL));
+    }
+
+    #[test]
+    fn a_paste_goes_to_the_app_after_what_is_typed() {
+        const INSERT: u32 = 0xff63;
+        for (sym, mods) in [
+            ('v' as u32, MOD_CTRL),
+            ('V' as u32, MOD_CTRL | MOD_SHIFT),
+            (INSERT, MOD_SHIFT),
+        ] {
+            let (mut s, _echo) = session();
+            type_str(&mut s, "kono");
+            assert!(!press(&mut s, sym, mods));
+            assert_eq!(s.view().commits.len(), 1);
+            assert!(s.view().preedit.is_empty());
+            type_str(&mut s, "ha");
+            assert_eq!(s.view().preedit.concat(), "は");
+        }
+        let (mut s, _echo) = session();
+        type_str(&mut s, "kono");
+        assert!(!press(&mut s, 'c' as u32, MOD_CTRL));
+        assert!(!s.view().preedit.is_empty());
+        assert!(s.view().commits.is_empty());
     }
 
     #[test]

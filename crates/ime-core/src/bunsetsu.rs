@@ -230,6 +230,12 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
         return false;
     }
     if pos == "動詞"
+        && (s.starts_with("すぎ") || s.starts_with("過ぎ"))
+        && matches!(prev.pos.as_str(), "形容詞" | "形状詞" | "助動詞" | "接尾辞")
+    {
+        return false;
+    }
+    if pos == "動詞"
         && prev.surface == "で"
         && matches!(prev.pos.as_str(), "助詞" | "助動詞")
         && ARU.contains(&s)
@@ -386,6 +392,21 @@ mod tests {
         v.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn sugiru_stays_with_the_word_it_is_too_much_of() {
+        let count = |spec: &str| segment_starts(&words(spec)).len() + 1;
+        for spec in [
+            "弱/よわ/形容詞/一般 すぎる/すぎる/動詞/非自立可能",
+            "静か/しずか/形状詞/一般 すぎる/すぎる/動詞/非自立可能",
+            "食べ/たべ/動詞/一般 過ぎ/すぎ/動詞/非自立可能 た/た/助動詞",
+            "馬鹿/ばか/名詞/普通名詞 すぎる/すぎる/動詞/非自立可能",
+        ] {
+            assert_eq!(count(spec), 1, "{spec}");
+        }
+        let spec = "三時/さんじ/名詞/普通名詞 を/を/助詞/格助詞 過ぎる/すぎる/動詞/非自立可能";
+        assert_eq!(count(spec), 2, "{spec}");
     }
 
     #[test]

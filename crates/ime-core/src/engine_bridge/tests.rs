@@ -1196,6 +1196,7 @@ fn mixed_a_slip_shown_as_english_reads_again_when_deleted() {
 #[test]
 fn mixed_space_after_a_lone_i_waits_for_the_next_word() {
     let (mut bridge, _mock) = mixed_bridge();
+    bridge.set_app_context(Some("Hello."));
     type_str(&mut bridge, "i");
     bridge.handle_space();
     assert!(!bridge.is_converting());
@@ -1206,6 +1207,17 @@ fn mixed_space_after_a_lone_i_waits_for_the_next_word() {
     bridge.handle_space();
     bridge.handle_space();
     assert!(bridge.is_converting());
+}
+
+#[test]
+fn space_after_i_alone_lists_the_words_of_the_kana_unless_english_goes_before() {
+    for before in ["", "今日は", "終わり。"] {
+        let (mut bridge, _mock) = mixed_bridge();
+        bridge.set_app_context(Some(before));
+        type_str(&mut bridge, "i");
+        bridge.handle_space();
+        assert!(bridge.is_converting(), "{before}");
+    }
 }
 
 #[test]
@@ -3927,7 +3939,7 @@ fn a_reading_of_one_kana_lists_its_one_char_words() {
     // after it cheapest first, a Latin letter not
     assert_eq!(
         list,
-        ["亜", "娃", "あ", "ア", "亞", "阿", "吾", "唖", "我"],
+        ["亜", "娃", "あ", "亞", "阿", "吾", "ア", "唖", "我"],
         "{list:?}"
     );
     let _ = std::fs::remove_file(&path);

@@ -403,6 +403,8 @@ pub(super) fn order_candidates_with(
     }
 }
 
+const TYPED_AT: usize = 8;
+
 /// The engine's candidates more than `NO_LEXICON_MARGIN` below its top
 /// dropped, the top kept (the reading and its katakana come after, from
 /// `kana_candidates::arrange`).
@@ -657,7 +659,7 @@ impl EngineBridge {
         }
         list.extend(other_late.iter().cloned());
         if alt.typed_early {
-            list.insert(list.len().min(2), alt.typed.clone());
+            list.insert(list.len().min(TYPED_AT), alt.typed.clone());
         } else {
             list.push(alt.typed.clone());
         }
@@ -811,6 +813,12 @@ impl EngineBridge {
                 .collect();
             let at = crate::lexicon::CHAR_WORDS_AT.min(arranged.len());
             arranged.splice(at..at, chars);
+            arranged = crate::kana_candidates::arrange_short(
+                reading,
+                arranged,
+                |c| lex.reads_as(c, reading),
+                |c| lex.cost(c, reading).is_some(),
+            );
         }
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);

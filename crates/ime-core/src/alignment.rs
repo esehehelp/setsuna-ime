@@ -95,11 +95,7 @@ fn split_runs(lex: &Lexicon, reading: &str, text: &str, starts: &mut [usize], ha
         if j - i > 1 && starts[i] < end {
             let run: String = t[i..j].iter().collect();
             let read: String = r[starts[i]..end].iter().collect();
-            match lex
-                .split_reading(&run, &read)
-                .or_else(|| lex.split_words(&run, &read))
-                .filter(|s| s.len() == j - i)
-            {
+            match lex.split_run(&run, &read) {
                 Some(split) => {
                     for (k, s) in split.into_iter().enumerate() {
                         starts[i + k] = starts[i] + s;

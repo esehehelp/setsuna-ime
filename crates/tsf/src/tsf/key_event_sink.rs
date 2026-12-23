@@ -146,6 +146,8 @@ impl SetsunaTextService_Impl {
             return Ok(BOOL::from(outcome.consumed));
         }
 
+        self.commit_before_a_paste(pic, vk);
+
         if pic.is_some() && !self.inner.borrow().enabled {
             self.note_typed_while_off(vk);
         }
@@ -270,6 +272,7 @@ impl SetsunaTextService_Impl {
         if self.ctrl_conversion(vk).is_some() || self.ctrl_forget(vk) {
             return true;
         }
+        self.commit_before_a_paste(pic, vk);
         // Ctrl/Alt/Win never consumed — preserves Ctrl+C, Alt+Tab, Win shortcuts.
         if ctrl_down() || alt_down() || win_down() {
             return false;
@@ -296,6 +299,34 @@ impl SetsunaTextService_Impl {
         // a composition would start: not in a password field, as `key_down`
         // decides by the same field
         !(starts && pic.is_some_and(|c| takes_no_text(c) || field_at_caret(c, client_id).secret))
+    }
+
+    fn commit_before_a_paste(&self, pic: Option<&ITfContext>, vk: u32) {
+        let mods = Mods {
+            ctrl: ctrl_down(),
+            shift: shift_down(),
+            alt: alt_down(),
+            win: win_down(),
+        };
+        let Some(context) = pic.filter(|_| pastes(vk, mods)) else {
+            return;
+        };
+        let outcome = {
+            let Ok(mut inner) = self.inner.try_borrow_mut() else {
+                return;
+            };
+            if !inner.enabled || !inner.engine.is_active() {
+                return;
+            }
+            let cleared = inner.engine.cancel_translate();
+            let mut outcome = inner.engine.handle_enter();
+            outcome.actions.splice(0..0, cleared);
+            outcome
+        };
+        setsuna_core::diagnostics::log("a paste: what is typed is committed first");
+        if let Err(e) = apply_actions(self, context, outcome.actions) {
+            setsuna_core::diagnostics::log(format!("commit before a paste failed: {e:?}"));
+        }
     }
 
     /// What `vk`, held with the modifiers down now, does to the mode, if it
@@ -599,6 +630,10 @@ impl SetsunaTextService_Impl {
             }
         }
     }
+}
+
+fn pastes(vk: u32, mods: Mods) -> bool {
+    !mods.alt && !mods.win && (mods.ctrl && vk == 0x56 || mods.shift && !mods.ctrl && vk == 0x2D)
 }
 
 fn shift_down() -> bool {

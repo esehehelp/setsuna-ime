@@ -618,6 +618,16 @@ impl EngineBridge {
             && self.comp.cached_prefix_reading == self.composing.live_reading()
     }
 
+    fn starts_an_english_i(&self) -> bool {
+        self.composing.ends_in_lone_i()
+            && (self.composing.live_reading().chars().count() > 1
+                || self
+                    .ctx
+                    .context
+                    .trim_end()
+                    .ends_with(|c: char| c.is_ascii_alphanumeric() || ".,!?;:".contains(c)))
+    }
+
     /// Convert the reading typed (the whole sentence's list), or the next
     /// candidate of a conversion open: by Space (`space`: after English it
     /// types a space), by ← on the conversion live conversion shows or by a
@@ -657,7 +667,7 @@ impl EngineBridge {
         {
             if self.composing.ends_with_space() {
                 self.composing.trim_end_spaces();
-            } else if self.composing.ends_in_english() || self.composing.ends_in_lone_i() {
+            } else if self.composing.ends_in_english() || self.starts_an_english_i() {
                 return self.type_char(' ');
             }
         }
