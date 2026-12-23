@@ -456,6 +456,9 @@ impl EngineBridge {
         if matches!(self.phase, Phase::Empty) {
             self.invalidate_engine_results();
             self.composing.reset();
+            if let Some(learning) = self.learning.as_mut() {
+                learning.load_ahead();
+            }
         }
         self.composing.input_char(c);
         let candidates = self.dispatch_live();

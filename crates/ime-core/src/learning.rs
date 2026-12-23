@@ -68,8 +68,9 @@
 //! and takes each sentence line as one choice with its word choices, so
 //! going back to it loses the counts (each choice is as if made once).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -94,15 +95,22 @@ fn bigrams(s: &str) -> Vector {
         .chain(s.chars())
         .chain(std::iter::once(EOS))
         .collect();
-    let mut counts: HashMap<u64, f32> = HashMap::new();
-    for w in chars.windows(2) {
-        *counts
-            .entry(((w[0] as u64) << 32) | w[1] as u64)
-            .or_default() += 1.0;
+    let mut keys: Vec<u64> = chars
+        .windows(2)
+        .map(|w| ((w[0] as u64) << 32) | w[1] as u64)
+        .collect();
+    keys.sort_unstable();
+    let mut v: Vector = Vec::with_capacity(keys.len());
+    for k in keys {
+        match v.last_mut() {
+            Some((last, n)) if *last == k => *n += 1.0,
+            _ => v.push((k, 1.0)),
+        }
     }
-    let norm = counts.values().map(|v| v * v).sum::<f32>().sqrt();
-    let mut v: Vector = counts.into_iter().map(|(k, c)| (k, c / norm)).collect();
-    v.sort_unstable_by_key(|e| e.0);
+    let norm = v.iter().map(|(_, n)| n * n).sum::<f32>().sqrt();
+    for (_, n) in &mut v {
+        *n /= norm;
+    }
     v
 }
 
@@ -163,11 +171,30 @@ struct Entry {
     /// same reading that lacks it (`with_learned_forms`).
     reading_text: String,
     chosen_text: String,
-    reading: Vector,
+    rejected_text: String,
+    forms: OnceLock<Forms>,
+}
+
+struct Forms {
     chosen: Vector,
     rejected: Vector,
     /// `1 − cos(chosen, rejected)`, floored so it never divides by ~0.
     span: f32,
+}
+
+impl Entry {
+    fn forms(&self) -> &Forms {
+        self.forms.get_or_init(|| {
+            let chosen = bigrams(&self.chosen_text);
+            let rejected = bigrams(&self.rejected_text);
+            let span = (1.0 - cosine(&chosen, &rejected)).max(0.05);
+            Forms {
+                chosen,
+                rejected,
+                span,
+            }
+        })
+    }
 }
 
 struct WordEntry {
@@ -196,10 +223,12 @@ pub struct Learning {
     by_key: HashMap<(String, String, String), usize>,
     choices: usize,
     /// Reading bigram -> entries whose reading has it.
-    postings: HashMap<u64, Vec<usize>>,
+    postings: HashMap<u64, Vec<(u32, f32)>>,
     words: Vec<WordEntry>,
+    word_starts: HashMap<(char, char), Vec<usize>>,
     word_key: HashMap<words::Word, usize>,
     loaded: bool,
+    ahead: Option<std::thread::JoinHandle<Self>>,
     appends: crate::private_file::Appender,
 }
 
@@ -229,9 +258,41 @@ impl Learning {
             choices: 0,
             postings: HashMap::new(),
             words: Vec::new(),
+            word_starts: HashMap::new(),
             word_key: HashMap::new(),
             loaded: false,
+            ahead: None,
             appends: Default::default(),
+        }
+    }
+
+    pub fn load_ahead(&mut self) {
+        if self.loaded || self.ahead.is_some() {
+            return;
+        }
+        let cfg = LearningCfg {
+            strength: self.strength,
+            similarity_threshold: self.threshold,
+            words: self.use_words,
+            ..LearningCfg::default()
+        };
+        let mut read = Self::at(self.path.clone(), &cfg);
+        self.ahead = std::thread::Builder::new()
+            .name("setsuna-learning".into())
+            .spawn(move || {
+                read.sync_whole();
+                read
+            })
+            .ok();
+    }
+
+    fn take_ahead(&mut self) {
+        let Some(read) = self.ahead.take().and_then(|ahead| ahead.join().ok()) else {
+            return;
+        };
+        if !self.loaded {
+            let appends = std::mem::take(&mut self.appends);
+            *self = Self { appends, ..read };
         }
     }
 
@@ -267,6 +328,7 @@ impl Learning {
         self.by_key.clear();
         self.postings.clear();
         self.words.clear();
+        self.word_starts.clear();
         self.word_key.clear();
     }
 
@@ -274,6 +336,7 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
+        self.take_ahead();
         if self.appends.settle() {
             self.tail.soon();
         }
@@ -282,6 +345,7 @@ impl Learning {
     }
 
     fn sync_whole(&mut self) {
+        self.take_ahead();
         self.appends.settle();
         let news = self.tail.all_news();
         self.take(news);
@@ -433,6 +497,13 @@ impl Learning {
             self.words[i].count = self.words[i].count.saturating_add(n);
             return;
         }
+        let mut span = w.span.chars();
+        if let Some(first) = span.next() {
+            self.word_starts
+                .entry((first, span.next().unwrap_or('\0')))
+                .or_default()
+                .push(self.words.len());
+        }
         self.word_key.insert(w.clone(), self.words.len());
         self.words.push(WordEntry { count: n, word: w });
     }
@@ -451,25 +522,54 @@ impl Learning {
             return;
         }
         let last = self.next_choice();
-        let reading = bigrams(&key.0);
-        let chosen = bigrams(&key.1);
-        let rejected = bigrams(&key.2);
-        let span = (1.0 - cosine(&chosen, &rejected)).max(0.05);
         let id = self.entries.len();
-        for (k, _) in &reading {
-            self.postings.entry(*k).or_default().push(id);
+        for (k, w) in bigrams(&key.0) {
+            self.postings.entry(k).or_default().push((id as u32, w));
         }
         self.entries.push(Entry {
             count: n,
             last,
             reading_text: key.0.clone(),
             chosen_text: key.1.clone(),
-            reading,
-            chosen,
-            rejected,
-            span,
+            rejected_text: key.2.clone(),
+            forms: OnceLock::new(),
         });
         self.by_key.insert(key, id);
+    }
+
+    fn words_in(&self, reading: &[char]) -> Vec<usize> {
+        let mut found: Vec<usize> = reading
+            .iter()
+            .enumerate()
+            .flat_map(|(p, &c)| {
+                let next = reading.get(p + 1).copied().unwrap_or('\0');
+                [(c, next), (c, '\0')]
+            })
+            .filter_map(|start| self.word_starts.get(&start))
+            .flatten()
+            .copied()
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    fn alike(&self, reading: &str) -> Vec<(usize, f32)> {
+        let mut dots = vec![0.0f32; self.entries.len()];
+        let mut met: Vec<usize> = Vec::new();
+        for (k, v) in bigrams(reading) {
+            for &(i, w) in self.postings.get(&k).into_iter().flatten() {
+                let i = i as usize;
+                if dots[i] == 0.0 {
+                    met.push(i);
+                }
+                dots[i] += v * w;
+            }
+        }
+        met.into_iter()
+            .map(|i| (i, dots[i]))
+            .filter(|&(i, sim)| self.entries[i].count > 0 && sim >= self.threshold)
+            .collect()
     }
 
     fn next_choice(&mut self) -> usize {
@@ -639,8 +739,9 @@ impl Learning {
                 }
         };
         let word_hits: Vec<(&WordEntry, Vec<usize>)> = self
-            .words
-            .iter()
+            .words_in(&reading_chars)
+            .into_iter()
+            .map(|i| &self.words[i])
             .filter(|w| self.use_words && w.count > 0)
             .filter_map(|w| {
                 let mut places = words::places(&w.word, &reading_chars);
@@ -648,20 +749,7 @@ impl Learning {
                 (!places.is_empty()).then_some((w, places))
             })
             .collect();
-        let rv = bigrams(reading);
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut hits: Vec<(usize, f32)> = Vec::new();
-        for (k, _) in &rv {
-            for &i in self.postings.get(k).into_iter().flatten() {
-                if !seen.insert(i) || self.entries[i].count == 0 {
-                    continue;
-                }
-                let sim = cosine(&rv, &self.entries[i].reading);
-                if sim >= self.threshold {
-                    hits.push((i, sim));
-                }
-            }
-        }
+        let hits = self.alike(reading);
         if hits.is_empty() && word_hits.is_empty() {
             return candidates;
         }
@@ -698,7 +786,8 @@ impl Learning {
                     .map(|&(i, sim)| {
                         let e = &self.entries[i];
                         let w = 1.0 + (e.count as f32).ln();
-                        sim * w * (cosine(&cv, &e.chosen) - cosine(&cv, &e.rejected)) / e.span
+                        let f = e.forms();
+                        sim * w * (cosine(&cv, &f.chosen) - cosine(&cv, &f.rejected)) / f.span
                     })
                     .sum();
                 bonus + word_bonus[rank]
@@ -924,6 +1013,32 @@ mod tests {
             ..cfg
         };
         assert!(Learning::open_again(Some(new), &off).is_none());
+    }
+
+    #[test]
+    fn what_was_read_ahead_is_what_would_have_been_read() {
+        let f = TempFile::new("ahead");
+        let mut l = Learning::at(f.0.clone(), &cfg());
+        l.record("きしゃにれんらくする", "貴社に連絡する", "記者に連絡する")
+            .unwrap();
+        let list = || vec!["記者に連絡する".to_string(), "貴社に連絡する".to_string()];
+        let mut ahead = Learning::at(f.0.clone(), &cfg());
+        ahead.load_ahead();
+        ahead
+            .record("こうえんにいく", "公演に行く", "公園に行く")
+            .unwrap();
+        assert_eq!(
+            ahead.rerank("きしゃにれんらくする", list())[0],
+            "貴社に連絡する"
+        );
+        assert!(ahead.loaded && ahead.ahead.is_none());
+        assert_eq!(ahead.len(), 2);
+        ahead.load_ahead();
+        assert!(ahead.ahead.is_none());
+        let mut gone = Learning::at(f.0.with_file_name("none.jsonl"), &cfg());
+        gone.load_ahead();
+        assert_eq!(gone.rerank("きしゃにれんらくする", list()), list());
+        assert!(gone.is_empty());
     }
 
     #[test]
