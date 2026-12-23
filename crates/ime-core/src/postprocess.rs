@@ -493,6 +493,55 @@ pub fn hand_after_a_stop(
     out
 }
 
+const DOES: &[&str] = &[
+    "する",
+    "すん",
+    "した",
+    "して",
+    "しと",
+    "しち",
+    "しな",
+    "しま",
+    "しよう",
+    "しろ",
+    "しつつ",
+    "され",
+    "させ",
+    "せず",
+];
+
+pub fn what_one_does_before_suru(
+    mut candidates: Vec<String>,
+    act: impl Fn(&str) -> bool,
+    nothing: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let kanji = crate::reading_align::is_kanji;
+    let Some(top) = candidates.first() else {
+        return candidates;
+    };
+    let chars: Vec<(usize, char)> = top.char_indices().collect();
+    let better = (2..chars.len())
+        .filter(|&i| {
+            kanji(chars[i - 1].1)
+                && kanji(chars[i - 2].1)
+                && (i == 2 || !kanji(chars[i - 3].1))
+                && DOES.iter().any(|d| top[chars[i].0..].starts_with(d))
+        })
+        .map(|i| (chars[i - 2].0, chars[i].0))
+        .filter(|&(from, to)| nothing(&top[from..to]))
+        .find_map(|(from, to)| {
+            candidates.iter().position(|c| {
+                c.strip_prefix(&top[..from])
+                    .and_then(|c| c.strip_suffix(&top[to..]))
+                    .is_some_and(|w| w.chars().count() == 2 && w.chars().all(kanji) && act(w))
+            })
+        });
+    if let Some(at) = better {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn pieces_after_a_number(
     reading: &str,
     context: &str,
@@ -2144,6 +2193,30 @@ mod tests {
             assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
         }
         assert!(listed("てじっそう", "。", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_noun_of_doing_goes_before_suru() {
+        let listed = |cands: &[&str]| {
+            what_one_does_before_suru(
+                cands.iter().map(|s| s.to_string()).collect(),
+                |w| ["委譲", "降下"].contains(&w),
+                |w| ["異常", "以上", "効果"].contains(&w),
+            )
+        };
+        assert_eq!(
+            listed(&["解釈は異常するな", "解釈は以上するな", "解釈は委譲するな"]),
+            ["解釈は委譲するな", "解釈は異常するな", "解釈は以上するな"]
+        );
+        for cands in [
+            ["使用した", "委譲した"],
+            ["効果しか", "降下しか"],
+            ["効果がした", "降下がした"],
+            ["異常する", "介錯は委譲する"],
+        ] {
+            assert_eq!(listed(&cands), cands);
+        }
+        assert!(listed(&[]).is_empty());
     }
 
     #[test]

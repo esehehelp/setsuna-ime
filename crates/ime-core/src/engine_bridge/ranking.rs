@@ -760,9 +760,13 @@ impl EngineBridge {
         let processed = match self.lexicon.as_ref().and_then(|l| l.get()) {
             Some(lex) => {
                 let context = &self.ctx.context;
-                crate::postprocess::hand_after_a_stop(reading, context, processed, |text| {
-                    lex.starts_with_an_act(text)
-                })
+                let act = |text: &str| lex.starts_with_an_act(text);
+                let hand = crate::postprocess::hand_after_a_stop(reading, context, processed, act);
+                crate::postprocess::what_one_does_before_suru(
+                    hand,
+                    |word| lex.is_what_one_does(word),
+                    |word| lex.is_nothing_one_does(word),
+                )
             }
             None => processed,
         };

@@ -540,6 +540,36 @@ impl Lexicon {
         found
     }
 
+    fn cheapest(&self, word: &str, reading: Option<&str>) -> Option<(f32, u16)> {
+        let mut best: Option<(f32, u16)> = None;
+        self.prefixes(word, |len, e| {
+            if len == word.len()
+                && e.lid != NO_ID
+                && reading.is_none_or(|r| r == e.reading)
+                && best.is_none_or(|(cost, _)| e.cost < cost)
+            {
+                best = Some((e.cost, e.lid));
+            }
+        });
+        best
+    }
+
+    pub fn is_what_one_does(&self, word: &str) -> bool {
+        self.starts_with_an_act(word)
+            && self
+                .cheapest(word, None)
+                .is_some_and(|(cost, _)| cost <= RARE_ACT)
+    }
+
+    pub fn is_nothing_one_does(&self, word: &str) -> bool {
+        self.cheapest(word, None).is_some_and(|(_, class)| {
+            [("効果", "こうか"), ("可能", "かのう"), ("以上", "いじょう")]
+                .into_iter()
+                .filter_map(|(w, r)| self.cheapest(w, Some(r)))
+                .any(|(_, c)| c == class)
+        })
+    }
+
     pub fn is_a_drawn_out_word(&self, kana: &str) -> bool {
         let loanword = |(word, cost): &(String, f32)| {
             word.chars().all(|c| matches!(c, 'ァ'..='ヺ' | 'ー'))
@@ -1637,6 +1667,7 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
 const DRAWN_OUT_WORDS: usize = 4;
 const DRAWN_OUT_OVER: f32 = 6.0;
 const PLAIN_WORD: f32 = 15.0;
+const RARE_ACT: f32 = 15.0;
 const RARE_LOANWORD: f32 = 18.9;
 
 fn lengthened_by(kana: char) -> Option<char> {
@@ -1859,6 +1890,36 @@ mod tests {
         let out = lex.convert("ぞくとうがきまった", 1);
         assert_eq!(out[0].0, "続投が決まった");
         assert_eq!(lex.convert("ん", 2)[0].0, "ん");
+    }
+
+    #[test]
+    fn a_noun_is_one_of_doing_by_its_class() {
+        let connection = format!("5\n{}", "0\n".repeat(25));
+        let table = "計算\tけいさん\t9.2\tnoun\t\t1\t1\n\
+                     変換\tへんかん\t10.1\tnoun\t\t4\t4\n\
+                     委譲\tいじょう\t14.0\tnoun\t\t1\t1\n\
+                     製革\tせいかく\t17.1\tnoun\t\t1\t1\n\
+                     効果\tこうか\t7.8\tnoun\t\t2\t2\n\
+                     可能\tかのう\t7.6\tnoun\t\t3\t3\n\
+                     異常\tいじょう\t9.6\tnoun\t\t3\t3\n\
+                     異常\tいじょう\t14.9\tnoun\t\t2\t2\n\
+                     仕様\tしよう\t10.5\tnoun\t\t4\t4\n";
+        let lex = Lexicon::from_bytes(Bytes::Owned(
+            Lexicon::build(table, Some(&connection)).unwrap(),
+        ))
+        .unwrap();
+        assert!(lex.is_what_one_does("委譲"));
+        assert!(lex.starts_with_an_act("製革する") && !lex.is_what_one_does("製革"));
+        assert!(!lex.is_what_one_does("異常"));
+        for (word, nothing) in [
+            ("異常", true),
+            ("効果", true),
+            ("委譲", false),
+            ("仕様", false),
+            ("無い", false),
+        ] {
+            assert_eq!(lex.is_nothing_one_does(word), nothing, "{word}");
+        }
     }
 
     #[test]
