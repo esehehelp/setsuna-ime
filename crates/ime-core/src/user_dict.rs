@@ -111,7 +111,9 @@ pub fn normalize_reading(reading: &str) -> Option<String> {
                 'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
                 c => c,
             })
-            .collect()
+            .collect::<String>()
+            .replace("う゛", "ゔ")
+            .replace("う\u{3099}", "ゔ")
     };
     if kana
         .chars()
@@ -567,6 +569,12 @@ mod tests {
         // MS-IME
         let (e, _) = parse("!Microsoft IME Dictionary Tool\nかなかな\t仮名々\t名詞\n");
         assert_eq!(e[0].word, "仮名々");
+        let (e, skipped) = parse(
+            "!Microsoft IME Dictionary Tool\r\nう゛ぃとん\tヴィトン\t固有名詞\r\nウ゛ェネツィア\tヴェネツィア\t地名\r\n",
+        );
+        assert_eq!(skipped, Vec::<String>::new());
+        let readings: Vec<&str> = e.iter().map(|e| e.reading.as_str()).collect();
+        assert_eq!(readings, ["ゔぃとん", "ゔぇねつぃあ"]);
         // ATOK
         let (e, _) = parse("!!ATOK_TANGO_TEXT_HEADER_1\nあとっく\tATOK\t固有一般*\n");
         assert_eq!(e[0].pos, "固有一般");
