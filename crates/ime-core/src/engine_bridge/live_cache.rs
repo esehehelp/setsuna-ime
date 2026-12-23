@@ -276,6 +276,7 @@ impl EngineBridge {
     fn steady_pick(&self, reading: &str, list: &[String], top: &str) -> Option<String> {
         let before = self.comp.live_pick.as_ref()?;
         if self.cfg.start_hold.is_zero()
+            || self.comp.corrected_reading.is_some()
             || before.held
             || before.reading == reading
             || !reading.starts_with(&before.reading)

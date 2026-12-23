@@ -567,6 +567,77 @@ pub fn casual_end_in_hiragana(reading: &str, mut candidates: Vec<String>) -> Vec
     candidates
 }
 
+pub fn drawn_out_in_hiragana(
+    reading: &str,
+    mut candidates: Vec<String>,
+    drawn_out: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let Some(top) = candidates.first().filter(|_| reading.contains('ー')) else {
+        return candidates;
+    };
+    let katakana = |c: char| matches!(c, 'ァ'..='ヺ' | 'ー');
+    let mut said = String::with_capacity(top.len());
+    let mut rest = top.as_str();
+    while let Some(start) = rest.find(|c| matches!(c, 'ァ'..='ヺ')) {
+        let (before, from) = rest.split_at(start);
+        let (word, after) = from.split_at(from.find(|c| !katakana(c)).unwrap_or(from.len()));
+        let kana: String = word.chars().map(crate::reading_align::to_hira).collect();
+        let casual = word.contains('ー')
+            && kana.chars().nth(2).is_some()
+            && reading.contains(&kana)
+            && drawn_out(&kana);
+        said.push_str(before);
+        said.push_str(if casual { &kana } else { word });
+        rest = after;
+    }
+    said.push_str(rest);
+    if said != *top {
+        candidates.retain(|c| *c != said);
+        candidates.insert(0, said);
+    }
+    candidates
+}
+
+pub fn ten_thousands_after_digits(
+    reading: &str,
+    context: &str,
+    candidates: Vec<String>,
+) -> Vec<String> {
+    let digit = |c: Option<char>| c.is_some_and(|c| to_half(c).is_ascii_digit());
+    let counted = |text: &str, i: usize| {
+        digit(text[..i].chars().next_back()) || i == 0 && digit(context.chars().next_back())
+    };
+    if !reading
+        .match_indices("まん")
+        .any(|(i, _)| counted(reading, i))
+    {
+        return candidates;
+    }
+    let said = |text: String| {
+        let wrong = [
+            ("満開", "万回"),
+            ("満点", "万点"),
+            ("満天", "万点"),
+            ("マンコ", "万個"),
+        ];
+        let mut text = text;
+        for (from, to) in wrong {
+            while let Some((i, _)) = text.match_indices(from).find(|&(i, _)| counted(&text, i)) {
+                text.replace_range(i..i + from.len(), to);
+            }
+        }
+        text
+    };
+    let mut out: Vec<String> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        let c = said(c);
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -1947,6 +2018,64 @@ mod tests {
             ("れっすん", ["レッスン", "れっすん"]),
         ] {
             assert_eq!(listed(reading, &cands), cands);
+        }
+    }
+
+    #[test]
+    fn a_word_drawn_out_in_speech_stays_in_hiragana() {
+        let listed = |reading: &str, list: &[&str]| {
+            let list = list.iter().map(|s| s.to_string()).collect();
+            drawn_out_in_hiragana(reading, list, |kana| {
+                matches!(kana, "おやすみー" | "ありがとー" | "だめー")
+            })
+        };
+        assert_eq!(
+            listed("おやすみー", &["オヤスミー", "おやすみー"]),
+            ["おやすみー", "オヤスミー"]
+        );
+        assert_eq!(
+            listed(
+                "きょうもありがとー！",
+                &["今日もアリガトー！", "今日も有りガトー！"]
+            ),
+            [
+                "今日もありがとー！",
+                "今日もアリガトー！",
+                "今日も有りガトー！"
+            ]
+        );
+        for (reading, top) in [
+            ("こーひー", "コーヒー"),
+            ("だめ", "ダメ"),
+            ("おやすみー", "お休みー"),
+            ("だめでーたー", "ダメデーター"),
+        ] {
+            assert_eq!(listed(reading, &[top]), [top]);
+        }
+    }
+
+    #[test]
+    fn man_after_digits_is_ten_thousand() {
+        let listed = |reading: &str, context: &str, list: &[&str]| {
+            let list = list.iter().map(|s| s.to_string()).collect();
+            ten_thousands_after_digits(reading, context, list)
+        };
+        assert_eq!(
+            listed("100まんかい", "", &["100満開", "100万回", "100万階"]),
+            ["100万回", "100万階"]
+        );
+        assert_eq!(listed("まんてん", "累計５", &["満点"]), ["万点"]);
+        assert_eq!(
+            listed("3まんこのねじ", "", &["3マンコのネジ"]),
+            ["3万個のネジ"]
+        );
+        for (reading, context, top) in [
+            ("まんかい", "", "満開"),
+            ("さくらがまんかい", "2", "桜が満開"),
+            ("10てんまんてん", "", "10点満点"),
+            ("2まんまんてん", "", "2万満点"),
+        ] {
+            assert_eq!(listed(reading, context, &[top]), [top]);
         }
     }
 

@@ -540,6 +540,33 @@ impl Lexicon {
         found
     }
 
+    pub fn is_a_drawn_out_word(&self, kana: &str) -> bool {
+        let loanword = |(word, cost): &(String, f32)| {
+            word.chars().all(|c| matches!(c, 'ァ'..='ヺ' | 'ー'))
+                && (*cost < RARE_LOANWORD || !kana.ends_with('ー'))
+        };
+        if self.partial || self.words(kana, DRAWN_OUT_WORDS).iter().any(loanword) {
+            return false;
+        }
+        let mut long = String::with_capacity(kana.len());
+        let mut vowel = None;
+        for c in kana.chars() {
+            if c == 'ー' {
+                long.extend(vowel);
+            } else {
+                long.push(c);
+                vowel = lengthened_by(c);
+            }
+        }
+        let cost = |reading: &str| self.convert(reading, 1).first().map(|(_, cost)| *cost);
+        let short = cost(&kana.replace('ー', ""));
+        let plain = short.into_iter().chain(cost(&long)).reduce(f32::min);
+        match (plain, cost(kana)) {
+            (Some(plain), Some(drawn)) => plain <= PLAIN_WORD && drawn - plain >= DRAWN_OUT_OVER,
+            _ => false,
+        }
+    }
+
     pub fn prefixes<'a>(&'a self, text: &str, mut f: impl FnMut(usize, Entry<'a>)) {
         if let Some(p) = &self.packed {
             p.prefixes(&self.bytes, text, MAX_KEY_CHARS, |len, e| f(len, e));
@@ -1607,6 +1634,28 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
     out
 }
 
+const DRAWN_OUT_WORDS: usize = 4;
+const DRAWN_OUT_OVER: f32 = 6.0;
+const PLAIN_WORD: f32 = 15.0;
+const RARE_LOANWORD: f32 = 18.9;
+
+fn lengthened_by(kana: char) -> Option<char> {
+    let rows = [
+        ('あ', "あかがさざただなはばぱまやらわゃぁ"),
+        (
+            'い',
+            "いきぎしじちぢにひびぴみりぃえけげせぜてでねへべぺめれぇ",
+        ),
+        (
+            'う',
+            "うくぐすずつづぬふぶぷむゆるゅぅおこごそぞとどのほぼぽもよろょぉ",
+        ),
+    ];
+    rows.iter()
+        .find(|(_, row)| row.contains(kana))
+        .map(|&(vowel, _)| vowel)
+}
+
 fn lone_katakana(word: &str) -> bool {
     let mut chars = word.chars();
     matches!((chars.next(), chars.next()), (Some('ァ'..='ヺ'), None))
@@ -1755,6 +1804,23 @@ mod tests {
         assert_eq!((today[0].reading.as_ref(), today[0].class), ("きょう", 1));
         assert!((today[0].cost - 8.7).abs() < 1e-6);
         assert!(lex.get("今").is_empty());
+    }
+
+    #[test]
+    fn a_word_drawn_out_is_told_from_a_loanword() {
+        let lex = Lexicon::from_table(
+            "お休み\tおやすみ\t11.0\tnoun\nありがとう\tありがとう\t9.1\tint\n\
+             無理\tむり\t9.6\tnoun\nムリー\tむりー\t19.2\tnoun\n\
+             好き\tすき\t8.8\tadj\nスキー\tすきー\t11.8\tnoun\n\
+             王\tおう\t9.0\tnoun\nオーエン\tおーえん\t17.1\tnoun\n応援\tおうえん\t10.0\tnoun\n\
+             姉\tあね\t9.0\tnoun\nアーネ\tあーね\t19.3\tnoun\n",
+        );
+        for kana in ["おやすみー", "おやすーみ", "ありがとー", "むりー"] {
+            assert!(lex.is_a_drawn_out_word(kana), "{kana}");
+        }
+        for kana in ["すきー", "おーえん", "あーね", "ほげふがー"] {
+            assert!(!lex.is_a_drawn_out_word(kana), "{kana}");
+        }
     }
 
     #[test]

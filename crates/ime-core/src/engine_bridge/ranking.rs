@@ -432,14 +432,22 @@ fn drop_far_below_top(result: &mut EngineResult) {
     }
 }
 
+fn long_marks(reading: &str) -> usize {
+    let marks = reading.split(|c| c != 'ー').filter(|run| !run.is_empty());
+    marks.count()
+}
+
 pub(super) fn is_worth_correcting(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &EngineResult,
 ) -> bool {
-    let (Some(fixed), Some(lexicon)) = (
-        result.corrected_reading.as_deref(),
-        lexicon.filter(|l| !l.partial()),
-    ) else {
+    let Some(fixed) = result.corrected_reading.as_deref() else {
+        return true;
+    };
+    if long_marks(fixed) < long_marks(&result.reading) {
+        return false;
+    }
+    let Some(lexicon) = lexicon.filter(|l| !l.partial()) else {
         return true;
     };
     let cost = |reading: &str| lexicon.convert(reading, 1).first().map(|(_, cost)| *cost);
@@ -762,6 +770,8 @@ impl EngineBridge {
             crate::postprocess::pieces_after_a_number(reading, &self.ctx.context, processed);
         let processed =
             crate::postprocess::hours_before_orders(reading, &self.ctx.context, processed);
+        let processed =
+            crate::postprocess::ten_thousands_after_digits(reading, &self.ctx.context, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
@@ -800,6 +810,11 @@ impl EngineBridge {
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
+        if let Some(lex) = self.lexicon.as_ref().and_then(|l| l.get()) {
+            arranged = crate::postprocess::drawn_out_in_hiragana(reading, arranged, |kana| {
+                lex.is_a_drawn_out_word(kana)
+            });
+        }
         arranged = crate::postprocess::other_numerals_second(arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);

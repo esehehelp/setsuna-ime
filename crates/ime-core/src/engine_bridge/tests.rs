@@ -6073,6 +6073,49 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
 }
 
 #[test]
+fn a_long_mark_typed_once_is_no_slip() {
+    use super::ranking::is_worth_correcting;
+    for (typed, fixed, slip) in [
+        ("まじかー", "まじかん", false),
+        ("よろしくー", "よろしくわ", false),
+        ("そーなんだ", "そんなんだ", false),
+        ("ゆーーすけーす", "ゆーすけーす", true),
+        ("さーばあ", "さーばー", true),
+        ("さーばーん", "さーばー", true),
+    ] {
+        let result = EngineResult {
+            reading: typed.into(),
+            corrected_reading: Some(fixed.into()),
+            ..Default::default()
+        };
+        assert_eq!(is_worth_correcting(None, &result), slip, "{typed}");
+    }
+}
+
+#[test]
+fn what_is_shown_is_not_kept_with_a_word_of_another_reading() {
+    for (fixed, shown) in [(None, "間時間"), (Some("まじかん"), "マジかー")] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.end_hold = Duration::ZERO;
+        bridge.cfg.start_hold = Duration::from_millis(300);
+        type_str(&mut bridge, "majika");
+        answer_scored(&mock, &["間近", "まじか"], &[-0.5, -1.8]);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), "間近");
+        type_str(&mut bridge, "-");
+        answer_scored(&mock, &["マジかー", "間時間"], &[-0.8, -1.2]);
+        mock.state
+            .next
+            .borrow_mut()
+            .as_mut()
+            .unwrap()
+            .corrected_reading = fixed.map(String::from);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), shown, "{fixed:?}");
+    }
+}
+
+#[test]
 fn a_casual_ending_typed_as_it_is_said_is_no_slip() {
     use super::ranking::casual_ends;
     for (typed, fixed, casual) in [
