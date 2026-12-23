@@ -1018,44 +1018,90 @@ pub fn auto_width(cand: &str, context: &str) -> String {
         if !half[a..b].iter().any(|c| c.is_ascii_alphabetic()) {
             return false;
         }
-        let inside = a < i && i + 1 < b;
+        let word = |part: &[char]| part.iter().any(char::is_ascii_alphanumeric);
+        let inside = word(&half[a..i]) && word(&half[i + 1..b]);
         inside || {
             let before: String = context.chars().chain(chars[..i].iter().copied()).collect();
             let sentence = crate::mixed::sentence_of(&before);
             match half[i] {
                 ':' => sentence.is_english() && !crate::mixed::colon_is_japanese(&before),
+                '(' if half.get(i + 1).is_some_and(|c| !c.is_ascii()) => false,
                 '!' | '?' | '(' | ')' => sentence.is_english(),
                 _ => !sentence.japanese,
             }
         }
     };
-    (0..chars.len())
+    let mut full: Vec<bool> = (0..chars.len())
         .map(|i| {
             let h = half[i];
-            if !ascii(i) {
-                return chars[i];
-            }
-            let full = hint.alnum_full(h).unwrap_or_else(|| {
-                if english(i) {
-                    return hint.letter.unwrap_or(false);
-                }
-                let (left, right) = (alnum_at(i.checked_sub(1)), alnum_at(Some(i + 1)));
-                let beside = left.or(right);
-                let n = usize::from(left.is_some()) + usize::from(right.is_some());
-                let by_text = || usually_full(h, n) || beside.unwrap_or(false);
-                if n == 2 {
-                    by_text()
-                } else {
-                    hint.symbols.get(&h).copied().unwrap_or_else(by_text)
-                }
-            });
-            if full {
-                to_full_ascii(h)
-            } else {
-                h
-            }
+            ascii(i)
+                && hint.alnum_full(h).unwrap_or_else(|| {
+                    if english(i) {
+                        return hint.letter.unwrap_or(false);
+                    }
+                    let (left, right) = (alnum_at(i.checked_sub(1)), alnum_at(Some(i + 1)));
+                    let beside = left.or(right);
+                    let n = usize::from(left.is_some()) + usize::from(right.is_some());
+                    let by_text = || usually_full(h, n) || beside.unwrap_or(false);
+                    if n == 2 {
+                        by_text()
+                    } else {
+                        hint.symbols.get(&h).copied().unwrap_or_else(by_text)
+                    }
+                })
+        })
+        .collect();
+    one_width(&half, &mut full, hint.letter.unwrap_or(false));
+    (0..chars.len())
+        .map(|i| match (ascii(i), full[i]) {
+            (false, _) => chars[i],
+            (true, true) => to_full_ascii(half[i]),
+            (true, false) => half[i],
         })
         .collect()
+}
+
+fn one_width(half: &[char], full: &mut [bool], letters: bool) {
+    let ends = |c: char| matches!(c, '!' | '?');
+    let same = |a: char, b: char| a == b || ends(a) && ends(b);
+    let mut i = 0;
+    while i < half.len() {
+        let n = half[i..].iter().take_while(|&&c| same(half[i], c)).count();
+        if n > 1 && half[i].is_ascii_punctuation() {
+            let width = full[if ends(half[i]) { i + n - 1 } else { i }];
+            full[i..i + n].fill(width);
+        }
+        i += n;
+    }
+    for i in 1..half.len() {
+        if matches!(
+            [half[i - 1], half[i]],
+            ['-' | '=', '>'] | ['<', '-' | '='] | ['>', '=']
+        ) {
+            full[i - 1..=i].fill(letters);
+        }
+    }
+    let mut open: Vec<usize> = Vec::new();
+    for (i, &c) in half.iter().enumerate() {
+        match c {
+            '(' | '[' | '{' => open.push(i),
+            ')' | ']' | '}' => {
+                let Some(o) = open
+                    .pop()
+                    .filter(|&o| matches!([half[o], c], ['(', ')'] | ['[', ']'] | ['{', '}']))
+                else {
+                    open.clear();
+                    continue;
+                };
+                let call = o > 0
+                    && half[o - 1].is_ascii_alphabetic()
+                    && half[o..i].iter().all(char::is_ascii);
+                full[o] = if call { letters } else { full[i] };
+                full[i] = full[o];
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Apply both rules to every candidate (dropping duplicates they create).
@@ -1511,6 +1557,33 @@ mod tests {
             auto("これはGoogle！", "これはGoogle!", ""),
             "これはGoogle！"
         );
+    }
+
+    #[test]
+    fn auto_width_writes_marks_that_go_together_in_one_width() {
+        for (cand, want) in [
+            ("どこのホストのE?????", "どこのホストのE？？？？？"),
+            ("これはAI!!です", "これはAI！！です"),
+            ("これはAI!?です", "これはAI！？です"),
+            ("AI???", "AI???"),
+            ("AI(人口)の", "AI（人口）の"),
+            ("AI(人", "AI（人"),
+            ("それw(笑)", "それw（笑）"),
+            ("API(REST)を", "API(REST)を"),
+            ("これはfoo()です", "これはfoo()です"),
+            ("これはfoo(x)です", "これはfoo(x)です"),
+            ("これはC++です", "これはC++です"),
+            ("これはC#です", "これはC#です"),
+            ("日本->アメリカ", "日本->アメリカ"),
+            ("Vue -> React", "Vue -> React"),
+            ("明日=>来た", "明日=>来た"),
+            ("(本当)", "（本当）"),
+            ("本当)", "本当）"),
+        ] {
+            assert_eq!(auto_width(cand, ""), want);
+        }
+        assert_eq!(auto_width("(a)と(b)", "（あ)"), "(a)と(b)");
+        assert_eq!(auto_width("X->Y", "ＡＢＣ"), "Ｘ－＞Ｙ");
     }
 
     #[test]
