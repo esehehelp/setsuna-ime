@@ -893,6 +893,11 @@ impl Lexicon {
         for &len in ends.iter().filter(|&&len| fits(len)) {
             let rest = &reading[len..];
             let tails_ok = rest.is_empty() || self.function_words(rest);
+            let tails = if tails_ok {
+                self.tails_of(rest)
+            } else {
+                Vec::new()
+            };
             for (s, c) in self.words(&reading[..len], WORDS) {
                 if s.chars().any(|c| matches!(c, '\u{1B000}'..='\u{1B16F}')) {
                     continue;
@@ -908,7 +913,7 @@ impl Lexicon {
                             .get(usize::from(e.class))
                             .copied()
                             .unwrap_or("other");
-                        if let Some(tail) = self.function_cost(e.rid, (class, head), rest) {
+                        if let Some(tail) = self.function_cost(e.rid, (class, head), rest, &tails) {
                             let c = self.connection(BOS, e.lid) + e.cost + e.ending(false) + tail;
                             best = best.min(c);
                         }
@@ -958,7 +963,39 @@ impl Lexicon {
         out
     }
 
-    fn function_cost(&self, rid: u16, after: (&str, &str), text: &str) -> Option<f32> {
+    fn tails_of(&self, text: &str) -> Vec<Tail> {
+        let n = text.len();
+        let mut tails = Vec::new();
+        for at in (0..n).filter(|&at| text.is_char_boundary(at)) {
+            self.reading_prefixes(&text[at..], |len, surface, e| {
+                let class = CLASSES
+                    .get(usize::from(e.class))
+                    .copied()
+                    .unwrap_or("other");
+                let suru = class == "verb" && suru(surface);
+                if surface == &text[at..at + len] && (matches!(class, "part" | "aux") || suru) {
+                    tails.push(Tail {
+                        at,
+                        len,
+                        class,
+                        suru,
+                        lid: e.lid,
+                        rid: e.rid,
+                        cost: e.cost + e.ending(at + len == n),
+                    });
+                }
+            });
+        }
+        tails
+    }
+
+    fn function_cost(
+        &self,
+        rid: u16,
+        after: (&str, &str),
+        text: &str,
+        tails: &[Tail],
+    ) -> Option<f32> {
         let n = text.len();
         let mut best: Vec<Vec<(u16, f32)>> = vec![Vec::new(); n + 1];
         best[0].push((rid, 0.0));
@@ -976,30 +1013,18 @@ impl Lexicon {
                 let plain = here.iter().map(|x| x.1).fold(f32::INFINITY, f32::min);
                 relax(&mut best[at + c.len_utf8()], NO_ID, plain + TYPED_COST);
             }
-            self.reading_prefixes(&text[at..], |len, surface, e| {
-                let class = CLASSES
-                    .get(usize::from(e.class))
-                    .copied()
-                    .unwrap_or("other");
-                let suru = class == "verb" && suru(surface);
-                if surface == &text[at..at + len]
-                    && (matches!(class, "part" | "aux")
-                        || suru
-                            && at == 0
-                            && !matches!(after.0, "verb" | "verbta" | "verbda" | "adj" | "aux"))
-                    && (at > 0 || suru || attaches(after, surface, class))
-                {
+            for t in tails.iter().filter(|t| t.at == at) {
+                let surface = &text[at..at + t.len];
+                let follows = !t.suru
+                    || at == 0 && !matches!(after.0, "verb" | "verbta" | "verbda" | "adj" | "aux");
+                if follows && (at > 0 || t.suru || attaches(after, surface, t.class)) {
                     let c = here
                         .iter()
-                        .map(|&(r, c)| c + self.connection(r, e.lid))
+                        .map(|&(r, c)| c + self.connection(r, t.lid))
                         .fold(f32::INFINITY, f32::min);
-                    relax(
-                        &mut best[at + len],
-                        e.rid,
-                        c + e.cost + e.ending(at + len == n),
-                    );
+                    relax(&mut best[at + t.len], t.rid, c + t.cost);
                 }
-            });
+            }
         }
         best[n]
             .iter()
@@ -1817,6 +1842,16 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
 }
 
 const DRAWN_OUT_WORDS: usize = 4;
+
+struct Tail {
+    at: usize,
+    len: usize,
+    class: &'static str,
+    suru: bool,
+    lid: u16,
+    rid: u16,
+    cost: f32,
+}
 
 fn morae(reading: &str) -> usize {
     reading
