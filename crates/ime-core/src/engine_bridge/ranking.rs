@@ -545,11 +545,9 @@ impl EngineBridge {
             if !self.cfg.typo_correction || shifted {
                 return None;
             }
-            crate::typo::correct(
-                &self.composing.romaji(),
-                self.composing.mixed_model().as_deref(),
-            )
-            .or_else(|| self.composing.voicing_alt())
+            self.composing
+                .typo_alt()
+                .or_else(|| self.composing.voicing_alt())
         };
         if !self.composing.is_mixed() {
             return typo().map(|reading| AltList {
@@ -613,6 +611,11 @@ impl EngineBridge {
     /// `AltList`). Unchanged without one.
     fn mixed_list(&mut self, main: Vec<String>) -> Vec<String> {
         let forms = self.word_forms(&main);
+        let before_other = if self.has_a_slip_to_fix() {
+            1
+        } else {
+            ALT_EARLY
+        };
         let Some(alt) = self.comp.alt.as_mut() else {
             return main;
         };
@@ -638,7 +641,7 @@ impl EngineBridge {
             list.extend(forms);
             list.extend(late.iter().cloned());
         } else {
-            let (early, late) = main.split_at(main.len().min(ALT_EARLY));
+            let (early, late) = main.split_at(main.len().min(before_other));
             list.extend(early.iter().cloned());
             list.extend(other_early.iter().cloned());
             list.extend(forms);
@@ -680,6 +683,14 @@ impl EngineBridge {
             }
         }
         list
+    }
+
+    fn has_a_slip_to_fix(&self) -> bool {
+        self.comp.alt.as_ref().is_some_and(|a| {
+            a.reading
+                .as_ref()
+                .is_some_and(|r| !r.chars().any(|c| c.is_ascii_alphabetic()))
+        }) && crate::typo::has_a_stray_letter(&self.composing.full_reading())
     }
 
     fn word_forms(&self, main: &[String]) -> Vec<String> {

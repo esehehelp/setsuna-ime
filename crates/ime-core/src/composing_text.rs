@@ -615,6 +615,14 @@ impl ComposingText {
         crate::typo::voicing(&typed, &mixed.model, crate::typo::VOICING_OFFER)
     }
 
+    pub fn typo_alt(&self) -> Option<String> {
+        let model = self.mixed_model();
+        if crate::romaji_table::active().is_some() {
+            return crate::typo::correct(&self.romaji(), model.as_deref());
+        }
+        crate::typo::correct_parts(&self.romaji(), model.as_deref(), |part| self.as_kana(part))
+    }
+
     /// The reading with the capitals a Shift released a key late left read
     /// as romaji (`typo::shift_slips`: IMENo, read IMEの), to convert next
     /// to the one typed; `None` for none, or without mixed input (which
@@ -679,6 +687,10 @@ impl ComposingText {
         } else {
             &self.raw
         };
+        self.as_kana(source)
+    }
+
+    fn as_kana(&self, source: &str) -> String {
         let Some(mixed) = &self.mixed else {
             let converted = convert_raw(source, true);
             return converted.text + &converted.pending;
