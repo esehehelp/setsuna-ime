@@ -679,23 +679,30 @@ function Undo-RestartDeletes($Keep, [string]$Dir) {
         if ($ops.Count -lt 2 -or $ops.Count % 2) { return ,$pending }
         $out = [Collections.Generic.List[string]]::new()
         $undone = @()
+        $again = 0
+        $native = '^(\*\d+)?\\\?\?\\'
         for ($i = 0; $i -lt $ops.Count; $i += 2) {
-            $path = $ops[$i] -replace '^\\\?\?\\', ''
-            $delete = $ops[$i + 1] -eq '' -and $ops[$i].StartsWith('\??\')
-            if ($delete -and $Keep.Contains($path) -and $path.StartsWith($under, [StringComparison]::OrdinalIgnoreCase)) {
+            $path = $ops[$i] -replace $native, ''
+            $delete = $ops[$i + 1] -eq '' -and $ops[$i] -match $native
+            $ours = $delete -and $path.StartsWith($under, [StringComparison]::OrdinalIgnoreCase)
+            if ($ours -and $Keep.Contains($path)) {
                 $undone += $path
                 continue
             }
-            if ($delete) { [void]$pending.Add($path) }
+            if ($delete -and -not $pending.Add($path) -and $ours) {
+                $again++
+                continue
+            }
             $out.Add($ops[$i]); $out.Add($ops[$i + 1])
         }
-        if (-not $undone) { return ,$pending }
+        if (-not $undone -and -not $again) { return ,$pending }
         if ($out.Count) {
             $k.SetValue($name, [string[]]$out.ToArray(), [Microsoft.Win32.RegistryValueKind]::MultiString)
         } else {
             $k.DeleteValue($name)
         }
-        foreach ($p in $undone) { Write-Log INFO "kept $p (its delete at the restart taken back)" }
+        foreach ($p in $undone | Select-Object -Unique) { Write-Log INFO "kept $p (its delete at the restart taken back)" }
+        if ($again) { Write-Log INFO "$again deletes at the restart were there twice" }
         return ,$pending
     } finally {
         $k.Close()
