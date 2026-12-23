@@ -1122,6 +1122,17 @@ mod tests {
     }
 
     #[test]
+    fn a_similar_choice_does_not_write_its_kanji_twice() {
+        let t = TempFile::new("kanji-once");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("こで", "個で", "こで").unwrap();
+        let cands = list(&["ここで", "個々で", "個個で"]);
+        assert_eq!(l.rerank("ここで", cands.clone()), cands);
+        l.record("ここで", "個個で", "ここで").unwrap();
+        assert_eq!(l.rerank("ここで", cands)[0], "個個で");
+    }
+
+    #[test]
     fn similar_reading_gets_the_choice_unrelated_does_not() {
         let t = TempFile::new("similar");
         let mut l = Learning::at(t.0.clone(), &cfg());

@@ -180,10 +180,11 @@ pub(super) fn writes_only(shown: &str, other: &str, chosen: &[&str]) -> bool {
     let a: Vec<char> = shown.chars().collect();
     let b: Vec<char> = other.chars().collect();
     hunks(&a, &b).into_iter().all(|(_, _, b0, b1)| {
-        b[b0..b1]
-            .iter()
-            .filter(|&&c| is_kanji(c))
-            .all(|&c| chosen.iter().any(|s| s.contains(c)))
+        let new = &b[b0..b1];
+        new.iter().filter(|&&c| is_kanji(c)).all(|&c| {
+            let times = new.iter().filter(|&&n| n == c).count();
+            chosen.iter().any(|s| s.matches(c).count() >= times)
+        })
     })
 }
 
