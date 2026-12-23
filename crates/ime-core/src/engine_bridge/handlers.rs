@@ -1009,6 +1009,9 @@ impl EngineBridge {
         // the list the preview went without, whole for this key
         self.finish_list_now(true);
         self.ctx.passing = false;
+        if let Some(out) = self.give_the_selection_back() {
+            return out;
+        }
         match &self.phase {
             Phase::Empty => not_consumed(),
             Phase::Alphabet { .. } => {

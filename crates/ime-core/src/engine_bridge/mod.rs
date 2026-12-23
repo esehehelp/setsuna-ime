@@ -31,6 +31,7 @@ mod commands;
 mod handlers;
 mod live_cache;
 mod ranking;
+mod reconvert;
 mod segment_edit;
 mod state;
 #[cfg(test)]
@@ -50,6 +51,7 @@ use crate::rewrite_client::RewriteClient;
 
 pub use crate::char_forms::InputMode;
 pub use ranking::order_candidates;
+pub use reconvert::{can_be_reconverted, LONGEST_SELECTION};
 pub use state::LIVE_SETTLE;
 pub use uncertain::SegmentCheck;
 

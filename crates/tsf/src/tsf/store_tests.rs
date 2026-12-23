@@ -422,6 +422,39 @@ fn a_paste_key_goes_to_the_app_after_what_is_typed_is_committed() {
     }
 }
 
+#[test]
+fn the_convert_key_takes_the_selected_text_and_escape_puts_it_back() {
+    const CONVERT: u16 = 0x1C;
+    const SPACE: u16 = 0x20;
+    let t = Typing::new();
+    let text: Vec<u16> = "あのきしゃが、abc".encode_utf16().collect();
+    t.field.replace(0, 0, &text);
+    let select = |from: i32, to: i32| t.field.selection.set((from, to));
+    for (key, by_space) in [(CONVERT, false), (SPACE, true)] {
+        t.service.inner.borrow_mut().space_reconverts = by_space;
+        for asks_first in [true, false] {
+            for (from, to) in [(2, 2), (8, 10)] {
+                select(from, to);
+                assert!(!t.press(key, &[], asks_first), "{key:#x} {from}");
+                assert!(!t.composing());
+            }
+            select(2, 6);
+            assert!(t.press(key, &[], asks_first));
+            assert!(t.composing());
+            assert_eq!(t.field.shown(), "あのきしゃが、abc");
+            assert!(t.press(0x1B, &[], asks_first));
+            assert!(!t.composing());
+            assert_eq!(t.field.shown(), "あのきしゃが、abc");
+        }
+    }
+    select(2, 5);
+    assert!(t.press(CONVERT, &[], true));
+    assert!(t.press(0x76, &[], true));
+    assert!(t.press(0x0D, &[], true));
+    assert!(!t.composing());
+    assert_eq!(t.field.shown(), "あのキシャが、abc");
+}
+
 impl Drop for Typing {
     fn drop(&mut self) {
         unsafe {

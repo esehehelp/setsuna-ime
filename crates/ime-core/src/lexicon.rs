@@ -1175,6 +1175,29 @@ impl Lexicon {
         found.map(|(_, starts)| starts)
     }
 
+    pub fn reading_of_text(&self, text: &str) -> Option<String> {
+        let mut best: Vec<Option<(f32, String)>> = vec![None; text.len() + 1];
+        best[0] = Some((0.0, String::new()));
+        for (i, c) in text.char_indices() {
+            let Some((cost, read)) = best[i].clone() else {
+                continue;
+            };
+            let mut reach = |end: usize, more: f32, reading: &str| {
+                let total = cost + more;
+                if best[end].as_ref().is_none_or(|(b, _)| total < *b) {
+                    best[end] = Some((total, format!("{read}{reading}")));
+                }
+            };
+            self.prefixes(&text[i..], |len, e| reach(i + len, e.cost, &e.reading));
+            if !crate::reading_align::is_kanji(c) {
+                let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
+                let as_is = crate::reading_align::to_hira(c).to_string();
+                reach(i + c.len_utf8(), typed, &as_is);
+            }
+        }
+        best.pop()?.map(|(_, reading)| reading)
+    }
+
     pub fn reads_as(&self, text: &str, reading: &str) -> bool {
         use crate::reading_align::{to_hira, unvoiced};
         let t: Vec<char> = text.chars().collect();
@@ -2127,6 +2150,21 @@ mod tests {
             assert_eq!(split(text, reading), None, "{text}");
         }
         assert_eq!(lex.split_run("今日", "きょう"), Some(vec![0, 0]));
+    }
+
+    #[test]
+    fn a_text_is_read_by_its_cheapest_words() {
+        let table = "今日\tきょう\t8.0\tnoun\n今\tいま\t9.0\tnoun\n日\tひ\t9.0\tnoun\n\
+                     会社\tかいしゃ\t8.0\tnoun\n行\tい\t9.0\tverb\n";
+        let lex = Lexicon::from_table(table);
+        let read = |text: &str| lex.reading_of_text(text);
+        assert_eq!(
+            read("今日はカイシャ、会社へ行く。").as_deref(),
+            Some("きょうはかいしゃ、かいしゃへいく。")
+        );
+        assert_eq!(read("今日のPC").as_deref(), Some("きょうのPC"));
+        assert_eq!(read("鬱"), None);
+        assert_eq!(read("").as_deref(), Some(""));
     }
 
     #[test]

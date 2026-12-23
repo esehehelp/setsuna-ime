@@ -225,6 +225,7 @@ pub(super) struct CompositionState {
     pub(super) translate: Option<TranslateJob>,
     pub(super) translate_status: bool,
     pub(super) external_shown: std::collections::HashSet<(String, String)>,
+    pub(super) selection: Option<String>,
 }
 
 impl CompositionState {

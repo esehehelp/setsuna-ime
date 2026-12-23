@@ -342,6 +342,15 @@ impl Predictor {
         Ok(false)
     }
 
+    pub fn reading_of(&mut self, surface: &str) -> Option<String> {
+        self.sync();
+        self.stats
+            .iter()
+            .filter(|((_, s), _)| s == surface)
+            .max_by_key(|(_, stat)| stat.last)
+            .map(|((reading, _), _)| reading.clone())
+    }
+
     /// Up to `n` predictions for `prefix` typed after `prev`: surfaces
     /// committed for a longer reading that starts with it, best first.
     pub fn complete(&mut self, prefix: &str, prev: &str, n: usize) -> Vec<Prediction> {
@@ -412,6 +421,20 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn a_surface_is_read_as_it_was_typed_last() {
+        let path = temp("reading-of");
+        let mut p = Predictor::at(path.clone());
+        p.record("みずさわ", "水沢", "").unwrap();
+        p.record("すいたく", "水沢", "").unwrap();
+        assert_eq!(p.reading_of("水沢").as_deref(), Some("すいたく"));
+        p.record("みずさわ", "水沢", "").unwrap();
+        assert_eq!(p.reading_of("水沢").as_deref(), Some("みずさわ"));
+        assert_eq!(p.reading_of("水"), None);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
     }
 
     /// A log of many lines for few entries is compacted to them, read again

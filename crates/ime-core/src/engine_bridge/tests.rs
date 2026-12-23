@@ -140,6 +140,9 @@ impl EngineClient for MockClient {
     fn pretranslate(&self, text: &str) {
         self.state.ahead.borrow_mut().push(text.to_string());
     }
+    fn has_translator(&self) -> bool {
+        !self.state.translations.borrow().is_empty()
+    }
 }
 
 #[derive(Default)]
@@ -4183,6 +4186,111 @@ fn function_keys_convert_the_composition_to_a_form() {
     assert!(!bridge.handle_convert_to(Form::Katakana).consumed);
 }
 
+fn read_as(mock: &MockClient, text: &str, words: &[(&str, Option<&str>)]) {
+    let mut at = 0;
+    let words = words
+        .iter()
+        .map(|&(surface, reading)| {
+            let start = at;
+            at += surface.chars().count();
+            crate::engine_client::Word {
+                surface: surface.into(),
+                start,
+                end: at,
+                reading: reading.map(str::to_string),
+                pos: "名詞".into(),
+                ..Default::default()
+            }
+        })
+        .collect();
+    mock.state.analyses.borrow_mut().insert(text.into(), words);
+}
+
+#[test]
+fn a_selection_is_read_back_and_lists_its_conversions_after_itself() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.space_last_segment = false;
+    read_as(&mock, "個々で", &[("個々", Some("ここ")), ("で", None)]);
+    let out = bridge.reconvert("個々で");
+    assert!(out.consumed);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("個々で"));
+    assert_eq!(mock.dispatched_readings(), ["ここで"]);
+    mock.set_result("ここで", &["ここで", "個々で", "此処で"]);
+    let actions = bridge.apply_async_result();
+    let (list, selected) = shown(&actions).expect("a list");
+    assert_eq!((list[0].as_str(), selected), ("個々で", 0));
+    assert!(list.contains(&"此処で".to_string()));
+    let at = list.iter().position(|c| c == "ここで").unwrap();
+    for _ in 0..at {
+        bridge.handle_down();
+    }
+    assert_eq!(commits(&bridge.handle_enter().actions), ["ここで"]);
+    assert!(!bridge.is_active());
+}
+
+#[test]
+fn escape_puts_the_selected_text_back() {
+    let (mut bridge, mock) = bridge_with_mock();
+    read_as(&mock, "記者が", &[("記者", Some("きしゃ")), ("が", None)]);
+    for step in 0..3 {
+        assert!(bridge.reconvert("記者が").consumed);
+        mock.set_result("きしゃが", &["汽車が", "記者が"]);
+        bridge.apply_async_result();
+        if step > 0 {
+            bridge.handle_down();
+        }
+        if step > 1 {
+            bridge.handle_backspace();
+        }
+        assert_eq!(commits(&bridge.handle_escape().actions), ["記者が"]);
+        assert!(!bridge.is_active());
+    }
+    type_str(&mut bridge, "a");
+    assert!(commits(&bridge.handle_escape().actions).is_empty());
+}
+
+#[test]
+fn a_selection_not_japanese_or_not_read_goes_to_the_app() {
+    let (mut bridge, _mock) = bridge_with_mock();
+    let long = "あ".repeat(super::LONGEST_SELECTION + 1);
+    for text in ["", " ", "hello", "あ\nい", "漢字", long.as_str()] {
+        assert!(!bridge.reconvert(text).consumed, "{text}");
+        assert!(!bridge.is_active(), "{text}");
+    }
+    type_str(&mut bridge, "a");
+    assert!(!bridge.reconvert("かな").consumed);
+}
+
+#[test]
+fn a_selection_is_translated_by_the_same_way_in() {
+    let (mut bridge, mock) = bridge_with_mock();
+    read_as(&mock, "傘の", &[("傘", Some("かさ")), ("の", None)]);
+    assert!(!bridge.translate_selection("傘の").consumed);
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("傘の".into(), "of the umbrella".into());
+    let out = bridge.translate_selection("傘の");
+    assert!(out.consumed);
+    assert_eq!(preedit(&out.actions).as_deref(), Some("of the umbrella"));
+    assert_eq!(commits(&bridge.handle_escape().actions), ["傘の"]);
+    mock.state.translations.borrow_mut().clear();
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("別".into(), "other".into());
+    let out = bridge.translate_selection("傘の");
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
+    assert_eq!(status(&out.actions), Some("英訳できませんでした"));
+    assert_eq!(commits(&bridge.handle_escape().actions), ["傘の"]);
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("傘の".into(), "of the umbrella".into());
+    bridge.translate_selection("傘の");
+    assert_eq!(commits(&bridge.handle_enter().actions), ["of the umbrella"]);
+}
+
 #[test]
 fn the_translate_key_shows_the_conversion_in_english_for_enter_to_commit() {
     let (mut bridge, mock) = bridge_with_mock();
@@ -5458,6 +5566,7 @@ fn composition_state_clear_resets_all_transient_fields() {
         }),
         translate_status: true,
         external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),
+        selection: Some("傘".into()),
     };
     comp.clear();
     assert!(comp.last_applied_reading.is_empty());
@@ -5471,6 +5580,7 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.list_starts.is_empty());
     assert!(comp.seg_requests.is_empty());
     assert!(!comp.kana_shown);
+    assert!(comp.selection.is_none());
     assert!(comp.kept.is_none());
     assert!(comp.form.is_none());
     assert!(comp.seg_form.is_none());

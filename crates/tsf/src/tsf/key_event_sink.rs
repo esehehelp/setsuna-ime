@@ -12,7 +12,7 @@ use crate::keymap::{classify_vk, Mods, OnOff};
 use crate::placement::Rect;
 use crate::tsf::edit_session::ActionEditSession;
 use crate::tsf::text_input_processor::SetsunaTextService_Impl;
-use setsuna_core::engine_bridge::{Action, KeyKind};
+use setsuna_core::engine_bridge::{can_be_reconverted, Action, KeyKind, LONGEST_SELECTION};
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // OnPreservedKey takes *const GUID per the TSF interface
 impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
@@ -114,9 +114,24 @@ fn breaks_context(vk: u32, ctrl_or_alt: bool) -> bool {
     matches!(vk, 0x08 | 0x09 | 0x0D | 0x20 | 0x21..=0x28 | 0x2D | 0x2E)
 }
 
+const VK_CONVERT: u32 = 0x1C;
+const VK_SPACE: u32 = 0x20;
+
+#[derive(Debug, Clone, Copy)]
+enum OnSelection {
+    Reconvert,
+    Translate,
+}
+
 impl SetsunaTextService_Impl {
     /// `OnKeyDown`'s body: what `vk` does, and whether the IME ate it.
     fn key_down(&self, pic: Option<&ITfContext>, vk: u32) -> Result<BOOL> {
+        if let (Some(context), Some((on, text))) = (pic, self.selection_for(pic, vk)) {
+            if self.convert_selection(context, on, &text)? {
+                return Ok(TRUE);
+            }
+        }
+
         // the on / off keys, Ctrl / Alt combinations among them
         if let Some(role) = self.on_off_role(vk) {
             return self.switch_by_key(role, pic);
@@ -268,6 +283,9 @@ impl SetsunaTextService_Impl {
     /// Whether the IME eats `vk` (the `OnTestKeyDown` answer): what
     /// `key_down` will do with it.
     fn test_key_down(&self, pic: Option<&ITfContext>, vk: u32) -> bool {
+        if self.selection_for(pic, vk).is_some() {
+            return true;
+        }
         if self.on_off_role(vk).is_some() || self.translate_key(vk) {
             return true;
         }
@@ -338,25 +356,64 @@ impl SetsunaTextService_Impl {
     /// What `vk`, held with the modifiers down now, does to the mode, if it
     /// is one of the on / off keys.
     fn on_off_role(&self, vk: u32) -> Option<OnOff> {
-        let mods = Mods {
-            ctrl: ctrl_down(),
-            shift: shift_down(),
-            alt: alt_down(),
-            win: win_down(),
-        };
-        self.inner.try_borrow().ok()?.on_off_keys.role(vk, mods)
+        self.inner
+            .try_borrow()
+            .ok()?
+            .on_off_keys
+            .role(vk, mods_down())
     }
 
     fn translate_key(&self, vk: u32) -> bool {
-        let mods = Mods {
-            ctrl: ctrl_down(),
-            shift: shift_down(),
-            alt: alt_down(),
-            win: win_down(),
-        };
         self.inner.try_borrow().ok().is_some_and(|i| {
-            i.enabled && i.engine.is_active() && i.translate_keys.matches(vk, mods)
+            i.enabled && i.engine.is_active() && i.translate_keys.matches(vk, mods_down())
         })
+    }
+
+    fn selection_key(&self, vk: u32) -> Option<OnSelection> {
+        let mods = mods_down();
+        let inner = self.inner.try_borrow().ok()?;
+        if !inner.enabled || inner.engine.is_active() {
+            return None;
+        }
+        if inner.translate_keys.matches(vk, mods) && inner.engine.has_translator() {
+            return Some(OnSelection::Translate);
+        }
+        let reconverts = vk == VK_CONVERT || vk == VK_SPACE && inner.space_reconverts;
+        (reconverts && mods == Mods::default()).then_some(OnSelection::Reconvert)
+    }
+
+    fn selection_for(&self, pic: Option<&ITfContext>, vk: u32) -> Option<(OnSelection, String)> {
+        let context = pic?;
+        let on = self.selection_key(vk)?;
+        if takes_no_text(context) {
+            return None;
+        }
+        let client_id = self.inner.try_borrow().ok()?.client_id;
+        let text = selected_text(context, client_id)?;
+        can_be_reconverted(&text).then_some((on, text))
+    }
+
+    fn convert_selection(&self, context: &ITfContext, on: OnSelection, text: &str) -> Result<bool> {
+        let client_id = self.inner.borrow().client_id;
+        if self.take_app_context(context, client_id) {
+            return Ok(false);
+        }
+        let outcome = {
+            let mut inner = self.inner.borrow_mut();
+            match on {
+                OnSelection::Reconvert => inner.engine.reconvert(text),
+                OnSelection::Translate => inner.engine.translate_selection(text),
+            }
+        };
+        setsuna_core::diagnostics::log(format!(
+            "selection len={} {on:?}: {}",
+            text.chars().count(),
+            outcome.consumed
+        ));
+        if outcome.consumed {
+            apply_actions(self, context, outcome.actions)?;
+        }
+        Ok(outcome.consumed)
     }
 
     /// An on / off key was pressed: the user's choice, kept from then on
@@ -437,6 +494,10 @@ impl SetsunaTextService_Impl {
             setsuna_core::diagnostics::log("the field takes no text");
             return true;
         }
+        self.take_app_context(context, client_id)
+    }
+
+    fn take_app_context(&self, context: &ITfContext, client_id: u32) -> bool {
         let (text, field) = text_before_caret(context, client_id);
         setsuna_core::diagnostics::log(match &text {
             Some(t) => format!("app context len={} field={field:?}", t.chars().count()),
@@ -1202,6 +1263,45 @@ unsafe fn selection(context: &ITfContext, ec: u32) -> Result<Option<ITfRange>> {
     let mut fetched = 0u32;
     context.GetSelection(ec, TF_DEFAULT_SELECTION, &mut sel, &mut fetched)?;
     Ok(core::mem::ManuallyDrop::take(&mut sel[0].range))
+}
+
+fn selected_text(context: &ITfContext, client_id: u32) -> Option<String> {
+    struct ReadSelected {
+        context: ITfContext,
+        result: Rc<RefCell<Option<String>>>,
+    }
+    #[implement(ITfEditSession)]
+    struct Sess(ReadSelected);
+    impl ITfEditSession_Impl for Sess_Impl {
+        fn DoEditSession(&self, ec: u32) -> Result<()> {
+            crate::guard::catch("selected text", Err(E_FAIL.into()), || unsafe {
+                let Some(range) = selection(&self.0.context, ec)? else {
+                    return Ok(());
+                };
+                if range.IsEmpty(ec)?.as_bool()
+                    || field_of(&input_scopes(&self.0.context, ec, &range)).secret
+                {
+                    return Ok(());
+                }
+                let mut buf = [0u16; 2 * LONGEST_SELECTION + 1];
+                let mut n = 0u32;
+                range.GetText(ec, 0, &mut buf, &mut n)?;
+                *self.0.result.borrow_mut() = buf
+                    .get(..n as usize)
+                    .filter(|b| b.len() < buf.len())
+                    .and_then(|b| String::from_utf16(b).ok());
+                Ok(())
+            })
+        }
+    }
+    let result: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let session: ITfEditSession = Sess(ReadSelected {
+        context: context.clone(),
+        result: result.clone(),
+    })
+    .into();
+    let _ = unsafe { context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READ) };
+    result.take()
 }
 
 /// UTF-16 units of the app's text read before the caret: the engine bridge

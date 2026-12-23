@@ -115,6 +115,7 @@ pub(crate) struct Inner {
     /// Deactivate).
     pub(crate) on_off_keys: OnOffKeys,
     pub(crate) translate_keys: TranslateKeys,
+    pub(crate) space_reconverts: bool,
     pub(crate) preserved: Vec<(GUID, TF_PRESERVEDKEY)>,
     /// Msg-only HWND the engine daemon's reader thread `PostMessage`s to
     /// when a conversion result is ready. Destroyed FIRST in Deactivate so
@@ -218,6 +219,7 @@ impl SetsunaTextService {
                 symbols: setsuna_core::config::default_symbol_map(),
                 on_off_keys: OnOffKeys::default(),
                 translate_keys: TranslateKeys::default(),
+                space_reconverts: false,
                 preserved: Vec::new(),
                 notify_hwnd: HWND::default(),
                 rewriter_started: None,
@@ -923,6 +925,7 @@ impl SetsunaTextService_Impl {
             inner.symbols = cfg.frontend.symbols.clone();
             inner.on_off_keys = on_off_keys;
             inner.translate_keys = translate_keys;
+            inner.space_reconverts = cfg.frontend.space_reconverts;
             gone.2 = inner
                 .mode_popup
                 .replace(ModePopup::new(&cfg.ui.candidate_window));

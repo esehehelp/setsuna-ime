@@ -451,6 +451,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     </div>
     <div class="control" data-switch="frontend.space_converts_last_segment"></div>
   </div>
+  <div class="row" data-windows>
+    <div class="text">
+      <div class="title">選択した文字をスペースでも再変換</div>
+      <div class="desc">アプリで文字を選択して変換キーを押すと、その文字を読みに戻して候補を表示します（Esc で元の文字に戻ります）。オンにすると、スペースでも同じように再変換します。オフのときのスペースは、選択した文字を空白に置き換えます。既定はオフです。</div>
+    </div>
+    <div class="control" data-switch="frontend.space_reconverts"></div>
+  </div>
   <div class="row">
     <div class="text">
       <div class="title">紛らわしい箇所に下線を引く</div>
@@ -921,7 +928,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   <div class="row" data-desktop>
     <div class="text">
       <div class="title">英訳キー</div>
-      <div class="desc">変換中の文を英訳するキーをカンマ区切りで指定します（例: F11、Ctrl+E）。</div>
+      <div class="desc">変換中の文を英訳するキーをカンマ区切りで指定します（例: F11、Ctrl+E）。Windows では、アプリで選択した文字も英訳します。</div>
     </div>
     <div class="control"><input type="text" class="wide" data-keys="translate_keys" placeholder="F11"></div>
   </div>
