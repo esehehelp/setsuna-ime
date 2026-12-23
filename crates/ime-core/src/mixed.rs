@@ -600,6 +600,7 @@ impl MixedModel {
         let (spans, cost) = self.segment_masked(typed, before, fin, None);
         let spans = self.letter_words(typed, before, fin, spans, cost);
         let spans = self.particle_in_a_word(typed, spans);
+        let spans = letter_before_a_digraph(typed, spans);
         let spans = match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
@@ -2688,6 +2689,30 @@ fn protect(chars: &[char], spans: Vec<Span>) -> Vec<Span> {
     protect_ranges(&protected_ranges(chars), spans)
 }
 
+fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
+    let chars: Vec<char> = typed.chars().collect();
+    for i in 1..spans.len() {
+        let (en, ja) = (spans[i - 1], spans[i]);
+        let cut = ja.start;
+        let digraph = en.lang == Lang::En
+            && ja.lang == Lang::Ja
+            && en.end == cut
+            && cut >= en.start + 2
+            && matches!(chars[cut - 1], 's' | 'c')
+            && chars[cut] == 'h'
+            && chars.get(cut + 1).is_some_and(|c| "aiueo".contains(*c));
+        let before = |n: usize| cut.checked_sub(n).map(|at| chars[at]);
+        let letter = before(2) == Some('-')
+            || before(2).is_some_and(|c| c.is_ascii_uppercase())
+                && (cut == en.start + 2 || before(3).is_none_or(|c| !c.is_ascii_alphanumeric()));
+        if digraph && letter {
+            spans[i - 1].end -= 1;
+            spans[i].start -= 1;
+        }
+    }
+    spans
+}
+
 fn whole_kana(word: &[char]) -> Option<String> {
     let mut kana = String::new();
     for u in romaji_units(word, true) {
@@ -3701,6 +3726,29 @@ pub(crate) mod tests {
             ("aa=", "ああ＝"),
         ] {
             assert_eq!(shown(&m, typed, None), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_letter_before_sh_or_ch_leaves_it_whole() {
+        let cut_at = |typed: &str, start: usize, cut: usize| {
+            let end = typed.chars().count();
+            let span = |lang, start, end| Span { lang, start, end };
+            let spans = vec![span(Lang::En, start, cut), span(Lang::Ja, cut, end)];
+            letter_before_a_digraph(typed, spans)[0].end
+        };
+        for (typed, start, cut, want) in [
+            ("Tshatsu", 0, 2, 1),
+            ("Tchi-mu", 0, 2, 1),
+            ("kuroiYshatsu", 5, 7, 6),
+            ("t-shatsu", 0, 3, 2),
+            ("Tsugiha", 0, 2, 2),
+            ("Docshairu", 0, 4, 4),
+            ("UIsha", 0, 3, 3),
+            ("tshatsu", 0, 2, 2),
+            ("Tsh", 0, 2, 2),
+        ] {
+            assert_eq!(cut_at(typed, start, cut), want, "{typed}");
         }
     }
 
