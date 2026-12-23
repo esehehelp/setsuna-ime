@@ -89,6 +89,7 @@ impl EngineBridge {
             &self.comp.list_starts,
             words.as_deref(),
             lexicon.as_ref().and_then(|l| l.get()),
+            self.cfg.particle_segments,
         );
         let segments = self.segmented().map_or(0, |s| s.segs.len());
         for k in 0..segments {
@@ -240,7 +241,7 @@ impl EngineBridge {
         let Some(s) = self.segmented() else {
             return;
         };
-        let reading = s.reading_of(k);
+        let reading = s.asked_reading(k);
         let context = format!("{}{}", self.ctx.context, s.text_before(k));
         if let Some(client) = &self.client {
             let req_id = self.next_req_id();
@@ -370,15 +371,16 @@ impl EngineBridge {
             self.query_focused_segment();
             return Some(self.segment_actions());
         }
-        if reading != result.reading {
+        let s = self.segmented()?;
+        if s.asked_reading(k) != result.reading {
             return Some(Vec::new());
         }
-        let mut list = self.finish_list(
-            &reading,
-            result.corrected_reading.as_deref(),
-            result.candidates.clone(),
-            false,
-        );
+        let raw = s.without_the_particle(k, result.candidates.clone());
+        let corrected = result
+            .corrected_reading
+            .as_deref()
+            .filter(|_| reading == result.reading);
+        let mut list = self.finish_list(&reading, corrected, raw, false);
         let dates = self
             .cfg
             .char_rules

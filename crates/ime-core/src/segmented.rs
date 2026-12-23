@@ -36,6 +36,7 @@ pub(crate) struct Seg {
     /// The conversion of its letters read as romaji (an English segment's
     /// other reading, `composing_text::romaji_to_kana`) was asked for.
     pub kana_queried: bool,
+    pub particle: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +47,7 @@ pub(crate) struct Segmented {
     /// The whole-sentence top shown before segment editing (what a changed
     /// commit is learned against).
     pub initial: String,
+    particles: Vec<(usize, usize)>,
 }
 
 /// Whether `piece`, a slice for a segment read `seg_reading` of the
@@ -74,6 +76,7 @@ impl Segmented {
         starts: &HashMap<String, Vec<usize>>,
         words: Option<&[crate::engine_client::Word]>,
         lexicon: Option<&crate::lexicon::Lexicon>,
+        apart: bool,
     ) -> Option<Self> {
         let chosen = list.get(selected)?;
         let reading_chars: Vec<char> = reading.chars().collect();
@@ -88,7 +91,24 @@ impl Segmented {
         if cut.is_empty() {
             return None;
         }
-        let ranges: Vec<(usize, usize)> = cut.iter().map(|s| s.reading).collect();
+        let particle_starts: Vec<usize> = words
+            .filter(|_| apart && aligned.placed)
+            .map(crate::bunsetsu::particles)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|c| chosen_starts.get(c).copied())
+            .collect();
+        let mut particles: Vec<(usize, usize)> = Vec::new();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in cut.iter().map(|s| s.reading) {
+            match particle_starts.iter().find(|&&p| start < p && p < end) {
+                Some(&p) => {
+                    ranges.extend([(start, p), (p, end)]);
+                    particles.push((p, end));
+                }
+                None => ranges.push((start, end)),
+            }
+        }
         let mut cands: Vec<Vec<String>> = segments::slice(chosen, &chosen_starts, &ranges)
             .into_iter()
             .map(|s| vec![s])
@@ -135,6 +155,7 @@ impl Segmented {
                 exhausted: false,
                 advance: false,
                 kana_queried: false,
+                particle: particles.contains(&(start, end)),
             })
             .collect();
         Some(Self {
@@ -142,7 +163,39 @@ impl Segmented {
             segs,
             focus: 0,
             initial: list.first().cloned().unwrap_or_default(),
+            particles,
         })
+    }
+
+    fn particle_after(&self, k: usize) -> Option<usize> {
+        (!self.segs[k].particle && self.segs.get(k + 1)?.particle).then_some(k + 1)
+    }
+
+    pub fn asked_reading(&self, k: usize) -> String {
+        let after = self.particle_after(k).map(|p| self.reading_of(p));
+        self.reading_of(k) + &after.unwrap_or_default()
+    }
+
+    pub fn without_the_particle(&self, k: usize, list: Vec<String>) -> Vec<String> {
+        let Some(p) = self.particle_after(k) else {
+            return list;
+        };
+        let ends = [self.text_of(p), self.reading_of(p)];
+        list.into_iter()
+            .filter_map(|c| {
+                ends.iter()
+                    .find_map(|e| c.strip_suffix(e.as_str()))
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    pub fn last_word(&self) -> usize {
+        (0..self.segs.len())
+            .rev()
+            .find(|&k| !self.segs[k].particle)
+            .unwrap_or(0)
     }
 
     pub fn reading_of(&self, k: usize) -> String {
@@ -182,8 +235,17 @@ impl Segmented {
     }
 
     pub fn move_focus(&mut self, delta: i32) {
-        let last = self.segs.len() as i32 - 1;
-        self.focus = (self.focus as i32 + delta).clamp(0, last) as usize;
+        for _ in 0..delta.unsigned_abs() {
+            let next = if delta > 0 {
+                (self.focus + 1..self.segs.len()).find(|&k| !self.segs[k].particle)
+            } else {
+                (0..self.focus).rev().find(|&k| !self.segs[k].particle)
+            };
+            let Some(next) = next else {
+                break;
+            };
+            self.focus = next;
+        }
     }
 
     fn reset(&mut self, k: usize) {
@@ -197,6 +259,15 @@ impl Segmented {
         s.exhausted = false;
         s.advance = false;
         s.kana_queried = false;
+        s.particle = false;
+    }
+
+    fn keep_as_particle(&mut self, k: usize) {
+        self.reset(k);
+        let s = &mut self.segs[k];
+        s.stale = false;
+        s.queried = true;
+        s.particle = true;
     }
 
     /// Grow (`delta` > 0) or shrink the focused segment by one reading char,
@@ -212,6 +283,8 @@ impl Segmented {
             self.segs[k + 1].start += 1;
             if self.segs[k + 1].start >= self.segs[k + 1].end {
                 self.segs.remove(k + 1);
+            } else if self.segs[k + 1].particle {
+                self.keep_as_particle(k + 1);
             } else {
                 self.reset(k + 1);
             }
@@ -219,9 +292,24 @@ impl Segmented {
             if self.segs[k].end - self.segs[k].start <= 1 {
                 return false;
             }
+            let was = self.segs[k].end;
             self.segs[k].end -= 1;
             let end = self.segs[k].end;
-            if k + 1 < self.segs.len() {
+            let left_a_particle = self.particles.iter().any(|&(a, b)| a <= end && was <= b);
+            let joins = self
+                .segs
+                .get(k + 1)
+                .is_some_and(|s| s.particle && self.particles.iter().any(|p| p.1 == s.end));
+            if left_a_particle {
+                if joins {
+                    self.segs[k + 1].start = end;
+                } else {
+                    let mut particle = self.segs[k].clone();
+                    (particle.start, particle.end) = (end, was);
+                    self.segs.insert(k + 1, particle);
+                }
+                self.keep_as_particle(k + 1);
+            } else if k + 1 < self.segs.len() {
                 self.segs[k + 1].start = end;
                 self.reset(k + 1);
             } else {
@@ -236,6 +324,7 @@ impl Segmented {
                     exhausted: false,
                     advance: false,
                     kana_queried: false,
+                    particle: false,
                 });
                 self.reset(k + 1);
             }
@@ -290,7 +379,7 @@ mod tests {
         for c in &list {
             starts.insert(c.clone(), vec![0, 2, 3, 4, 6]);
         }
-        Segmented::build(reading, &list, 0, &starts, None, None).unwrap()
+        Segmented::build(reading, &list, 0, &starts, None, None, true).unwrap()
     }
 
     #[test]
@@ -302,6 +391,97 @@ mod tests {
         assert_eq!(s.segs[1].cands, v(&["記者", "汽車"]));
         assert_eq!(s.text(), "記者の記者");
         assert_eq!(s.initial, "記者の記者");
+    }
+
+    fn word(surface: &str, start: usize, reading: &str, pos: &str) -> crate::engine_client::Word {
+        crate::engine_client::Word {
+            surface: surface.into(),
+            start,
+            end: start + surface.chars().count(),
+            reading: Some(reading.into()),
+            pos: pos.into(),
+            pos2: "*".into(),
+            ..Default::default()
+        }
+    }
+
+    fn mae(apart: bool) -> Segmented {
+        let words = [
+            word("前", 0, "まえ", "名詞"),
+            word("から", 1, "から", "助詞"),
+            word("単語", 3, "たんご", "名詞"),
+            word("に", 5, "に", "助詞"),
+        ];
+        let list = v(&["前から単語に", "前空単語に", "真江から端午に"]);
+        let starts = HashMap::from([
+            (list[0].clone(), vec![0, 2, 3, 4, 6, 7]),
+            (list[1].clone(), vec![0, 2, 4, 6, 7]),
+            (list[2].clone(), vec![0, 1, 2, 3, 4, 6, 7]),
+        ]);
+        Segmented::build(
+            "まえからたんごに",
+            &list,
+            0,
+            &starts,
+            Some(&words),
+            None,
+            apart,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_particle_is_a_segment_the_arrows_pass_over() {
+        assert_eq!(mae(false).texts(), v(&["前から", "単語に"]));
+        let mut s = mae(true);
+        assert_eq!(s.texts(), v(&["前", "から", "単語", "に"]));
+        assert_eq!(s.segs[0].cands, v(&["前", "真江"]));
+        assert_eq!(s.segs[1].cands, v(&["から"]));
+        s.move_focus(1);
+        assert_eq!((s.focus, s.last_word()), (2, 2));
+        s.move_focus(1);
+        assert_eq!(s.focus, 2);
+        s.move_focus(-1);
+        assert_eq!(s.focus, 0);
+        s.move_focus(-1);
+        assert_eq!(s.focus, 0);
+    }
+
+    #[test]
+    fn a_noun_is_asked_for_with_its_particle_and_listed_without() {
+        let s = mae(true);
+        assert_eq!(s.asked_reading(0), "まえから");
+        assert_eq!(s.asked_reading(2), "たんごに");
+        let list = v(&["前から", "前カラ", "から", "眞江から"]);
+        assert_eq!(s.without_the_particle(0, list), v(&["前", "眞江"]));
+        let s = mae(false);
+        assert_eq!(s.asked_reading(0), "まえから");
+        assert_eq!(s.without_the_particle(0, v(&["前から"])), v(&["前から"]));
+    }
+
+    #[test]
+    fn a_noun_grows_over_its_particle_and_shrinks_back() {
+        let mut s = mae(true);
+        let before = s.texts();
+        assert!(s.resize(1));
+        assert_eq!(s.texts(), v(&["まえか", "ら", "単語", "に"]));
+        assert!(s.segs[1].particle && !s.segs[1].stale);
+        assert_eq!(s.asked_reading(0), "まえから");
+        assert!(s.resize(1));
+        assert_eq!(s.texts(), v(&["まえから", "単語", "に"]));
+        assert_eq!(s.asked_reading(0), "まえから");
+        for _ in 0..2 {
+            assert!(s.resize(-1));
+        }
+        assert_eq!(s.texts(), v(&["まえ", "から", "単語", "に"]));
+        assert_eq!(before[1..], s.texts()[1..]);
+        assert_eq!(s.next_stale(), Some(0));
+        assert!(s.resize(-1));
+        assert_eq!(s.texts(), v(&["ま", "えから", "単語", "に"]));
+        assert!(!s.segs[1].particle && s.segs[1].stale);
+        s.focus = 2;
+        assert!(s.resize(-1));
+        assert_eq!(s.texts(), v(&["ま", "えから", "たん", "ごに"]));
     }
 
     #[test]

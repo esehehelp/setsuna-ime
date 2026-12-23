@@ -201,6 +201,12 @@ const OWN: [&str; 11] = [
 ];
 const NOUNISH: [&str; 4] = ["名詞", "代名詞", "接頭辞", "記号"];
 const BREAK_AFTER: [&str; 4] = ["句点", "読点", "括弧閉", "空白"];
+const AFTER_TO: [&str; 9] = [
+    "し", "する", "すれ", "さ", "いう", "いっ", "いえ", "いわ", "いい",
+];
+const COPULA: [&str; 9] = [
+    "だ", "で", "な", "に", "なら", "だっ", "です", "でし", "だろ",
+];
 const ARU: [&str; 6] = ["あっ", "ある", "あり", "あれ", "あら", "あろ"];
 
 /// Whether a segment starts at `w`, after `prev`.
@@ -245,6 +251,9 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
     if prev.surface == "と" && matches!(s, "ともに" | "共に") {
         return false;
     }
+    if pos == "動詞" && prev.surface == "と" && prev.pos == "助詞" && AFTER_TO.contains(&s) {
+        return false;
+    }
     if pos == "接頭辞" {
         return prev.pos != "接頭辞";
     }
@@ -263,6 +272,26 @@ fn segment_starts(words: &[Word]) -> Vec<usize> {
     (1..words.len())
         .filter(|&k| starts_segment(&words[k - 1], &words[k]))
         .collect()
+}
+
+pub fn particles(words: &[Word]) -> Vec<usize> {
+    let starts = segment_starts(words);
+    let mut out = Vec::new();
+    let mut taken = false;
+    for k in 1..words.len() {
+        if starts.contains(&k) {
+            taken = false;
+        }
+        let (prev, w) = (&words[k - 1], &words[k]);
+        let nominal = matches!(prev.pos.as_str(), "名詞" | "代名詞" | "接尾辞" | "記号")
+            && !(prev.pos == "接尾辞" && prev.pos2 != "名詞的");
+        let attached = w.pos == "助詞" || w.pos == "助動詞" && COPULA.contains(&w.surface.as_str());
+        if !taken && nominal && attached {
+            out.push(w.start);
+            taken = true;
+        }
+    }
+    out
 }
 
 /// `text` (read `reading`, its chars' reading starts `starts` as
@@ -392,6 +421,37 @@ mod tests {
         v.iter()
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn a_particle_after_a_noun_is_told_apart_and_one_after_a_verb_is_not() {
+        let apart = |spec: &str| particles(&words(spec));
+        let sentence = "前/まえ/名詞/普通名詞 の/の/助詞/格助詞 単語/たんご/名詞/普通名詞 \
+                        に/に/助詞/格助詞 は/は/助詞/係助詞 くっつける/くっつける/動詞/一般 \
+                        の/の/助詞/準体助詞";
+        assert_eq!(apart(sentence), vec![1, 4]);
+        let sentence = "自分/じぶん/名詞/普通名詞 事/ごと/接尾辞/名詞的 で/で/助動詞 \
+                        あり/あり/動詞/非自立可能 、/、/補助記号/読点";
+        assert_eq!(apart(sentence), vec![3]);
+        for spec in [
+            "食べ/たべ/動詞/一般 て/て/助詞/接続助詞 から/から/助詞/格助詞",
+            "静か/しずか/形状詞/一般 な/な/助動詞",
+            "悪い/わるい/形容詞/一般 から/から/助詞/接続助詞",
+        ] {
+            assert!(apart(spec).is_empty(), "{spec}");
+        }
+    }
+
+    #[test]
+    fn to_shite_and_to_iu_are_one_segment() {
+        let count = |spec: &str| segment_starts(&words(spec)).len() + 1;
+        let noun = "祭り/まつり/名詞/普通名詞 と/と/助詞/格助詞";
+        assert_eq!(
+            count(&format!("{noun} し/し/動詞/非自立可能 て/て/助詞/接続助詞")),
+            1
+        );
+        assert_eq!(count(&format!("{noun} いう/いう/動詞/一般")), 1);
+        assert_eq!(count(&format!("{noun} 言う/いう/動詞/一般")), 2);
     }
 
     #[test]

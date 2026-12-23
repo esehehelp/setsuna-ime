@@ -894,6 +894,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
+      <div class="title">名詞と助詞の文節を分ける</div>
+      <div class="desc">←→ で文節を選ぶときに、名詞の後の助詞を別の区切りにして、候補を名詞だけにします（例: 前｜の｜単語｜に）。←→ は助詞を飛ばして動き、Shift+→ で助詞まで広げられます。オフにすると、助詞を前の名詞に付けます（例: 前の｜単語に）。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.particle_segments"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">記号の前後の数字を算用数字にする</div>
       <div class="desc">/ % 〜 : などの記号に隣り合う漢数字を算用数字にします（例: 五十%オフ → 50%オフ、三〜五人 → 3〜5人）。</div>
     </div>

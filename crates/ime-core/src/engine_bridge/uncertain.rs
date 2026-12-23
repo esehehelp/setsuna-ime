@@ -111,7 +111,7 @@ pub(super) fn check(shown: Shown<'_>) -> Option<Checked> {
         lexicon,
     } = shown;
     let text = list.get(selected)?.clone();
-    let seg = Segmented::build(reading, list, selected, starts, words, lexicon)?;
+    let seg = Segmented::build(reading, list, selected, starts, words, lexicon, false)?;
     let ranges: Vec<(usize, usize)> = seg.segs.iter().map(|s| (s.start, s.end)).collect();
     let shown: Vec<String> = seg
         .segs
@@ -301,7 +301,7 @@ impl EngineBridge {
         for (k, seg) in s.segs.iter().enumerate() {
             let n = texts[k].chars().count();
             let overlaps = ranges.iter().any(|&(a, b)| seg.start < b && a < seg.end);
-            if overlaps && k != s.focus && seg.selected == 0 && n > 0 {
+            if overlaps && !seg.particle && k != s.focus && seg.selected == 0 && n > 0 {
                 marks.push((at, at + n));
             }
             at += n;
@@ -326,6 +326,7 @@ impl EngineBridge {
         s.segs
             .iter()
             .enumerate()
+            .filter(|(_, seg)| !seg.particle)
             .filter(|(_, seg)| ranges.iter().any(|&(a, b)| seg.start < b && a < seg.end))
             .map(|(k, _)| k)
             .collect()

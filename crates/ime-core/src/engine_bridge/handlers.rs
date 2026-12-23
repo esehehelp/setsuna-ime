@@ -598,7 +598,7 @@ impl EngineBridge {
     /// asked for: the segments' preedit and list.
     pub(super) fn focus_last_segment(&mut self) -> Vec<Action> {
         if let Phase::Converting { seg: Some(s), .. } = &mut self.phase {
-            s.focus = s.segs.len().saturating_sub(1);
+            s.focus = s.last_word();
         }
         self.query_focused_segment();
         self.segment_actions()
@@ -1194,7 +1194,7 @@ impl EngineBridge {
             } else {
                 flagged.first().copied()
             };
-            s.focus = target.unwrap_or(if back { s.segs.len() - 1 } else { 0 });
+            s.focus = target.unwrap_or(if back { s.last_word() } else { 0 });
             if target.is_some() {
                 let seg = &mut s.segs[s.focus];
                 let rival = rivals
@@ -1651,7 +1651,7 @@ impl EngineBridge {
         }
         let mut actions = picked.actions;
         let last_segment = match &self.phase {
-            Phase::Converting { seg: Some(s), .. } => s.focus + 1 == s.segs.len(),
+            Phase::Converting { seg: Some(s), .. } => s.focus >= s.last_word(),
             _ => true,
         };
         let next = if last_segment {
