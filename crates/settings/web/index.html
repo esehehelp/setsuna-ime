@@ -1068,6 +1068,8 @@ let hasHistory = false;
 let dict = [];
 let dictEdited = false;
 let awaited = 0;
+let sentCfg = null;
+let sentDict = null;
 let toldUnsaved = false;
 let closing = false;
 const DICT_SHOWN = 300;
@@ -1494,6 +1496,11 @@ function renderDict() {
   $("dict_title").textContent = dict.length ? `登録単語（${dict.length} 件）` : "登録単語";
 }
 
+function saveDict() {
+  sentDict = JSON.stringify(dict);
+  return { type: "dict_save", entries: dict };
+}
+
 function editedDict() {
   dictEdited = true;
   changed();
@@ -1507,7 +1514,7 @@ $("dict_add").addEventListener("click", () => {
   editedDict();
   $("dict_rows").querySelector("input")?.focus();
 });
-$("dict_save").addEventListener("click", () => send({ type: "dict_save", entries: dict }));
+$("dict_save").addEventListener("click", () => send(saveDict()));
 $("dict_import").addEventListener("click", () => $("dict_file").click());
 $("dict_file").addEventListener("change", async () => {
   const file = $("dict_file").files[0];
@@ -1821,9 +1828,12 @@ $("plan_ok").addEventListener("click", () => {
 
 $("save").addEventListener("click", () => {
   const messages = [];
-  if (canSave && configDirty()) messages.push({ type: "save", config: cfg });
+  if (canSave && configDirty()) {
+    sentCfg = JSON.stringify(cfg);
+    messages.push({ type: "save", config: cfg });
+  }
   if (canSave && keyboardDirty()) messages.push({ type: "keyboard_save", keyboard: kb });
-  if (dictEdited) messages.push({ type: "dict_save", entries: dict });
+  if (dictEdited) messages.push(saveDict());
   awaited = messages.length;
   $("status").textContent = "";
   messages.forEach(send);
@@ -1831,6 +1841,7 @@ $("save").addEventListener("click", () => {
 $("revert").addEventListener("click", () => {
   cfg = JSON.parse(saved);
   if (kb) kb = JSON.parse(kbSaved);
+  sentDict = null;
   if (dictEdited) send({ type: "dict_load" });
   render();
   $("status").textContent = "";
@@ -1890,13 +1901,26 @@ function startDownload(what) {
 $("app_get_model").addEventListener("click", () => startDownload("model"));
 $("app_get_dicts").addEventListener("click", () => startDownload("dictionaries"));
 
+function keepingFocus(draw) {
+  const fields = () => [...document.querySelectorAll("input, select, textarea, button")];
+  const was = document.activeElement;
+  const at = fields().indexOf(was);
+  const [from, to] = at < 0 ? [null, null] : [was.selectionStart, was.selectionEnd];
+  draw();
+  if (at < 0 || was.isConnected) return;
+  const now = fields()[at];
+  if (!now || now.tagName !== was.tagName || now.type !== was.type || now.value !== was.value) return;
+  now.focus({ preventScroll: true });
+  if (typeof from === "number") now.setSelectionRange(from, to);
+}
+
 window.setsuna = {
   receive(msg) {
     if (msg.type === "closing") {
       askToClose();
       return;
     }
-    this.take(msg);
+    keepingFocus(() => this.take(msg));
     closeOnceSaved();
   },
   take(msg) {
@@ -1936,6 +1960,8 @@ window.setsuna = {
       return;
     }
     if (msg.type === "dict") {
+      const sent = msg.imported ? null : sentDict;
+      if (!msg.imported) sentDict = null;
       if (msg.imported) {
         const key = (e) => `${e.reading}\t${e.word}\t${e.pos}`;
         const have = new Set(dict.map(key));
@@ -1943,6 +1969,10 @@ window.setsuna = {
         dict = dict.concat(added);
         if (added.length) dictEdited = true;
       } else if (msg.entries) {
+        if (sent !== null && JSON.stringify(dict) !== sent) {
+          changed();
+          return;
+        }
         const left = msg.left ?? [];
         dict = left.concat(msg.entries);
         dictEdited = left.length > 0;
@@ -1966,9 +1996,14 @@ window.setsuna = {
     renderPinned();
     // Keep unsaved edits unless the file is (re)loaded or they were saved.
     if (msg.action === "init" || (msg.action === "save" && msg.ok)) {
-      cfg = msg.config;
-      cfg.diagnostics ??= { log_typed_text: false };
-      saved = JSON.stringify(cfg);
+      const next = msg.config;
+      next.diagnostics ??= { log_typed_text: false };
+      saved = JSON.stringify(next);
+      const shown = JSON.stringify(cfg);
+      const typedOn = msg.action === "save" && sentCfg !== null && shown !== sentCfg;
+      sentCfg = null;
+      const redraw = !typedOn && (msg.action === "init" || shown !== saved);
+      if (redraw) cfg = next;
       canSave = !msg.load_error && msg.path !== null;
       for (const e of document.querySelectorAll("[data-config-path]")) {
         e.textContent = msg.path ? `設定ファイル: ${msg.path}` : "";
@@ -1977,7 +2012,8 @@ window.setsuna = {
       error.hidden = !msg.load_error;
       error.textContent = msg.load_error ? `設定ファイルを読み込めないため保存できません: ${msg.load_error}` : "";
       $("instructions").placeholder = msg.default_instructions ?? "";
-      render();
+      if (redraw) render();
+      else changed();
       if (msg.action === "init") {
         if (!ANDROID) send(endpoint("rewriter_state"));
         send({ type: "dict_load" });
