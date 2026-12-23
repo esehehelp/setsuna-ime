@@ -932,7 +932,7 @@ impl EngineBridge {
             Phase::Composing { candidates } => {
                 if non_hiragana {
                     let reading = self.composing.full_reading();
-                    let text = self.composing.commit();
+                    let text = self.commit_typed();
                     self.phase = Phase::Empty;
                     self.clear_composition();
                     if text.is_empty() {
@@ -977,13 +977,13 @@ impl EngineBridge {
                     })
                     .map(|top| steady.unwrap_or_else(|| top.clone()));
                 let text = match cand_top {
-                    _ if done_otherwise || kana => self.composing.commit(),
+                    _ if done_otherwise || kana => self.commit_typed(),
                     Some(t) if !t.is_empty() => format!("{t}{}", self.composing.commit_live_tail()),
                     _ if self.cfg.live_conversion && self.composing.cursor_at_end() => {
                         let text = self.provisional_conversion();
                         format!("{text}{}", self.composing.commit_live_tail())
                     }
-                    _ => self.composing.commit(),
+                    _ => self.commit_typed(),
                 };
                 self.phase = Phase::Empty;
                 self.clear_composition();
@@ -1040,7 +1040,7 @@ impl EngineBridge {
             Phase::Composing { .. }
                 if self.cfg.escape_to_kana
                     && !self.comp.kana_shown
-                    && self.live_preedit() != self.composing.preedit() =>
+                    && self.live_preedit() != self.typed(self.composing.preedit()) =>
             {
                 self.show_kana();
                 consumed(vec![Action::UpdatePreedit {
@@ -1322,7 +1322,10 @@ impl EngineBridge {
             self.comp.list_reading.clear();
             Vec::new()
         };
-        let text = char_forms::convert(form, &reading, &self.composing.romaji(), case);
+        let mut text = char_forms::convert(form, &reading, &self.composing.romaji(), case);
+        if matches!(form, Form::Hiragana | Form::Katakana) {
+            text = self.cfg.char_rules.with_marks(text);
+        }
         self.comp.seg_requests.clear();
         self.comp.form = Some(FormShown {
             form,
@@ -1928,6 +1931,16 @@ impl EngineBridge {
         KeyOutcome {
             consumed: true,
             actions,
+        }
+    }
+
+    fn commit_typed(&mut self) -> String {
+        let marked = !self.composing.is_ascii_mode();
+        let text = self.composing.commit();
+        if marked {
+            self.typed(text)
+        } else {
+            text
         }
     }
 

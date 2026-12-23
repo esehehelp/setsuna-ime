@@ -2793,6 +2793,39 @@ fn punctuation_rules_apply_to_the_candidate_list() {
 }
 
 #[test]
+fn punctuation_rules_apply_to_what_is_shown_and_committed_as_typed() {
+    let mock = MockClient::default();
+    let frontend = crate::config::FrontendCfg {
+        punctuation: crate::config::PunctuationStyle::CommaPeriod,
+        ..crate::config::FrontendCfg::default()
+    };
+    let mut bridge = EngineBridge::with_frontend(Some(Box::new(mock.clone())), &frontend);
+    let shown = |out: &KeyOutcome| {
+        out.actions.iter().rev().find_map(|a| match a {
+            Action::UpdatePreedit { text } => Some(text.clone()),
+            _ => None,
+        })
+    };
+    type_str(&mut bridge, "ka");
+    let out = bridge.handle_punctuation("。");
+    assert_eq!(shown(&out).as_deref(), Some("か．"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["か．"]);
+
+    type_str(&mut bridge, "hai");
+    bridge.handle_punctuation("、");
+    mock.set_result("はい、", &["肺、"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_escape();
+    assert_eq!(shown(&out).as_deref(), Some("はい，"));
+    let out = bridge.handle_convert_to(crate::char_forms::Form::Katakana);
+    assert_eq!(shown(&out).as_deref(), Some("ハイ，"));
+    let out = bridge.handle_convert_to(crate::char_forms::Form::HalfKatakana);
+    assert_eq!(shown(&out).as_deref(), Some("ﾊｲ､"));
+    bridge.handle_convert_to(crate::char_forms::Form::Hiragana);
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["はい，"]);
+}
+
+#[test]
 fn a_picked_candidate_is_learned_and_ranked_first_next_time() {
     let dir = std::env::temp_dir().join(format!("setsuna-bridge-learn-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

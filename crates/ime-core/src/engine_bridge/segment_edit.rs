@@ -457,7 +457,10 @@ impl EngineBridge {
             }
             _ => 0,
         };
-        let text = char_forms::convert(form, &kana, &romaji, case);
+        let mut text = char_forms::convert(form, &kana, &romaji, case);
+        if matches!(form, Form::Hiragana | Form::Katakana) {
+            text = self.cfg.char_rules.with_marks(text);
+        }
         if text.is_empty() {
             return consumed(Vec::new());
         }

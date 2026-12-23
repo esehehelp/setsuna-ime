@@ -146,7 +146,7 @@ impl EngineBridge {
             || self.input_mode != super::InputMode::Hiragana
             || self.composing.is_ascii_mode()
         {
-            return self.composing.preedit();
+            return self.typed(self.composing.preedit());
         }
         if let Some(done) = self.done_shown() {
             return done.to_string();
@@ -171,18 +171,26 @@ impl EngineBridge {
                 .take_while(|(a, b)| a == b)
                 .count();
             if common == cached_r.chars().count() {
-                let tail: String = hira.chars().skip(common).collect();
+                let tail = self.typed(hira.chars().skip(common).collect());
                 return format!("{cached_k}{tail}{pending}");
             }
             if common > 0 {
                 if let Some((kept, read)) = self.converted_within(cached_r, cached_k, common) {
-                    let tail: String = hira.chars().skip(read).collect();
+                    let tail = self.typed(hira.chars().skip(read).collect());
                     return format!("{kept}{tail}{pending}");
                 }
             }
         }
         // nothing converted yet: as typed (けっこn)
-        format!("{hira}{pending}")
+        self.typed(format!("{hira}{pending}"))
+    }
+
+    pub(super) fn typed(&self, text: String) -> String {
+        use super::InputMode::{Hiragana, Katakana};
+        if self.composing.is_ascii_mode() || !matches!(self.input_mode, Hiragana | Katakana) {
+            return text;
+        }
+        self.cfg.char_rules.with_marks(text)
     }
 
     /// The chars of `text` (the conversion of `reading`) read wholly within
@@ -536,16 +544,16 @@ impl EngineBridge {
     /// as かいし), the kana after them as typed.
     pub(super) fn provisional_conversion(&self) -> String {
         if self.input_mode != super::InputMode::Hiragana || self.composing.is_ascii_mode() {
-            return self.composing.preedit();
+            return self.typed(self.composing.preedit());
         }
         let reading = self.composing.live_reading();
         let cached_r = &self.comp.cached_prefix_reading;
         let cached_k = &self.comp.cached_prefix_kanji;
         if !self.cfg.live_conversion || !self.composing.cursor_at_end() || cached_r.is_empty() {
-            return reading;
+            return self.typed(reading);
         }
         if let Some(rest) = reading.strip_prefix(cached_r.as_str()) {
-            return format!("{cached_k}{rest}");
+            return format!("{cached_k}{}", self.typed(rest.to_string()));
         }
         let common = cached_r
             .chars()
@@ -554,10 +562,10 @@ impl EngineBridge {
             .count();
         if common > 0 && !cached_k.is_empty() {
             if let Some((kept, read)) = self.converted_within(cached_r, cached_k, common) {
-                return kept + &reading.chars().skip(read).collect::<String>();
+                return kept + &self.typed(reading.chars().skip(read).collect());
             }
         }
-        reading
+        self.typed(reading)
     }
 
     pub(super) fn with_pending(&self, mut text: String) -> String {

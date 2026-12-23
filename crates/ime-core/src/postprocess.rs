@@ -74,6 +74,18 @@ fn rel(i: usize, n: usize) -> f32 {
     (i as f32 + 0.5) / n as f32
 }
 
+fn is_stop(c: char) -> bool {
+    matches!(c, '，' | '．')
+}
+
+fn inside_ascii(chars: &[char], i: usize) -> bool {
+    let word = |j: Option<usize>| {
+        j.and_then(|j| chars.get(j))
+            .is_some_and(char::is_ascii_alphanumeric)
+    };
+    word(i.checked_sub(1)) && word(Some(i + 1))
+}
+
 fn restore_width(reading: &str, cand: &str, width: SymbolWidth) -> String {
     // typed symbols: relative position in the reading, the char typed and
     // the single char NFKC makes of it (what the engine saw)
@@ -133,6 +145,7 @@ fn restore_width(reading: &str, cand: &str, width: SymbolWidth) -> String {
             chars[j] = match width {
                 SymbolWidth::AsTyped => t.1,
                 SymbolWidth::Full => to_full(t.2),
+                SymbolWidth::Auto if is_stop(t.1) && !inside_ascii(&chars, j) => t.1,
                 SymbolWidth::Half | SymbolWidth::Auto => t.2,
             };
             k -= 1;
@@ -1394,6 +1407,7 @@ pub fn auto_width(cand: &str, context: &str) -> String {
     (0..chars.len())
         .map(|i| match (ascii(i), full[i]) {
             (false, _) => chars[i],
+            _ if is_stop(chars[i]) && !inside_ascii(&half, i) => chars[i],
             (true, true) => to_full_ascii(half[i]),
             (true, false) => half[i],
         })
@@ -1625,6 +1639,22 @@ impl CharRules {
         }
     }
 
+    pub fn with_marks(&self, s: String) -> String {
+        let Some((comma, period)) = self.marks else {
+            return s;
+        };
+        if !s.contains(['、', '，', '。', '．']) {
+            return s;
+        }
+        s.chars()
+            .map(|c| match c {
+                '、' | '，' => comma,
+                '。' | '．' => period,
+                _ => c,
+            })
+            .collect()
+    }
+
     pub fn apply_one(&self, s: &str) -> String {
         let mut out: String = s
             .chars()
@@ -1851,6 +1881,17 @@ mod tests {
         assert_eq!(auto("ｃ＃で", "C#で", ""), "C#で");
         assert_eq!(auto("ｃ＃で", "C#で", "ＸＹＺ"), "Ｃ＃で");
         assert_eq!(auto("れい：", "例:", ""), "例：");
+    }
+
+    #[test]
+    fn a_full_width_stop_typed_stays_after_japanese() {
+        assert_eq!(auto("めざす．", "目指す。", ""), "目指す．");
+        assert_eq!(auto("めざす．", "目指す。", "a, b. あ."), "目指す．");
+        assert_eq!(auto("かいしゃくはOK．", "解釈はOK。", ""), "解釈はOK．");
+        assert_eq!(auto("めざす，", "目指す、", "a, b."), "目指す，");
+        assert_eq!(auto("3．5ばい", "3。5倍", ""), "3.5倍");
+        assert_eq!(auto("1，000えん", "1、000円", ""), "1,000円");
+        assert_eq!(auto("めざす。", "目指す。", "a. b."), "目指す。");
     }
 
     #[test]
