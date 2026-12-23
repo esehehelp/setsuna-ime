@@ -144,6 +144,15 @@ pub fn to_full_ascii(s: &str) -> String {
         .collect()
 }
 
+pub fn has_a_width_of_its_own(reading: &str, text: &str) -> bool {
+    let latin = reading.chars().any(|c| c.is_ascii_alphabetic());
+    text.chars().any(|c| match c {
+        'ｦ'..='ﾟ' => true,
+        'Ａ'..='Ｚ' | 'ａ'..='ｚ' => !latin,
+        _ => false,
+    })
+}
+
 /// Full-width ASCII and the kana punctuation as the ASCII typed for them.
 pub(crate) fn to_half_ascii(c: char) -> Option<char> {
     Some(match c {

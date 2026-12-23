@@ -1989,6 +1989,7 @@ impl EngineBridge {
                 && prediction.is_none()
                 && !external
                 && !crate::date_time::writes_generated(reading, &text)
+                && !crate::char_forms::has_a_width_of_its_own(reading, &text)
         });
         if let (Some((reading, rejected)), Some(learning)) = (learn, self.learning.as_mut()) {
             if let Err(e) = learning.record_with(

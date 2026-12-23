@@ -3913,6 +3913,30 @@ fn a_segment_edit_is_learned_as_the_sentence_choice() {
 }
 
 #[test]
+fn a_segment_in_half_width_kana_is_not_learned() {
+    let dir = std::env::temp_dir().join(format!("setsuna-bridge-half-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("learning.jsonl");
+    for (form, learned) in [
+        (Form::HalfKatakana, false),
+        (Form::FullAlnum, false),
+        (Form::Katakana, true),
+    ] {
+        let (mut bridge, _mock) = converting_kisha();
+        bridge.set_learning(Some(Learning::at(
+            path.clone(),
+            &crate::config::LearningCfg::default(),
+        )));
+        bridge.handle_move_cursor(1);
+        bridge.handle_move_cursor(1);
+        bridge.handle_convert_to(form);
+        bridge.handle_enter();
+        assert_eq!(path.exists(), learned, "{form:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_segments_list_offers_what_the_user_chose_before() {
     // a choice learned for the sentence applies in a segment's list,
     // each candidate read as the sentence it makes
