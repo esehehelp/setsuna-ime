@@ -202,7 +202,7 @@ impl ArRunner {
     /// The hypotheses of one encoded input (`proposal::encode`'s ids, mask and length). `search`'s `max_len` is
     /// capped at the decoder's positions less one.
     pub fn run(
-        &mut self,
+        &self,
         encoded: (Vec<i64>, Vec<i64>, usize),
         search: &ArSearch,
     ) -> Result<Vec<ArHypothesis>> {
@@ -210,7 +210,7 @@ impl ArRunner {
         ids.truncate(actual);
         mask.truncate(actual);
         let sp = self.spec;
-        let enc = &mut self.encoder;
+        let enc = &self.encoder;
         anyhow::ensure!(
             mask.iter().all(|&m| m == 1),
             "the native encoder takes a row without padding"

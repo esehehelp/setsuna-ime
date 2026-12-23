@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
 
 use anyhow::{bail, Context, Result};
 use setsuna_artifact::{CtcNatManifest, DecodeDefaults, SymbolRule};
@@ -94,12 +95,51 @@ impl DecodeConfig {
     }
 }
 
+const BESIDE_CPUS: usize = 4;
+
+fn converts_beside() -> bool {
+    !cfg!(target_os = "android")
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= BESIDE_CPUS)
+}
+
+struct Asked {
+    config: DecodeConfig,
+    context: String,
+    reading: String,
+    continue_beam: usize,
+}
+
+struct Beside {
+    ask: mpsc::Sender<Asked>,
+    answers: mpsc::Receiver<Result<CandidateSet>>,
+}
+
+impl Beside {
+    fn start(
+        mut convert: impl FnMut(Asked) -> Result<CandidateSet> + Send + 'static,
+    ) -> Option<Self> {
+        let (ask, asked) = mpsc::channel::<Asked>();
+        let (answer, answers) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("convert-beside".into())
+            .spawn(move || {
+                while let Ok(a) = asked.recv() {
+                    if answer.send(convert(a)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { ask, answers })
+    }
+}
+
 pub struct EngineSession {
-    pub tokenizer: SharedCharTokenizer,
+    pub tokenizer: Arc<SharedCharTokenizer>,
     /// The proposal graph (CTC) or the AR decoder's graphs.
-    model: Model,
+    model: Arc<Model>,
     /// Optional CTC-CRF transition table loaded from `manifest.crf`.
-    crf: Option<CrfTables>,
+    crf: Option<Arc<CrfTables>>,
     /// Optional Stage-2 neural reranker loaded from `--reranker` or `manifest.reranker`.
     reranker: Option<NativeReranker>,
     reranker_source: Option<PathBuf>,
@@ -114,6 +154,8 @@ pub struct EngineSession {
     /// without re-running the encoder.
     last_proposals: ProposalCache,
     corrector: Option<Corrector>,
+    beside: Option<Beside>,
+    alone: bool,
 }
 
 /// A proposal with what it was computed for.
@@ -267,7 +309,7 @@ impl EngineSession {
         let crf = manifest
             .crf
             .as_ref()
-            .map(|(path, rank)| CrfTables::load(path, *rank, tokenizer.vocab_size()))
+            .map(|(path, rank)| CrfTables::load(path, *rank, tokenizer.vocab_size()).map(Arc::new))
             .transpose()?;
         let reranker_source = manifest.reranker.as_ref().map(|r| r.native_path.clone());
         let reranker = manifest
@@ -276,8 +318,8 @@ impl EngineSession {
             .map(NativeReranker::load)
             .transpose()?;
         Ok(Self {
-            tokenizer,
-            model,
+            tokenizer: Arc::new(tokenizer),
+            model: Arc::new(model),
             crf,
             reranker,
             reranker_source,
@@ -286,7 +328,64 @@ impl EngineSession {
             chunk_cache: HashMap::new(),
             last_proposals: ProposalCache::default(),
             corrector: None,
+            beside: None,
+            alone: !converts_beside(),
         })
+    }
+
+    fn twin(&self) -> Self {
+        Self {
+            tokenizer: self.tokenizer.clone(),
+            model: self.model.clone(),
+            crf: self.crf.clone(),
+            reranker: self.reranker.as_ref().map(NativeReranker::twin),
+            reranker_source: self.reranker_source.clone(),
+            seq_len: self.seq_len,
+            config: self.config.clone(),
+            chunk_cache: HashMap::new(),
+            last_proposals: ProposalCache::default(),
+            corrector: None,
+            beside: None,
+            alone: true,
+        }
+    }
+
+    fn ask_beside(&mut self, request: ConversionRequest<'_>) -> bool {
+        if self.alone {
+            return false;
+        }
+        if self.beside.is_none() {
+            let mut twin = self.twin();
+            self.beside = Beside::start(move |a| {
+                twin.config = a.config;
+                twin.convert_reading(ConversionRequest {
+                    context: &a.context,
+                    reading: &a.reading,
+                    continue_beam: a.continue_beam,
+                })
+            });
+        }
+        let asked = Asked {
+            config: self.config.clone(),
+            context: request.context.to_string(),
+            reading: request.reading.to_string(),
+            continue_beam: request.continue_beam,
+        };
+        let sent = self
+            .beside
+            .as_ref()
+            .is_some_and(|b| b.ask.send(asked).is_ok());
+        self.alone = !sent;
+        sent
+    }
+
+    fn answer_beside(&mut self) -> Option<Result<CandidateSet>> {
+        let answer = self.beside.as_ref().and_then(|b| b.answers.recv().ok());
+        if answer.is_none() {
+            self.beside = None;
+            self.alone = true;
+        }
+        answer
     }
 
     /// The reading corrector's session from its manifest (its own decode defaults; no corrector of its
@@ -300,7 +399,7 @@ impl EngineSession {
         let path = source;
         let session = Self::build(corrector_manifest)
             .with_context(|| format!("load the reading corrector from {}", path.display()))?;
-        if !matches!(session.model, Model::Ctc(_)) {
+        if !matches!(*session.model, Model::Ctc(_)) {
             bail!(
                 "the reading corrector {} is not a CTC model (it has an AR decoder)",
                 path.display()
@@ -345,7 +444,7 @@ impl EngineSession {
             .position(|&id| id == self.tokenizer.sep_id as i64)
             .map_or(actual, |i| i + 2);
         let typed: Vec<u32> = ids[sep..actual].iter().map(|&id| id as u32).collect();
-        let Model::Ctc(runner) = &mut self.model else {
+        let Model::Ctc(runner) = &*self.model else {
             bail!("a reading corrector is a CTC model");
         };
         if let Some(columns) = runner.logit_ids() {
@@ -422,21 +521,27 @@ impl EngineSession {
         said: &str,
         said_reading: &str,
     ) -> Result<CandidateSet> {
-        let mut set = self.convert(request)?;
         let joined = said_reading.chars().count() + request.reading.chars().count();
         let fits = joined <= chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
         let Some(before) = request.context.strip_suffix(said) else {
-            return Ok(set);
+            return self.convert(request);
         };
         if said.is_empty() || said_reading.is_empty() || !fits || self.config.beam_width <= 1 {
-            return Ok(set);
+            return self.convert(request);
         }
         let reading = format!("{said_reading}{}", request.reading);
-        let theirs = self.convert_reading(ConversionRequest {
+        let with_said = ConversionRequest {
             context: before,
             reading: &reading,
             continue_beam: request.continue_beam,
-        })?;
+        };
+        let asked = self.ask_beside(with_said);
+        let set = self.convert(request);
+        let theirs = match asked.then(|| self.answer_beside()).flatten() {
+            Some(theirs) => theirs,
+            None => self.convert_reading(with_said),
+        };
+        let (mut set, theirs) = (set?, theirs?);
         let shift = said_reading.chars().count() as u32;
         let rest = theirs
             .candidates
@@ -572,7 +677,7 @@ impl EngineSession {
         if reading.is_empty() {
             return Ok(Vec::new());
         }
-        if matches!(self.model, Model::Ar(_)) {
+        if matches!(*self.model, Model::Ar(_)) {
             return self.convert_span_ar(context, reading);
         }
         let cfg = &self.config;
@@ -589,7 +694,7 @@ impl EngineSession {
             )?;
             let frame_reading =
                 proposal::frame_reading(&self.tokenizer, &encoded.0, encoded.2, reading);
-            let Model::Ctc(runner) = &mut self.model else {
+            let Model::Ctc(runner) = &*self.model else {
                 unreachable!("an AR model returned above")
             };
             let proposal = runner.run(
@@ -614,7 +719,7 @@ impl EngineSession {
             self.tokenizer.blank_id,
             cfg.beam_width,
             cfg.top_k_per_step,
-            self.crf.as_ref(),
+            self.crf.as_deref(),
         );
         let mut candidates = pool::candidates(
             hyps,
@@ -638,7 +743,7 @@ impl EngineSession {
         let tok = &self.tokenizer;
         let encoded = proposal::encode(tok, self.seq_len, cfg.max_context, context, reading)?;
         let input_len = encoded.2;
-        let Model::Ar(runner) = &mut self.model else {
+        let Model::Ar(runner) = &*self.model else {
             unreachable!("called for AR models")
         };
         let mut forbidden: Vec<u32> = vec![
@@ -697,6 +802,36 @@ mod tests {
                 .join("../../tests/fixtures/ctc_nat_manifest/model.manifest.json"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn what_is_asked_beside_is_answered_until_the_thread_is_gone() {
+        let ask = |b: &Beside, reading: &str| {
+            b.ask
+                .send(Asked {
+                    config: DecodeConfig::of(&DecodeDefaults::default()),
+                    context: String::new(),
+                    reading: reading.into(),
+                    continue_beam: 0,
+                })
+                .is_ok()
+        };
+        let beside = Beside::start(|a| {
+            assert!(a.reading != "だめ");
+            Ok(CandidateSet {
+                candidates: pool::fallback(&a.reading),
+                correction: None,
+            })
+        })
+        .unwrap();
+        for reading in ["あ", "かな"] {
+            assert!(ask(&beside, reading));
+            let set = beside.answers.recv().unwrap().unwrap();
+            assert_eq!(set.candidates[0].text, reading);
+        }
+        assert!(ask(&beside, "だめ"));
+        assert!(beside.answers.recv().is_err());
+        assert!(!ask(&beside, "あ"));
     }
 
     #[test]

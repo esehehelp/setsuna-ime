@@ -207,7 +207,7 @@ impl ProposalRunner {
     /// log-probs and blank; greedy decoding needs only the argmax token ID.
     /// Returns input_len = T (no padding rows).
     pub fn run(
-        &mut self,
+        &self,
         tokenizer: &SharedCharTokenizer,
         encoded: (Vec<i64>, Vec<i64>, usize),
         vocab_blacklist: &[u32],
@@ -380,7 +380,7 @@ impl ProposalRunner {
     /// One run of the graph for a reading corrector (`pipeline::correct`): [`greedy_scores`] of its logits. The
     /// reduce time is the argmax's and the gathering's.
     pub fn greedy_log_probs(
-        &mut self,
+        &self,
         tokenizer: &SharedCharTokenizer,
         encoded: (Vec<i64>, Vec<i64>, usize),
         vocab_blacklist: &[u32],
@@ -394,10 +394,8 @@ impl ProposalRunner {
             tokenizer.vocab_size()
         );
         let blank_id = tokenizer.blank_id;
-        // the columns lent to the reduction while the graph runs on `self`
         let width = self.width(tokenizer);
-        let columns = self.logit_ids.take();
-        let out = self.forward(tokenizer, encoded, width, |flat, actual, width| {
+        self.forward(tokenizer, encoded, width, |flat, actual, width| {
             greedy_scores(
                 flat,
                 actual,
@@ -405,17 +403,15 @@ impl ProposalRunner {
                 vocab_blacklist,
                 blank_id,
                 extra,
-                columns.as_deref(),
+                self.logit_ids.as_deref(),
             )
-        });
-        self.logit_ids = columns;
-        out
+        })
     }
 
     /// The encoder over `encoded`, its logits checked (`width` columns: the vocabulary's), and `reduce` applied to
     /// them as (flat, frames, width).
     fn forward<R>(
-        &mut self,
+        &self,
         tokenizer: &SharedCharTokenizer,
         encoded: (Vec<i64>, Vec<i64>, usize),
         width: usize,
@@ -425,7 +421,7 @@ impl ProposalRunner {
     }
 
     fn forward_from<R>(
-        &mut self,
+        &self,
         tokenizer: &SharedCharTokenizer,
         encoded: (Vec<i64>, Vec<i64>, usize),
         width: usize,
@@ -433,7 +429,7 @@ impl ProposalRunner {
         reduce: impl FnOnce(&[f32], usize, usize) -> R,
     ) -> Result<R> {
         let (mut ids, mask, actual) = encoded;
-        let enc = &mut self.encoder;
+        let enc = &self.encoder;
         // one row, no padding: the encoder reads the ids alone
         ids.truncate(actual);
         anyhow::ensure!(

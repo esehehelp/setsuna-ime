@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use setsuna_artifact::{Reranker, RerankerDefaults};
@@ -839,6 +840,113 @@ pub struct PrefixKvCache {
     pub last_hidden: Vec<f32>,
 }
 
+const KEPT_STATES: usize = 192;
+const NO_STATE: usize = usize::MAX;
+
+#[derive(Default)]
+struct KeptStates {
+    next: HashMap<(usize, usize), usize>,
+    toks: Vec<usize>,
+    parents: Vec<usize>,
+    depths: Vec<usize>,
+    used: Vec<u64>,
+    answers: Vec<Vec<(usize, f32)>>,
+    hidden: Vec<f32>,
+    kv: Vec<f32>,
+    kv_row: usize,
+    computed: usize,
+    call: u64,
+}
+
+impl KeptStates {
+    fn begin(&mut self, d: usize) {
+        if self.computed != self.toks.len() || self.hidden.len() != self.computed * d {
+            *self = Self::default();
+        }
+        self.call += 1;
+    }
+
+    fn follow(&mut self, at: usize, tok: usize) -> usize {
+        let new = self.toks.len();
+        let i = *self.next.entry((at, tok)).or_insert(new);
+        if i == new {
+            self.toks.push(tok);
+            self.parents.push(at);
+            self.depths.push(if at == NO_STATE { 0 } else { self.depths[at] + 1 });
+            self.used.push(self.call);
+            self.answers.push(Vec::new());
+        } else {
+            self.used[i] = self.call;
+        }
+        i
+    }
+
+    fn answer(&self, at: usize, tok: usize) -> Option<f32> {
+        self.answers[at]
+            .iter()
+            .find(|a| a.0 == tok)
+            .map(|a| a.1)
+    }
+
+    fn ngrams(&self, first: usize, order: usize) -> Vec<usize> {
+        let mut out = vec![BOS_ID; (self.toks.len() - first) * order];
+        for (row, i) in out.chunks_exact_mut(order).zip(first..) {
+            let mut at = i;
+            for slot in row.iter_mut().rev() {
+                if at == NO_STATE {
+                    break;
+                }
+                *slot = self.toks[at];
+                at = self.parents[at];
+            }
+        }
+        out
+    }
+
+    fn trim(&mut self, most: usize) {
+        let n = self.toks.len();
+        if n <= most {
+            return;
+        }
+        let mut used = self.used.clone();
+        used.sort_unstable_by(|a, b| b.cmp(a));
+        let oldest = used[most / 2];
+        let d = self.hidden.len() / n;
+        let mut moved = vec![NO_STATE; n];
+        let mut to = 0;
+        for i in 0..n {
+            if self.used[i] <= oldest && self.used[i] != self.call {
+                continue;
+            }
+            moved[i] = to;
+            self.toks[to] = self.toks[i];
+            self.depths[to] = self.depths[i];
+            self.used[to] = self.used[i];
+            self.parents[to] = match self.parents[i] {
+                NO_STATE => NO_STATE,
+                p => moved[p],
+            };
+            self.answers.swap(to, i);
+            self.hidden.copy_within(i * d..(i + 1) * d, to * d);
+            self.kv
+                .copy_within(i * self.kv_row..(i + 1) * self.kv_row, to * self.kv_row);
+            to += 1;
+        }
+        self.toks.truncate(to);
+        self.depths.truncate(to);
+        self.used.truncate(to);
+        self.parents.truncate(to);
+        self.answers.truncate(to);
+        self.hidden.truncate(to * d);
+        self.kv.truncate(to * self.kv_row);
+        self.computed = to;
+        self.next.clear();
+        for i in 0..to {
+            self.next.insert((self.parents[i], self.toks[i]), i);
+        }
+    }
+}
+
 /// Reusable scratch buffers for allocation-free steady-state reranking.
 #[derive(Default)]
 pub struct RerankerScratch {
@@ -869,6 +977,8 @@ pub struct RerankerScratch {
     row_map: Vec<usize>,
     unique_rows: Vec<usize>,
     local_rows: Vec<usize>,
+    kept: KeptStates,
+    rev_bos_cache: PrefixKvCache,
 }
 
 /// Native 1-thread CPU Stage-2 neural LM (`neo-ime-charlm-v1`).
@@ -887,8 +997,6 @@ pub struct NativeRerankerModel {
     inv_freq: Vec<f32>,
     rope_cos: Vec<f32>,
     rope_sin: Vec<f32>,
-    pub prefix_cache: PrefixKvCache,
-    pub rev_bos_cache: PrefixKvCache,
 }
 
 impl NativeRerankerModel {
@@ -1064,8 +1172,6 @@ impl NativeRerankerModel {
             inv_freq,
             rope_cos,
             rope_sin,
-            prefix_cache: PrefixKvCache::default(),
-            rev_bos_cache: PrefixKvCache::default(),
         })
     }
 
@@ -1819,19 +1925,8 @@ impl NativeRerankerModel {
             .collect()
     }
 
-    fn ensure_prefix_cache(
-        &mut self,
-        prefix_ids: &[usize],
-        use_rev_cache: bool,
-        s: &mut RerankerScratch,
-    ) {
-        let hit = if use_rev_cache {
-            self.rev_bos_cache.prefix_ids == prefix_ids
-                && !self.rev_bos_cache.last_hidden.is_empty()
-        } else {
-            self.prefix_cache.prefix_ids == prefix_ids && !self.prefix_cache.last_hidden.is_empty()
-        };
-        if hit {
+    fn ensure_rev_bos_cache(&self, prefix_ids: &[usize], s: &mut RerankerScratch) {
+        if s.rev_bos_cache.prefix_ids == prefix_ids && !s.rev_bos_cache.last_hidden.is_empty() {
             return;
         }
         let p_len = prefix_ids.len();
@@ -1848,203 +1943,157 @@ impl NativeRerankerModel {
             s,
         );
         let d = self.cfg.d_model;
-        let cache = PrefixKvCache {
+        s.rev_bos_cache = PrefixKvCache {
             prefix_ids: prefix_ids.to_vec(),
             k,
             v,
             last_hidden: h[(p_len - 1) * d..p_len * d].to_vec(),
         };
-        if use_rev_cache {
-            self.rev_bos_cache = cache;
-        } else {
-            self.prefix_cache = cache;
-        }
     }
 
     fn score_trie_from_prefix_ex(
-        &mut self,
+        &self,
         prefix_ids: &[usize],
         cand_seqs: &[Vec<usize>],
-        use_rev_cache: bool,
         skip_common_prefix_logits: bool,
         s: &mut RerankerScratch,
     ) -> Vec<f32> {
         if cand_seqs.is_empty() {
             return Vec::new();
         }
-        let p_len = prefix_ids.len();
-        let d = self.cfg.d_model;
-
         let common_prefix = if skip_common_prefix_logits && cand_seqs.len() >= 2 {
             let min_l = cand_seqs.iter().map(|v| v.len()).min().unwrap_or(0);
-            let mut cp = 0usize;
-            while cp < min_l && cand_seqs[1..].iter().all(|v| v[cp] == cand_seqs[0][cp]) {
-                cp += 1;
-            }
-            cp
+            (0..min_l)
+                .take_while(|&i| cand_seqs[1..].iter().all(|v| v[i] == cand_seqs[0][i]))
+                .count()
         } else {
             0
         };
 
-        let mut trie_toks: Vec<usize> = Vec::new();
-        let mut trie_parent: Vec<usize> = Vec::new();
-        let mut trie_depth: Vec<usize> = Vec::new();
-        let mut children: Vec<HashMap<usize, usize>> = vec![HashMap::new()];
-
-        let mut q_rows: Vec<usize> = Vec::new();
-        let mut q_toks: Vec<usize> = Vec::new();
+        let mut kept = std::mem::take(&mut s.kept);
+        kept.begin(self.cfg.d_model);
+        let start = prefix_ids
+            .iter()
+            .fold(NO_STATE, |at, &tok| kept.follow(at, tok));
+        let mut asks: Vec<(usize, usize)> = Vec::new();
         let mut cand_ranges: Vec<(usize, usize)> = Vec::with_capacity(cand_seqs.len());
-
         for seq in cand_seqs {
-            let st_q = q_rows.len();
-            let mut cur = 0usize;
-            let last_i = seq.len().saturating_sub(1);
+            let from = asks.len();
+            let mut at = start;
             for (i, &tok) in seq.iter().enumerate() {
                 if i >= common_prefix {
-                    q_rows.push(cur);
-                    q_toks.push(tok);
+                    asks.push((at, tok));
                 }
-                if i < last_i {
-                    let nxt = if let Some(&id) = children[cur].get(&tok) {
-                        id
-                    } else {
-                        let id = children.len();
-                        children[cur].insert(tok, id);
-                        children.push(HashMap::new());
-                        trie_toks.push(tok);
-                        trie_parent.push(cur);
-                        trie_depth.push(i);
-                        id
-                    };
-                    cur = nxt;
+                if i + 1 < seq.len() {
+                    at = kept.follow(at, tok);
                 }
             }
-            cand_ranges.push((st_q, q_rows.len()));
+            cand_ranges.push((from, asks.len()));
         }
-
-        let m = trie_toks.len();
-        let cache_hit = if use_rev_cache {
-            self.rev_bos_cache.prefix_ids == prefix_ids
-                && !self.rev_bos_cache.last_hidden.is_empty()
-        } else {
-            self.prefix_cache.prefix_ids == prefix_ids && !self.prefix_cache.last_hidden.is_empty()
-        };
-
-        let all_states: Vec<f32> = if !cache_hit && m > 0 {
-            let total = p_len + m;
-            let mut all_toks = Vec::with_capacity(total);
-            all_toks.extend_from_slice(prefix_ids);
-            all_toks.extend_from_slice(&trie_toks);
-
-            let mut all_pos = Vec::with_capacity(total);
-            all_pos.extend(0..p_len);
-            all_pos.extend(trie_depth.iter().map(|&dp| p_len + dp));
-
-            let mut mask = vec![f32::NEG_INFINITY; total * total];
-            for r in 0..p_len {
-                mask[r * total..r * total + r + 1].fill(0.0);
-            }
-            let mut anc: Vec<Vec<usize>> = Vec::with_capacity(m);
-            for idx in 0..m {
-                let row = (p_len + idx) * total;
-                mask[row..row + p_len].fill(0.0);
-                let par = trie_parent[idx];
-                let mut chain = if par == 0 {
-                    Vec::with_capacity(1)
-                } else {
-                    anc[par - 1].clone()
-                };
-                chain.push(idx);
-                for &a in &chain {
-                    mask[row + p_len + a] = 0.0;
-                }
-                anc.push(chain);
-            }
-            let all_ple = self.ple.as_ref().map(|p| {
-                let mo = p.max_order;
-                let mut pref_ng = Vec::new();
-                Self::build_contiguous_ple_ngrams(prefix_ids, mo, &mut pref_ng);
-                let trie_ng =
-                    Self::build_trie_ple_ngrams(prefix_ids, &trie_toks, &trie_parent, mo);
-                pref_ng.extend_from_slice(&trie_ng);
-                pref_ng
-            });
-            let mut k_pref = Vec::new();
-            let mut v_pref = Vec::new();
-            let h_all = self.forward_hidden_with_ple(
-                &all_toks,
-                &all_pos,
-                Some(&mask),
-                None,
-                None,
-                Some((p_len, &mut k_pref, &mut v_pref)),
-                all_ple.as_deref(),
-                s,
-            );
-            let cache = PrefixKvCache {
-                prefix_ids: prefix_ids.to_vec(),
-                k: k_pref,
-                v: v_pref,
-                last_hidden: h_all[(p_len - 1) * d..p_len * d].to_vec(),
-            };
-            if use_rev_cache {
-                self.rev_bos_cache = cache;
-            } else {
-                self.prefix_cache = cache;
-            }
-            h_all[(p_len - 1) * d..].to_vec()
-        } else {
-            self.ensure_prefix_cache(prefix_ids, use_rev_cache, s);
-            let mut states = Vec::with_capacity((1 + m) * d);
-            let cache = if use_rev_cache {
-                &self.rev_bos_cache
-            } else {
-                &self.prefix_cache
-            };
-            states.extend_from_slice(&cache.last_hidden);
-            if m > 0 {
-                let total_kv = p_len + m;
-                let mut mask = vec![f32::NEG_INFINITY; m * total_kv];
-                let mut anc: Vec<Vec<usize>> = Vec::with_capacity(m);
-                for idx in 0..m {
-                    for c in 0..p_len {
-                        mask[idx * total_kv + c] = 0.0;
-                    }
-                    let par = trie_parent[idx];
-                    let mut chain = if par == 0 {
-                        Vec::with_capacity(1)
-                    } else {
-                        anc[par - 1].clone()
-                    };
-                    chain.push(idx);
-                    for &a in &chain {
-                        mask[idx * total_kv + p_len + a] = 0.0;
-                    }
-                    anc.push(chain);
-                }
-                let pos: Vec<usize> = trie_depth.iter().map(|&dp| p_len + dp).collect();
-                let trie_ple = self.ple.as_ref().map(|p| {
-                    Self::build_trie_ple_ngrams(prefix_ids, &trie_toks, &trie_parent, p.max_order)
-                });
-                let h_trie = self.forward_hidden_with_ple(
-                    &trie_toks,
-                    &pos,
-                    Some(&mask),
-                    Some(&cache.k),
-                    Some(&cache.v),
-                    None,
-                    trie_ple.as_deref(),
-                    s,
-                );
-                states.extend_from_slice(&h_trie);
-            }
-            states
-        };
-
-        let gathered = self.gather_logprobs(&all_states, &q_rows, &q_toks, s);
+        self.compute_states(&mut kept, s);
+        let log_probs = self.kept_logprobs(&mut kept, &asks, s);
+        kept.trim(KEPT_STATES);
+        s.kept = kept;
         cand_ranges
             .iter()
-            .map(|&(a, b)| gathered[a..b].iter().sum())
+            .map(|&(a, b)| log_probs[a..b].iter().sum())
+            .collect()
+    }
+
+    fn compute_states(&self, kept: &mut KeptStates, s: &mut RerankerScratch) {
+        let first = kept.computed;
+        let new = kept.toks.len() - first;
+        if new == 0 {
+            return;
+        }
+        let kv_d = self.cfg.kv_heads * (self.cfg.d_model / self.cfg.heads);
+        let mut column = vec![usize::MAX; first];
+        let mut past: Vec<usize> = Vec::new();
+        for i in first..first + new {
+            let mut at = kept.parents[i];
+            while at != NO_STATE {
+                if at < first {
+                    if column[at] != usize::MAX {
+                        break;
+                    }
+                    column[at] = 0;
+                    past.push(at);
+                }
+                at = kept.parents[at];
+            }
+        }
+        past.sort_unstable();
+        for (c, &i) in past.iter().enumerate() {
+            column[i] = c;
+        }
+        let width = past.len() + new;
+        let mut mask = vec![f32::NEG_INFINITY; new * width];
+        for (row, i) in mask.chunks_exact_mut(width).zip(first..) {
+            let mut at = i;
+            while at != NO_STATE {
+                let c = if at < first {
+                    column[at]
+                } else {
+                    past.len() + at - first
+                };
+                row[c] = 0.0;
+                at = kept.parents[at];
+            }
+        }
+        let gather = |part: usize| -> Vec<Vec<f32>> {
+            (0..self.cfg.layers)
+                .map(|l| {
+                    let mut rows = Vec::with_capacity(past.len() * kv_d);
+                    for &i in &past {
+                        let from = i * kept.kv_row + (2 * l + part) * kv_d;
+                        rows.extend_from_slice(&kept.kv[from..from + kv_d]);
+                    }
+                    rows
+                })
+                .collect()
+        };
+        let (past_k, past_v) = (gather(0), gather(1));
+        let ngrams = self.ple.as_ref().map(|p| kept.ngrams(first, p.max_order));
+        let mut k = Vec::new();
+        let mut v = Vec::new();
+        let hidden = self.forward_hidden_with_ple(
+            &kept.toks[first..],
+            &kept.depths[first..],
+            Some(&mask),
+            Some(&past_k),
+            Some(&past_v),
+            Some((new, &mut k, &mut v)),
+            ngrams.as_deref(),
+            s,
+        );
+        kept.hidden.extend_from_slice(&hidden);
+        kept.kv_row = 2 * self.cfg.layers * kv_d;
+        for r in 0..new {
+            for (kl, vl) in k.iter().zip(&v) {
+                kept.kv.extend_from_slice(&kl[r * kv_d..(r + 1) * kv_d]);
+                kept.kv.extend_from_slice(&vl[r * kv_d..(r + 1) * kv_d]);
+            }
+        }
+        kept.computed = kept.toks.len();
+    }
+
+    fn kept_logprobs(
+        &self,
+        kept: &mut KeptStates,
+        asks: &[(usize, usize)],
+        s: &mut RerankerScratch,
+    ) -> Vec<f32> {
+        let (rows, toks): (Vec<usize>, Vec<usize>) = asks
+            .iter()
+            .filter(|&&(at, tok)| kept.answer(at, tok).is_none())
+            .copied()
+            .unzip();
+        let log_probs = self.gather_logprobs(&kept.hidden, &rows, &toks, s);
+        for ((at, tok), lp) in rows.into_iter().zip(toks).zip(log_probs) {
+            kept.answers[at].push((tok, lp));
+        }
+        asks.iter()
+            .map(|&(at, tok)| kept.answer(at, tok).expect("asked above"))
             .collect()
     }
 
@@ -2059,7 +2108,7 @@ impl NativeRerankerModel {
 
     /// 1-Pass Forward Prefix-Trie: `log P_fwd(cand [EOS] | [BOS] ctx ([SEP]))`.
     pub fn score_forward_prefix_trie(
-        &mut self,
+        &self,
         vocab: &RerankerVocab,
         context: &str,
         candidates: &[&str],
@@ -2084,7 +2133,7 @@ impl NativeRerankerModel {
                 v
             })
             .collect();
-        self.score_trie_from_prefix_ex(&prefix_ids, &cand_seqs, false, false, s)
+        self.score_trie_from_prefix_ex(&prefix_ids, &cand_seqs, false, s)
     }
 
     /// Extract Local Diff-Window `(win_left, win_cands, at_end)` around the competing span across `candidates`.
@@ -2159,7 +2208,7 @@ impl NativeRerankerModel {
 
     #[allow(clippy::too_many_arguments)]
     fn score_forward_diff_window_ex(
-        &mut self,
+        &self,
         vocab: &RerankerVocab,
         win_left: &str,
         win_cands: &[&str],
@@ -2216,7 +2265,6 @@ impl NativeRerankerModel {
         let lps = self.score_trie_from_prefix_ex(
             &prefix_ids,
             &cand_seqs,
-            false,
             skip_common_prefix_logits,
             s,
         );
@@ -2225,7 +2273,7 @@ impl NativeRerankerModel {
 
     #[allow(clippy::too_many_arguments)]
     fn score_reverse_exact_with_ctx_cap_ex(
-        &mut self,
+        &self,
         vocab: &RerankerVocab,
         context: &str,
         candidates: &[&str],
@@ -2274,7 +2322,7 @@ impl NativeRerankerModel {
         };
 
         let prefix_ids = [rbos];
-        self.ensure_prefix_cache(&prefix_ids, true, s);
+        self.ensure_rev_bos_cache(&prefix_ids, s);
         let p_len = 1usize;
         let d = self.cfg.d_model;
 
@@ -2323,7 +2371,8 @@ impl NativeRerankerModel {
 
         let m = trie_toks.len();
         let mut all_states = Vec::with_capacity((1 + m) * d);
-        all_states.extend_from_slice(&self.rev_bos_cache.last_hidden);
+        let rev_bos = std::mem::take(&mut s.rev_bos_cache);
+        all_states.extend_from_slice(&rev_bos.last_hidden);
 
         if m > 0 {
             let total_kv = p_len + m;
@@ -2351,8 +2400,8 @@ impl NativeRerankerModel {
                 &trie_toks,
                 &pos,
                 Some(&mask),
-                Some(&self.rev_bos_cache.k),
-                Some(&self.rev_bos_cache.v),
+                Some(&rev_bos.k),
+                Some(&rev_bos.v),
                 None,
                 trie_ple.as_deref(),
                 s,
@@ -2360,6 +2409,7 @@ impl NativeRerankerModel {
             all_states.extend_from_slice(&h_trie);
         }
 
+        s.rev_bos_cache = rev_bos;
         let gathered = self.gather_logprobs(&all_states, &q_rows, &q_toks, s);
         let mut rev_out = Vec::with_capacity(candidates.len());
         let mut rev_ctx = Vec::with_capacity(candidates.len());
@@ -2443,8 +2493,8 @@ pub enum RerankTier {
 
 /// Manifest-driven Stage-2 neural reranker wired into `EngineSession`.
 pub struct NativeReranker {
-    model: NativeRerankerModel,
-    vocab: RerankerVocab,
+    model: Arc<NativeRerankerModel>,
+    vocab: Arc<RerankerVocab>,
     pub cfg: RerankerConfig,
     scratch: RerankerScratch,
 }
@@ -2462,8 +2512,8 @@ impl NativeReranker {
         );
         let cfg = RerankerConfig::from_defaults(&artifact.decode_defaults);
         Ok(Self {
-            model,
-            vocab,
+            model: Arc::new(model),
+            vocab: Arc::new(vocab),
             cfg,
             scratch: RerankerScratch::default(),
         })
@@ -2471,9 +2521,18 @@ impl NativeReranker {
 
     pub fn from_parts(model: NativeRerankerModel, vocab: RerankerVocab, cfg: RerankerConfig) -> Self {
         Self {
-            model,
-            vocab,
+            model: Arc::new(model),
+            vocab: Arc::new(vocab),
             cfg,
+            scratch: RerankerScratch::default(),
+        }
+    }
+
+    pub fn twin(&self) -> Self {
+        Self {
+            model: self.model.clone(),
+            vocab: self.vocab.clone(),
+            cfg: self.cfg,
             scratch: RerankerScratch::default(),
         }
     }
@@ -2952,8 +3011,6 @@ mod tests {
             inv_freq,
             rope_cos,
             rope_sin,
-            prefix_cache: PrefixKvCache::default(),
-            rev_bos_cache: PrefixKvCache::default(),
         }
     }
 
@@ -2987,7 +3044,7 @@ mod tests {
     #[test]
     fn cold_fused_and_warm_cached_moe_3bit_trie_match() {
         let vocab = synthetic_vocab();
-        let mut model = make_synthetic_moe_model(16);
+        let model = make_synthetic_moe_model(16);
         let mut scratch = RerankerScratch::default();
         let cands = ["東京に行く", "東京に生く"];
         let cold = model.score_forward_prefix_trie(&vocab, "東京", &cands, &mut scratch);
@@ -2997,6 +3054,34 @@ mod tests {
             assert!(a.is_finite() && b.is_finite());
             assert!((a - b).abs() < 1e-4, "cold={a} warm={b}");
         }
+    }
+
+    #[test]
+    fn states_kept_give_the_bits_of_a_fresh_model() {
+        let model = make_synthetic_moe_model(16);
+        let mut s = RerankerScratch::default();
+        let mut seed = 7u64;
+        let mut pick = |n: u64| {
+            seed = splitmix64_u64(seed);
+            (seed % n) as usize
+        };
+        let mut most = 0;
+        for _ in 0..400 {
+            let mut prefix = vec![BOS_ID];
+            prefix.extend((0..pick(4)).map(|_| 6 + pick(3)));
+            prefix.push(SEP_ID);
+            let cands: Vec<Vec<usize>> = (0..2 + pick(4))
+                .map(|_| (0..1 + pick(6)).map(|_| 6 + pick(4)).collect())
+                .collect();
+            let skip = pick(2) == 1;
+            let warm = model.score_trie_from_prefix_ex(&prefix, &cands, skip, &mut s);
+            let mut fresh = RerankerScratch::default();
+            let cold = model.score_trie_from_prefix_ex(&prefix, &cands, skip, &mut fresh);
+            let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&warm), bits(&cold), "{prefix:?} {cands:?}");
+            most = most.max(s.kept.toks.len());
+        }
+        assert!(most > KEPT_STATES / 2 && most <= KEPT_STATES, "{most}");
     }
 
     #[test]

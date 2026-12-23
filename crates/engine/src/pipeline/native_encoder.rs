@@ -25,6 +25,7 @@
 )]
 
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context, Result};
 
@@ -1072,7 +1073,7 @@ pub struct NativeEncoder {
     layers: Vec<EncoderLayer>,
     final_norm: Norm,
     output: Output,
-    scratch: Scratch,
+    scratch: Mutex<Vec<Scratch>>,
 }
 
 impl NativeEncoder {
@@ -1442,7 +1443,7 @@ impl NativeEncoder {
             layers,
             final_norm: Norm::load(w, "final_norm", d)?,
             output,
-            scratch: Scratch::default(),
+            scratch: Mutex::default(),
             config,
         })
     }
@@ -1480,12 +1481,12 @@ impl NativeEncoder {
     }
 
     /// The CTC logits (T, `logit_width`) of one row of ids.
-    pub fn logits(&mut self, ids: &[i64]) -> Result<Vec<f32>> {
+    pub fn logits(&self, ids: &[i64]) -> Result<Vec<f32>> {
         self.logits_from(ids, 0)
     }
 
     /// The CTC logits (T - `start`, `logit_width`) of frames `start..T` of one row of ids.
-    pub fn logits_from(&mut self, ids: &[i64], start: usize) -> Result<Vec<f32>> {
+    pub fn logits_from(&self, ids: &[i64], start: usize) -> Result<Vec<f32>> {
         anyhow::ensure!(
             matches!(self.output, Output::Ctc { .. }),
             "this encoder's output is {}, not CTC logits",
@@ -1503,7 +1504,7 @@ impl NativeEncoder {
         let sx = quantize_tensor(&s.x[start * d..t * d], &mut s.q8);
         let mut logits = Vec::new();
         head.forward(self.isa, &s.q8, active, sx, &mut s.acc, &mut logits);
-        self.scratch = s;
+        self.give_back(s);
         Ok(logits)
     }
 
@@ -1511,7 +1512,7 @@ impl NativeEncoder {
     /// Returns `Ok(Some(frames))` when the fused path succeeded (all logits finite), or
     /// `Ok(None)` if non-finite logits were seen (caller should fall back to `logits_from()`).
     pub(crate) fn logits_reduced_from(
-        &mut self,
+        &self,
         ids: &[i64],
         start: usize,
         blacklist: &[u32],
@@ -1546,12 +1547,12 @@ impl NativeEncoder {
             &mut s.head_partial,
             &mut s.head_masks,
         );
-        self.scratch = s;
+        self.give_back(s);
         Ok(reduced)
     }
 
     /// The AR layers' cross-attention keys and values of one row of ids, each (layers, 1, heads, T, head_dim).
-    pub fn cross(&mut self, ids: &[i64]) -> Result<(Vec<f32>, Vec<f32>)> {
+    pub fn cross(&self, ids: &[i64]) -> Result<(Vec<f32>, Vec<f32>)> {
         anyhow::ensure!(
             matches!(self.output, Output::ArCross { .. }),
             "this encoder's output is {}, not the AR layers' keys and values",
@@ -1579,13 +1580,28 @@ impl NativeEncoder {
                 }
             }
         }
-        self.scratch = s;
+        self.give_back(s);
         Ok((ks, vs))
+    }
+
+    fn spare_scratch(&self) -> Scratch {
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop()
+            .unwrap_or_default()
+    }
+
+    fn give_back(&self, s: Scratch) {
+        self.scratch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(s);
     }
 
     /// The encoder's frames (T, hidden) in `s.x`, and each frame's segment in `s.seg` (1 after the row's first [SEP];
     /// a row without one counts from its first frame).
-    fn encode(&mut self, ids: &[i64]) -> Result<Scratch> {
+    fn encode(&self, ids: &[i64]) -> Result<Scratch> {
         let c = &self.config;
         let (t, d) = (ids.len(), c.hidden);
         anyhow::ensure!(
@@ -1598,7 +1614,7 @@ impl NativeEncoder {
             "an id out of the vocabulary ({} tokens)",
             c.vocab
         );
-        let mut s = std::mem::take(&mut self.scratch);
+        let mut s = self.spare_scratch();
         let isa = self.isa;
         let sep = ids
             .iter()
