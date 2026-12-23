@@ -921,8 +921,8 @@ mod tests {
         std::fs::write(&tmp, key).unwrap();
         let file = hold(1);
         assert!(std::fs::rename(&tmp, &path).is_err());
-        let held = let_go(file, 15);
-        unless_in_use(|| std::fs::rename(&tmp, &path)).unwrap();
+        let held = let_go(file, 150);
+        tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)).unwrap();
         held.join().unwrap();
         assert_eq!(read_key(&path).unwrap().as_deref(), Some(key));
         let _ = std::fs::remove_dir_all(&dir);
@@ -997,12 +997,17 @@ pub fn pipe_dir() -> Option<PathBuf> {
 
 const IN_USE_TRIES: u32 = 12;
 const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+const PLACE_TRIES: u32 = 100;
 
-fn unless_in_use<T>(mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+fn unless_in_use<T>(act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    tried(IN_USE_TRIES, act)
+}
+
+fn tried<T>(times: u32, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     const ACCESS_DENIED: i32 = 5;
     const SHARING_VIOLATION: i32 = 32;
     const LOCK_VIOLATION: i32 = 33;
-    for _ in 1..IN_USE_TRIES {
+    for _ in 1..times {
         match act() {
             Err(e)
                 if matches!(
@@ -1041,7 +1046,7 @@ pub fn login_key(user_sid: &str, create: bool) -> io::Result<String> {
     let placed = match std::fs::hard_link(&tmp, &path) {
         Ok(()) => Ok(()),
         Err(_) => match read_key(&path) {
-            Ok(None) => unless_in_use(|| std::fs::rename(&tmp, &path)),
+            Ok(None) => tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)),
             Ok(Some(_)) => Ok(()),
             Err(e) => Err(e),
         },
@@ -1157,7 +1162,7 @@ pub fn write_proof(pipe_name: &str, user_sid: &str) -> io::Result<PathBuf> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     write_for_app_containers(&tmp, std::process::id().to_string().as_bytes(), user_sid)?;
-    if let Err(e) = unless_in_use(|| std::fs::rename(&tmp, &path)) {
+    if let Err(e) = tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
