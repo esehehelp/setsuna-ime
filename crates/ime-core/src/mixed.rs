@@ -395,6 +395,14 @@ const PARTICLES: &[&str] = &[
     "rano", "rani", "raha", "rato", "ramo",
 ];
 
+const PARTICLES_AFTER_A_LETTER: &[&str] = &[
+    "ga", "wo", "de", "no", "ni", "ha", "to", "mo", "he", "ka", "da", "ya", "kara", "yori", "made",
+    "tte",
+];
+const NO_LABEL: &str = "IOU";
+const ENGLISH_NOT_A_LABEL: u32 = 50;
+const ENGLISH_MAY_FOLLOW: u64 = 120;
+
 /// The forms of する a Latin word goes on with (DLして, OKした, DLする),
 /// two kana or more: し, さ, せ alone would read too much as one (these:
 /// the + せ).
@@ -614,7 +622,73 @@ impl MixedModel {
         } else {
             self.english_before_a_space(typed, before, lexicon, spans)
         };
-        self.letters_as_typed(typed, before, fin, spans)
+        let spans = self.letters_as_typed(typed, before, fin, spans);
+        self.letter_and_a_particle(typed, before, fin, spans)
+    }
+
+    fn letter_and_a_particle(
+        &self,
+        typed: &str,
+        before: Option<&str>,
+        fin: bool,
+        mut spans: Vec<Span>,
+    ) -> Vec<Span> {
+        let Some(&last) = spans.last() else {
+            return spans;
+        };
+        let chars: Vec<char> = typed.chars().collect();
+        let end = chars
+            .iter()
+            .rposition(|c| !is_sentence_punct(*c))
+            .map_or(0, |i| i + 1);
+        let marks = chars.len() - end;
+        let ends = if marks > 0 && last.start >= end {
+            spans.iter().rposition(|s| s.end == end)
+        } else {
+            Some(spans.len() - 1)
+        };
+        let word = ends.map(|i| i - usize::from(i > 0 && spans[i].lang == Lang::Ja));
+        let Some((at, span)) = word.map(|i| (i, spans[i])) else {
+            return spans;
+        };
+        let opens = match span.start.checked_sub(1) {
+            Some(i) => at > 0 && spans[at - 1].lang == Lang::Ja && chars[i] != ' ',
+            None => before
+                .and_then(|b| b.chars().next_back())
+                .is_none_or(|c| !c.is_ascii() || c == '\n'),
+        };
+        if marks > 1
+            || span.lang != Lang::En
+            || !opens
+            || span.start >= end
+            || !chars[span.start].is_ascii_uppercase()
+            || NO_LABEL.contains(chars[span.start])
+        {
+            return spans;
+        }
+        let said: String = chars[span.start + 1..end].iter().collect();
+        if !PARTICLES_AFTER_A_LETTER.contains(&said.as_str()) {
+            return spans;
+        }
+        let word = format!("{}{said}", chars[span.start].to_ascii_lowercase());
+        let (ja, en) = self.tables.word(&word).unwrap_or_default();
+        let (ja_from, en_from) = self.tables.prefix_counts(&word);
+        let begins = (ja_from + en_from).saturating_sub(u64::from(ja) + u64::from(en));
+        if en >= ENGLISH_NOT_A_LABEL || !fin && marks == 0 && begins >= ENGLISH_MAY_FOLLOW {
+            return spans;
+        }
+        spans.truncate(at);
+        spans.push(Span {
+            lang: Lang::En,
+            start: span.start,
+            end: span.start + 1,
+        });
+        spans.push(Span {
+            lang: Lang::Ja,
+            start: span.start + 1,
+            end: chars.len(),
+        });
+        spans
     }
 
     fn english_before_a_space(
@@ -3666,7 +3740,7 @@ pub(crate) mod tests {
         model_with("")
     }
 
-    fn model_with(more: &str) -> MixedModel {
+    pub(crate) fn model_with(more: &str) -> MixedModel {
         let readings = [
             "きょうはいいてんきですね",
             "あしたまでにきてください",
@@ -3727,6 +3801,30 @@ pub(crate) mod tests {
         ] {
             assert_eq!(shown(&m, typed, None), want, "{typed}");
         }
+    }
+
+    #[test]
+    fn a_capital_and_a_particle_at_the_end_are_no_word() {
+        let m = model_with("the\t500\t800\nanimation\t300\t300\nthema\t5\t5\n");
+        let read = |typed: &str, before: Option<&str>, fin: bool| {
+            let (chars, spans) = m.cased(typed, before, fin, Casing::default());
+            let (text, pending) = render_parts(&chars, &spans, fin, &HashMap::new());
+            text + &pending
+        };
+        for (typed, before, want) in [
+            ("Ade", None, "Aで"),
+            ("Bga", Some("どちら？"), "Bが"),
+            ("kaigiAni", None, "かいぎAに"),
+            ("Amade", None, "Aまで"),
+            ("Aha?", None, "Aは？"),
+            ("The", None, "The"),
+            ("Ito", None, "Ito"),
+            ("Ade", Some("Hello "), "Ade"),
+        ] {
+            assert_eq!(read(typed, before, true), want, "{typed}");
+        }
+        assert_eq!(read("Ani", None, false), "Ani");
+        assert_eq!(read("Bni", None, false), "Bに");
     }
 
     #[test]

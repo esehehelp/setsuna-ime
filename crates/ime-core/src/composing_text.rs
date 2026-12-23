@@ -1131,6 +1131,13 @@ impl ComposingText {
         read(self.convert(&self.raw, true)) != read(self.convert(&self.raw, false))
     }
 
+    pub(crate) fn ends_in_a_shifted_word(&self) -> bool {
+        let word = self.raw.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        self.mixed.is_some()
+            && word.ends_with(|c: char| c.is_ascii_uppercase())
+            && (1..=4).contains(&(self.raw.len() - word.len()))
+    }
+
     /// Commit flushes a pending raw `n` as ん, appends any other pending
     /// partial romaji verbatim, then resets.
     pub fn commit(&mut self) -> String {

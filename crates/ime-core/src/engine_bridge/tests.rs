@@ -994,6 +994,41 @@ fn a_pause_on_a_final_n_shows_the_conversion_enter_commits() {
 }
 
 #[test]
+fn a_pause_on_a_capital_and_a_particle_shows_the_particle() {
+    let typed = || {
+        let (mut bridge, mock) = bridge_with_mock();
+        let model = crate::mixed::tests::model_with("animation\t300\t300\n");
+        bridge.set_mixed(
+            Some(std::sync::Arc::new(model)),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing::default(),
+        );
+        bridge.cfg.live_conversion = true;
+        type_str(&mut bridge, "kaigi");
+        bridge.handle_shifted_alpha('A');
+        type_str(&mut bridge, "ni");
+        mock.set_result("かいぎAni", &["会議Ani"]);
+        bridge.apply_async_result();
+        (bridge, mock)
+    };
+    let (mut bridge, _mock) = typed();
+    assert_eq!(bridge.live_preedit(), "会議Ani");
+    assert_eq!(pause(&mut bridge).as_deref(), Some("会議Aに"));
+    let out = bridge.handle_char('m');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("会議Anim"));
+
+    let (mut bridge, _mock) = typed();
+    pause(&mut bridge);
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("会議A"));
+    assert_eq!(bridge.composing.live_reading(), "かいぎA");
+
+    let (mut bridge, _mock) = typed();
+    bridge.handle_backspace();
+    assert_eq!(bridge.composing.live_reading(), "かいぎAn");
+}
+
+#[test]
 fn a_pause_on_an_n_that_ends_no_word_leaves_it_as_typed() {
     let table = "今日\tきょう\t6.0\tnoun\nは\tは\t2.0\tpart\n共犯\tきょうはん\t14.0\tnoun\n\
                  カイゼ\tかいぜ\t18.0\tnoun\n改善\tかいぜん\t8.0\tnoun\n";

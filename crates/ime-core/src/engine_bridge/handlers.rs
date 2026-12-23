@@ -502,7 +502,13 @@ impl EngineBridge {
                 }
             }
             Phase::Composing { .. } => {
+                let letters = self.letters_of_the_particle_shown();
                 self.take_done();
+                for _ in 1..letters {
+                    if self.backspace_shown().is_none() {
+                        self.composing.delete_left();
+                    }
+                }
                 if let Some(out) = self.backspace_shown() {
                     return out;
                 }

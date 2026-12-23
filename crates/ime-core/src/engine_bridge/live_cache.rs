@@ -26,7 +26,9 @@ impl EngineBridge {
         // the input changed or is converted: the kana Escape showed go
         self.comp.kana_shown = false;
         self.comp.done_shown = None;
-        self.comp.done_due = (!force && !self.composing.pending_romaji().is_empty()).then(|| {
+        let unsure =
+            !self.composing.pending_romaji().is_empty() || self.composing.ends_in_a_shifted_word();
+        self.comp.done_due = (!force && unsure).then(|| {
             Instant::now()
                 + if self.composing.n_pending() {
                     N_DONE_AFTER
@@ -445,6 +447,7 @@ impl EngineBridge {
         let done = if self.composing.reads_otherwise_when_done() {
             Some(self.composing.clone().commit())
                 .filter(|t| !t.chars().any(crate::reading_align::is_kana))
+                .or_else(|| self.letter_and_its_particle())
         } else if self.composing.n_pending()
             && self.comp.list_reading == self.composing.live_reading()
         {
@@ -457,6 +460,36 @@ impl EngineBridge {
         };
         self.comp.done_shown = Some((self.composing.raw().to_string(), done.clone()));
         vec![Action::UpdatePreedit { text: done }]
+    }
+
+    fn letter_and_its_particle(&self) -> Option<String> {
+        let typed = self.composing.live_reading();
+        let done = self.composing.clone().commit();
+        let same = typed
+            .chars()
+            .zip(done.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        let letter = typed[..same].ends_with(|c: char| c.is_ascii_uppercase());
+        let particle =
+            !done[same..].is_empty() && done[same..].chars().all(|c| matches!(c, 'ぁ'..='ん'));
+        let shown = self.live_preedit();
+        let left = shown.strip_suffix(&typed[same..])?;
+        (letter && particle).then(|| format!("{left}{}", &done[same..]))
+    }
+
+    pub(super) fn letters_of_the_particle_shown(&self) -> usize {
+        let kana = |t: &str| t.ends_with(|c| matches!(c, 'ぁ'..='ん'));
+        let typed = self.composing.live_reading();
+        if !self.done_shown().is_some_and(kana) || kana(&typed) {
+            return 0;
+        }
+        let vowel = |c: &char| "aiueo".contains(*c);
+        let consonants = typed.chars().rev().skip(1);
+        1 + consonants
+            .take_while(|c| c.is_ascii_lowercase() && !vowel(c))
+            .count()
     }
 
     fn n_ends_a_word(&self) -> bool {
