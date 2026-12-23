@@ -276,9 +276,17 @@ fn has_script_flip(text: &str) -> bool {
     let hira = |c: char| matches!(c, '\u{3041}'..='\u{3096}');
     let kata = |c: char| matches!(c, '\u{30A1}'..='\u{30FA}' | 'ー');
     let chars: Vec<char> = text.chars().collect();
-    chars.windows(3).any(|w| {
-        let (p, c, n) = (w[0], w[1], w[2]);
-        (hira(c) && kata(p) && kata(n) && !"をがにはのでとへもやか".contains(c))
+    let sounded = |i: usize| {
+        let before = chars[..=i].iter().rev().find(|&&c| c != 'ー');
+        before.copied().filter(|&c| hira(c)).unwrap_or(chars[i])
+    };
+    (2..chars.len()).any(|i| {
+        let (p, c, n) = (sounded(i - 2), chars[i - 1], chars[i]);
+        let between_words = "ないる".contains(c)
+            && i >= 3
+            && kata(chars[i - 3])
+            && chars.get(i + 1).is_some_and(|&c| kata(c));
+        (hira(c) && kata(p) && kata(n) && !between_words && !"をがにはのでとへもやか".contains(c))
             || (kata(c) && c != 'ー' && hira(p) && hira(n))
     })
 }
@@ -1197,6 +1205,35 @@ mod tests {
                 "コーヒー",
             ])
         );
+    }
+
+    #[test]
+    fn a_long_mark_is_of_the_script_of_the_kana_before_it() {
+        let kept = |c: &str| !drop_script_flips(vec![c.to_string()]).is_empty();
+        for c in [
+            "よーしリリース準備するぞ",
+            "うーんモジュールの依存",
+            "さーてリリースする",
+            "そーゆーコード",
+            "らーめんセット",
+            "データとデータ",
+            "シンプルなコサイン類似度",
+            "ヤバいバグ",
+            "バグるケース",
+        ] {
+            assert!(kept(c), "{c}");
+        }
+        for c in [
+            "よーシやるぞ",
+            "スーぱーマーケット",
+            "データきセット",
+            "デーたベース",
+            "デるタ",
+            "ハなシタ",
+            "コンなト",
+        ] {
+            assert!(!kept(c), "{c}");
+        }
     }
 
     fn one(reading: &str, cand: &str, w: SymbolWidth) -> String {

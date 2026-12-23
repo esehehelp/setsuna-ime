@@ -62,6 +62,13 @@ fn repaired(
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
 }
 
+pub(super) fn casual_ends(reading: &str) -> usize {
+    reading
+        .match_indices("っす")
+        .filter(|&(i, _)| !reading[..i].ends_with(['ま', 'で']))
+        .count()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Order {
     Quick,
@@ -103,6 +110,7 @@ pub(super) fn order_candidates_with(
     let corrected: Option<Vec<char>> = result
         .corrected_reading
         .as_ref()
+        .filter(|r| casual_ends(r) >= casual_ends(&result.reading))
         .map(|r| r.nfkc().collect());
     let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| {
         let c = &result.candidates[i];
@@ -391,7 +399,8 @@ impl EngineBridge {
         ) else {
             return false;
         };
-        kana.kana_cost(&result.reading) - kana.kana_cost(fixed) >= SLIP_GAP
+        casual_ends(&result.reading) <= casual_ends(fixed)
+            && kana.kana_cost(&result.reading) - kana.kana_cost(fixed) >= SLIP_GAP
     }
 
     /// Whether the lexicon's costs would change the order of a result: a

@@ -5832,3 +5832,19 @@ fn an_english_words_other_cases_are_offered_learned_and_hidden() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_casual_ending_typed_as_it_is_said_is_no_slip() {
+    use super::ranking::casual_ends;
+    for (typed, fixed, casual) in [
+        ("だめっす", "だめです", true),
+        ("ないっすね", "ないですね", true),
+        ("おつかれっす", "おつかれす", true),
+        ("ありまっす", "あります", false),
+        ("そうでっす", "そうです", false),
+        ("いいっすよぬ", "いいっすよね", false),
+        ("じかんがたりません", "じかんがありません", false),
+    ] {
+        assert_eq!(casual_ends(typed) > casual_ends(fixed), casual, "{typed}");
+    }
+}
