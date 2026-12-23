@@ -35,6 +35,9 @@ const NEAR_TOP: f32 = 2.0;
 
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
+const KATAKANA_OVER: f32 = 3.5;
+const KATAKANA_WORTH: f32 = 0.4;
+const KATAKANA_WITHIN: f32 = 6.0;
 const SLIP_GAP: f64 = 8.0;
 const SLIP_WORTH: f32 = 5.0;
 
@@ -60,6 +63,54 @@ fn repaired(
         .filter(|&i| i != top && i < model.len() && at_top - model[i] <= BROKEN_WITHIN)
         .filter(|&i| costs[i].is_some_and(|c| dear - c >= BROKEN_GAP))
         .filter(|&i| !crate::postprocess::flips_script(&candidates[i]))
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
+fn in_katakana(text: &str) -> bool {
+    let mut run = 0;
+    text.chars().any(|c| {
+        run = match c {
+            'ァ'..='ヺ' => run + 1,
+            'ー' if run > 0 => run + 1,
+            _ => 0,
+        };
+        run >= 2
+    })
+}
+
+fn kanji_in(text: &str) -> usize {
+    text.chars()
+        .filter(|&c| crate::reading_align::is_kanji(c))
+        .count()
+}
+
+fn kanji_for_katakana(candidates: &[String], top: usize, i: usize, model: &[f32]) -> bool {
+    i != top
+        && model[top] - model[i] <= KATAKANA_WITHIN
+        && !in_katakana(&candidates[i])
+        && kanji_in(&candidates[i]) > kanji_in(&candidates[top])
+}
+
+fn needless_katakana(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
+    let dear = costs.get(top).copied().flatten()?;
+    if top >= model.len() || !in_katakana(&candidates[top]) {
+        return None;
+    }
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i < model.len() && kanji_for_katakana(candidates, top, i, model))
+        .filter(|&i| {
+            costs[i].is_some_and(|c| {
+                dear - c >= KATAKANA_OVER && model[top] - model[i] <= KATAKANA_WORTH * (dear - c)
+            })
+        })
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
 }
 
@@ -169,14 +220,21 @@ pub(super) fn order_candidates_with(
         order.len() > 1,
     ) {
         let top = order[0];
-        let near = |i: usize| result.scores[top] - result.scores[i] <= BROKEN_WITHIN;
+        let katakana = in_katakana(&result.candidates[top]);
+        let near = |i: usize| {
+            result.scores[top] - result.scores[i] <= BROKEN_WITHIN
+                || katakana && kanji_for_katakana(&result.candidates, top, i, &result.scores)
+        };
         if order[1..].iter().any(|&i| near(i)) {
             let mut costs: Vec<Option<f32>> = vec![None; n];
             let alike = alike(lex, &result.candidates, top);
             for &i in order.iter().filter(|&&i| i == top || near(i) && alike[i]) {
                 costs[i] = judge(lex, &result.candidates[i]).map(|(c, _, _)| c);
             }
-            if let Some(t) = repaired(&result.candidates, top, &order, &costs, &result.scores) {
+            let (list, scored) = (&result.candidates, &result.scores);
+            if let Some(t) = repaired(list, top, &order, &costs, scored)
+                .or_else(|| needless_katakana(list, top, &order, &costs, scored))
+            {
                 order.retain(|&i| i != t);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
                 order.insert(0, t);
@@ -306,8 +364,12 @@ pub(super) fn order_candidates_with(
                     .zip(&alike)
                     .map(|(c, &a)| c.filter(|_| a))
                     .collect();
+                let (list, scored) = (&result.candidates, &result.scores);
                 (mend != Mend::Never)
-                    .then(|| repaired(&result.candidates, t, &order, &costs, &result.scores))
+                    .then(|| {
+                        repaired(list, t, &order, &costs, scored)
+                            .or_else(|| needless_katakana(list, t, &order, &costs, scored))
+                    })
                     .flatten()
                     .unwrap_or(t)
             });

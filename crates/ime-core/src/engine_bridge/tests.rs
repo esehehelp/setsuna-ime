@@ -1962,6 +1962,41 @@ fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_bette
 }
 
 #[test]
+fn katakana_the_lexicon_finds_needless_gives_way_to_kanji() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "出る\tでる\t6.0\tverb\nデル\tでる\t12.0\tnoun\nな\tな\t4.0\tpart\nナ\tな\t9.0\tnoun\n\
+         まし\tまし\t6.0\tadj\nマシ\tまし\t12.0\tadj\n方\tほう\t5.0\tnoun\nが\tが\t3.0\tpart\n\
+         鹿\tしか\t12.0\tnoun\nシカ\tしか\t10.0\tnoun\n",
+    );
+    let first = |reading: &str, list: &[(&str, f32)], order: Order, mend: Mend| {
+        let mut r = EngineResult {
+            reading: reading.into(),
+            candidates: list.iter().map(|(c, _)| c.to_string()).collect(),
+            scores: list.iter().map(|&(_, s)| s).collect(),
+            ..Default::default()
+        };
+        order_candidates_with(Some(&lex), &mut r, order, mend);
+        r.candidates.remove(0)
+    };
+    for order in [Order::Quick, Order::Whole] {
+        let slip = |reading: &str, list: &[(&str, f32)]| first(reading, list, order, Mend::Slip);
+        let deruna = [("デルナ", -1.0), ("でるな", -1.8), ("出るな", -3.4)];
+        assert_eq!(slip("でるな", &deruna), "出るな", "{order:?}");
+        assert_eq!(first("でるな", &deruna, order, Mend::Never), "デルナ");
+        assert_eq!(
+            slip("でるな", &[("デルナ", -0.1), ("出るな", -5.9)]),
+            "デルナ"
+        );
+        assert_eq!(
+            slip("ほうがまし", &[("方がマシ", -1.0), ("方がまし", -1.6)]),
+            "方がマシ"
+        );
+        assert_eq!(slip("しか", &[("シカ", -1.0), ("鹿", -1.1)]), "シカ");
+    }
+}
+
+#[test]
 fn a_reading_put_right_takes_the_first_place_only_from_a_slip_of_the_keys() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let table =
