@@ -281,6 +281,7 @@ struct LexiconCostCache {
 const LEFTOVER_WORD: u32 = 200;
 const WORD_BEGUN: usize = 3;
 const LEFTOVER_LONG_WORD: u32 = 20;
+const LETTER_NUMBER_WORD: u32 = 10;
 const FILE_ENGLISH: u32 = 20;
 const NOUN_WITHIN: f32 = 1.5;
 const DOMAINS: &[&str] = &[
@@ -290,6 +291,23 @@ const FILES: &[&str] = &[
     "txt", "md", "csv", "tsv", "pdf", "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg",
     "gif", "svg", "webp", "bmp", "zip", "mp3", "mp4", "mov", "wav", "html", "htm", "css", "js",
     "json", "xml", "yml", "yaml", "toml", "log", "lnk", "exe", "dll", "psd",
+];
+const DOT_FILES: &[&str] = &[
+    "env",
+    "gitignore",
+    "gitattributes",
+    "gitmodules",
+    "gitkeep",
+    "dockerignore",
+    "bashrc",
+    "zshrc",
+    "vimrc",
+    "npmrc",
+    "nvmrc",
+    "editorconfig",
+    "eslintrc",
+    "prettierrc",
+    "venv",
 ];
 const ROMAJI_ENGLISH: u32 = 7;
 const ROMAJI_COMPOUND: u32 = 20;
@@ -615,6 +633,15 @@ impl MixedModel {
         }
         let chars: Vec<char> = typed.chars().collect();
         let mut ranges = expressions(&chars, &spans);
+        for i in 0..chars.len() {
+            if in_english(&spans, i) {
+                continue;
+            }
+            let end = self.letter_and_number(&chars, i).or(dot_file(&chars, i));
+            if let Some(end) = end.filter(|&e| !ranges.iter().any(|r| r.0 < e && i < r.1)) {
+                ranges.push((i, end));
+            }
+        }
         for s in spans.iter().filter(|s| s.lang == Lang::Ja) {
             let mut at = s.start;
             while at < s.end {
@@ -641,6 +668,30 @@ impl MixedModel {
         }
         ranges.sort_unstable();
         protect_ranges(&ranges, spans)
+    }
+
+    fn letter_and_number(&self, chars: &[char], at: usize) -> Option<usize> {
+        let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+        let opens = at == 0 || !chars[at - 1].is_alphanumeric() && !"-'".contains(chars[at - 1]);
+        if !opens || !chars[at].is_ascii_lowercase() || !digit(at + 1) {
+            return None;
+        }
+        let number = (at + 1..chars.len())
+            .find(|&i| !digit(i))
+            .unwrap_or(chars.len());
+        let run = (number..chars.len())
+            .find(|&i| !chars[i].is_ascii_lowercase() && !digit(i))
+            .unwrap_or(chars.len());
+        (number + 1..=run)
+            .rev()
+            .filter(|_| "aiueo".contains(chars[at]))
+            .find(|&end| {
+                let word: String = chars[at..end].iter().collect();
+                self.tables
+                    .word(&word)
+                    .is_some_and(|(ja, en)| ja.max(en) >= LETTER_NUMBER_WORD)
+            })
+            .or(Some(number))
     }
 
     fn word_with_a_leftover(&self, run: &[char], done: bool) -> Option<usize> {
@@ -2369,6 +2420,27 @@ fn whole_kana(word: &[char]) -> Option<String> {
     (!kana.is_empty()).then_some(kana)
 }
 
+fn dot_file(chars: &[char], dot: usize) -> Option<usize> {
+    if chars[dot] != '.'
+        || dot > 0 && !(chars[dot - 1] == ' ' || chars[dot - 1].is_ascii_lowercase())
+    {
+        return None;
+    }
+    let run = (dot + 1..chars.len())
+        .find(|&i| !chars[i].is_ascii_lowercase())
+        .unwrap_or(chars.len());
+    DOT_FILES
+        .iter()
+        .filter(|name| {
+            let end = dot + 1 + name.len();
+            end <= run
+                && name.chars().eq(chars[dot + 1..end].iter().copied())
+                && leftover(&chars[end..run], run < chars.len()).is_none()
+        })
+        .map(|name| dot + 1 + name.len())
+        .max()
+}
+
 fn leftover(run: &[char], done: bool) -> Option<usize> {
     romaji_units(run, done)
         .iter()
@@ -3381,6 +3453,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_letter_before_a_number_and_a_dot_file_stay_as_typed() {
+        let m = model_with("e2e\t18\t0\nenv\t195\t4\ngitignore\t25\t0\n");
+        for (typed, want) in [
+            ("a4saizu", "a4さいず"),
+            ("a1kara", "a1から"),
+            ("a4,b5", "a4、b5"),
+            ("(a4)", "（a4）"),
+            ("n3wo", "n3を"),
+            ("e2etesuto", "e2eてすと"),
+            ("s3niageru", "s3にあげる"),
+            ("kamia4", "かみあ4"),
+            ("hai4", "はい4"),
+            ("a-4", "あー4"),
+            (".env", ".env"),
+            (".envwo", ".envを"),
+            ("kono.envwo", "この.envを"),
+            (".gitignoreni", ".gitignoreに"),
+            (".tugini", "。つぎに"),
+            (".enwo", "。えんを"),
+            ("a", "あ"),
+        ] {
+            for fin in [true, false] {
+                let spans = m.segment(typed, None, fin);
+                assert_eq!(render(typed, &spans, true), want, "{typed} {fin}");
+            }
+        }
+    }
+
+    #[test]
     fn a_japanese_word_the_english_table_has_in_romaji_is_japanese() {
         let m = model_with(
             "takahashi\t103\t0\nokumura\t8\t2\nheroku\t289\t0\nsumomomomo\t3\t0\n\
@@ -3791,6 +3892,8 @@ pub(crate) mod tests {
         assert_eq!(cased(&m, "node.jsdeugokasu", None), "Node.jsでうごかす");
         assert_eq!(cased(&m, "githubnipush", None), "Githubにpush");
         assert_eq!(cased(&m, "sushitabetai", None), "すしたべたい");
+        assert_eq!(cased(&m, "a4nokami", None), "A4のかみ");
+        assert_eq!(cased(&m, "b5no", None), "B5の");
         assert_eq!(cased(&m, "shellnoscript", None), "shellのscript");
     }
 
