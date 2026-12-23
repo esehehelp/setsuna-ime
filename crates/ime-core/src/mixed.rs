@@ -294,9 +294,15 @@ const WORD_BEGUN: usize = 3;
 const WORDS_BEGUN: usize = 200;
 const LEFTOVER_LONG_WORD: u32 = 20;
 const INNER_LONG_WORD: u32 = 60;
+const LONG_WORD: usize = 5;
 const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい"];
 const NO_WORD: f32 = 13.5;
 const DEAR_IN_KANA: f64 = 10.0;
+const NONSENSE_IN_KANA: f64 = 15.0;
+const ENGLISH_LIKE_ROMAJI: &[&str] = &[
+    "animate", "automate", "datetime", "iterate", "memoize", "metadata", "mutate", "rebase",
+    "refuse", "rename", "rerun", "resume", "revoke", "rotate", "separate", "tokenize",
+];
 const BEFORE_OK: &[&str] = &["て", "で", "は", "も", "なら", "まあ", "とりあえず"];
 const AFTER_OK: &[&str] = &[
     "ka", "kana", "kanaa", "kane", "kamo", "kamone", "kadouka", "kara", "karane",
@@ -1406,10 +1412,30 @@ impl MixedModel {
                         continue;
                     }
                     let word: String = chars[a..b].iter().map(|c| c.to_ascii_lowercase()).collect();
-                    let Some(freq) = self.known(&word).filter(|&f| f >= p.kana_word_floor) else {
-                        continue;
-                    };
+                    let freq = self.known(&word).filter(|&f| f >= p.kana_word_floor);
                     let (ka, kb) = (at[i], at[j]);
+                    let stands = |as_ja: f64| {
+                        let before: String = kana[..ka].iter().collect();
+                        let opens = if ka == 0 {
+                            a == 0 || !chars[a - 1].is_ascii_alphanumeric()
+                        } else {
+                            BEFORE_A_NOUN.iter().any(|b| before.ends_with(b))
+                                || b - a >= LONG_WORD
+                                    && WORD_AFTER.iter().any(|b| before.ends_with(b))
+                        };
+                        let rest: String = chars[b..span.end].iter().collect();
+                        let read: String = kana[kb..].iter().take(2).collect();
+                        let particle = PARTICLES.iter().any(|p| rest.starts_with(p));
+                        let dear = if particle && freq.is_some() {
+                            DEAR_IN_KANA
+                        } else {
+                            NONSENSE_IN_KANA
+                        };
+                        opens && as_ja >= dear && (particle || SURU.contains(&read.as_str()))
+                    };
+                    if freq.is_none() && !(self.is_english_like_romaji(&word) && stands(f64::MAX)) {
+                        continue;
+                    }
                     // its kana as the word alone spells them: not a doubled
                     // consonant's first letter after it (`bit` of `bitto`)
                     let alone = romaji_units(&chars[a..b], true);
@@ -1467,30 +1493,31 @@ impl MixedModel {
                     let as_ja = self.lexicon_cost(lexicon, &all)
                         - self.lexicon_cost(lexicon, &left)
                         - self.lexicon_cost(lexicon, &right);
-                    let mut by = match own_n {
-                        Some(_) => 0.0,
-                        None => as_ja + freq.ln() - p.kana_word,
+                    let mut by = match (own_n, freq) {
+                        (None, Some(freq)) => as_ja + freq.ln() - p.kana_word,
+                        _ => 0.0,
                     };
                     if by <= 0.0
-                        && as_ja >= DEAR_IN_KANA
+                        && stands(as_ja)
                         && self.is_no_word_in_kana(lexicon, &word, &spelled, &right)
                     {
-                        let before: String = kana[..ka].iter().collect();
-                        let opens = if ka == 0 {
-                            a == 0 || !chars[a - 1].is_ascii_alphanumeric()
-                        } else {
-                            BEFORE_A_NOUN.iter().any(|b| before.ends_with(b))
-                        };
-                        let rest: String = chars[b..span.end].iter().collect();
-                        if opens && PARTICLES.iter().any(|p| rest.starts_with(p)) {
-                            by = f64::MIN_POSITIVE;
-                        }
+                        by = f64::MIN_POSITIVE;
                     }
                     if by > 0.0 {
                         flips.push((by, a, b));
                     }
                 }
             }
+            let whole: Vec<(usize, usize)> = flips
+                .iter()
+                .filter(|&&(by, _, _)| by == f64::MIN_POSITIVE)
+                .map(|&(_, a, b)| (a, b))
+                .collect();
+            flips.retain(|&(_, a, b)| {
+                !whole
+                    .iter()
+                    .any(|&(x, y)| x <= a && b <= y && (x, y) != (a, b))
+            });
             // the words by the most first, none over another
             flips.sort_by(|x, y| y.0.total_cmp(&x.0));
             let mut taken: Vec<(usize, usize)> = Vec::new();
@@ -1527,9 +1554,14 @@ impl MixedModel {
         out
     }
 
+    fn is_english_like_romaji(&self, word: &str) -> bool {
+        ENGLISH_LIKE_ROMAJI.contains(&word)
+            || word.len() >= 4 && self.romaji_names.contains_key(word)
+    }
+
     fn is_no_word_in_kana(&self, lexicon: &Lexicon, word: &str, kana: &str, right: &str) -> bool {
         let seen = self.tables.word(word).map_or(0, |(ja, en)| ja + en);
-        if seen < LEFTOVER_WORD {
+        if seen < LEFTOVER_WORD && !self.is_english_like_romaji(word) {
             return false;
         }
         let words = lexicon.words(kana, 1);
@@ -4326,6 +4358,36 @@ pub(crate) mod tests {
             ("totonoewo", "ととのえを"),
             ("sitemo", "しても"),
             ("monni", "もんい"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_rare_english_word_that_is_nonsense_in_kana_is_english() {
+        let mut m = model_with(
+            "rename\t30\t10\nname\t3000\t2000\nbase\t2000\t2000\nrebase\t9\t1\n\
+             remote\t800\t300\ngemini\t20\t10\nmini\t900\t200\nsonoma\t30\t10\n\
+             windows\t2000000\t1000000\n",
+        );
+        m.add_names("Gemini\t5\nSonoma\t5\n");
+        let lexicon = Lexicon::from_table(
+            "し\tし\t4.0\tverb\nて\tて\t2.0\tpart\nた\tた\t2.0\taux\n\
+             を\tを\t3.4\tpart\nは\tは\t3.0\tpart\nに\tに\t3.2\tpart\n\
+             で\tで\t3.0\tpart\nこの\tこの\t6.0\tother\nその\tその\t6.0\tother\n\
+             ま\tま\t9.0\tnoun\nまし\tまし\t6.0\taux\nミニ\tみに\t12.0\tnoun\n\
+             滑\tなめ\t12.0\tnoun\n下\tげ\t11.0\tnoun\n",
+        );
+        for (typed, want) in [
+            ("renamesite", "renameして"),
+            ("konorenamewo", "このrenameを"),
+            ("sorewogeminiha", "それをgeminiは"),
+            ("rebasesite", "rebaseして"),
+            ("geminiha", "geminiは"),
+            ("geminisite", "geminiして"),
+            ("sonomasite", "そのまして"),
+            ("minisite", "みにして"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");

@@ -600,6 +600,17 @@ const ILLNESS: [&str; 30] = [
     "カゼ",
 ];
 
+const GOING_ON: &[&str] = &[
+    "じゃあ",
+    "それで",
+    "これで",
+    "こっちで",
+    "そっちで",
+    "次は",
+    "まま",
+    "全部",
+];
+
 pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let mends = reading.contains("なお");
     let Some(top) = candidates
@@ -617,7 +628,12 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
         |i: usize| !context.is_empty() && i == 0 && context.ends_with(['を', 'に', 'と', 'へ']);
     let begins = |i: usize| {
         let before = top[..i].chars().next_back();
+        let because = top[..i]
+            .strip_suffix("から")
+            .is_some_and(|b| b.ends_with(['る', 'う', 'く', 'す', 'い', 'た', 'だ']));
         before.is_none_or(|c| "。．、，！？!?…\n ".contains(c)) && !of(i)
+            || because
+            || GOING_ON.iter().any(|w| top[..i].ends_with(w))
     };
     let mut usual = String::with_capacity(top.len());
     let mut before = None;
@@ -630,9 +646,13 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
                 '直'
             }
             '勧' if begins(i)
-                && after
-                    .strip_prefix('め')
-                    .is_some_and(|rest| rest.starts_with(|c| "てたるよろらなま".contains(c))) =>
+                && after.strip_prefix('め').is_some_and(|rest| {
+                    rest.is_empty() && !context.ends_with('の')
+                        || rest.starts_with(|c| "てたるよろらなま".contains(c))
+                        || ["といて", "といた", "とく", "とこ"]
+                            .iter()
+                            .any(|t| rest.starts_with(t))
+                }) =>
             {
                 '進'
             }
@@ -2149,6 +2169,16 @@ mod tests {
             ("ぜんぶなおして", "", "全部治して", "全部直して"),
             ("すすめてくれ", "それでいいよ", "勧めてくれ", "進めてくれ"),
             ("ok。すすめてくれ", "", "ok。勧めてくれ", "ok。進めてくれ"),
+            ("じゃあすすめて", "", "じゃあ勧めて", "じゃあ進めて"),
+            ("つぎはすすめてくれ", "", "次は勧めてくれ", "次は進めてくれ"),
+            ("すすめといて", "", "勧めといて", "進めといて"),
+            ("じゃあすすめ", "", "じゃあ勧め", "じゃあ進め"),
+            (
+                "くるからすすめておいて",
+                "",
+                "くるから勧めておいて",
+                "くるから進めておいて",
+            ),
         ] {
             assert_eq!(first(reading, context, top), usual);
             let list = usual_verb_first(reading, context, vec![top.into(), usual.into()]);
@@ -2164,6 +2194,11 @@ mod tests {
             ("すすめてくれ", "この本を", "勧めてくれ"),
             ("ともだちにすすめて", "", "友達に勧めて"),
             ("すすめどおり", "", "勧めどおり"),
+            ("すすめというか", "", "勧めというか"),
+            ("すすめ", "学問の", "勧め"),
+            ("がくもんのすすめ", "", "学問の勧め"),
+            ("ともだちからすすめられた", "", "友達から勧められた"),
+            ("みせですすめていた", "", "店で勧めていた"),
             ("おすすめ", "", "お勧め"),
         ] {
             assert_eq!(first(reading, context, top), top);

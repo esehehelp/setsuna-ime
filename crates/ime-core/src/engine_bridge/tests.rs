@@ -6097,6 +6097,7 @@ fn what_a_rule_moved_down_is_not_kept_on_screen() {
     let (mut bridge, mock) = bridge_with_mock();
     bridge.cfg.end_hold = Duration::ZERO;
     bridge.cfg.start_hold = Duration::from_millis(300);
+    bridge.ctx.context = "作業の".into();
     type_str(&mut bridge, "susume");
     answer_scored(&mock, &["勧め", "進め"], &[-0.5, -0.9]);
     bridge.apply_async_result();
