@@ -308,7 +308,9 @@ impl EngineBridge {
         let best = *scores.get(top)?;
         list.iter()
             .find(|c| {
-                scores.get(*c).is_some_and(|s| best - s <= STEADY_WITHIN)
+                scores
+                    .get(*c)
+                    .is_some_and(|s| (0.0..=STEADY_WITHIN).contains(&(best - s)))
                     && keeps(c.as_str())
                     && kanji(c.as_str()) >= converted
             })

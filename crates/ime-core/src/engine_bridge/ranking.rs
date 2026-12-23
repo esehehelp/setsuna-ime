@@ -771,7 +771,7 @@ impl EngineBridge {
         let processed =
             crate::postprocess::hours_before_orders(reading, &self.ctx.context, processed);
         let processed =
-            crate::postprocess::ten_thousands_after_digits(reading, &self.ctx.context, processed);
+            crate::postprocess::counters_after_digits(reading, &self.ctx.context, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
@@ -810,6 +810,9 @@ impl EngineBridge {
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
+        if rerank {
+            arranged = crate::postprocess::usual_verb_first(reading, &self.ctx.context, arranged);
+        }
         if let Some(lex) = self.lexicon.as_ref().and_then(|l| l.get()) {
             arranged = crate::postprocess::drawn_out_in_hiragana(reading, arranged, |kana| {
                 lex.is_a_drawn_out_word(kana)

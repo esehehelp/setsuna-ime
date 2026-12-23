@@ -567,6 +567,86 @@ pub fn casual_end_in_hiragana(reading: &str, mut candidates: Vec<String>) -> Vec
     candidates
 }
 
+const ILLNESS: [&str; 30] = [
+    "病",
+    "邪",
+    "傷",
+    "怪我",
+    "熱",
+    "痛",
+    "薬",
+    "医",
+    "症",
+    "炎",
+    "喉",
+    "咳",
+    "腫",
+    "骨",
+    "肌",
+    "体調",
+    "早く治る",
+    "お大事",
+    "癌",
+    "鬱",
+    "虫歯",
+    "寝た",
+    "寝れば",
+    "院",
+    "患",
+    "療",
+    "けが",
+    "ケガ",
+    "かぜ",
+    "カゼ",
+];
+
+pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let mends = reading.contains("なお");
+    let Some(top) = candidates
+        .first()
+        .filter(|_| mends || reading.contains("すすめ"))
+    else {
+        return candidates;
+    };
+    let ill = || {
+        ILLNESS
+            .iter()
+            .any(|w| top.contains(w) || context.contains(w))
+    };
+    let of =
+        |i: usize| !context.is_empty() && i == 0 && context.ends_with(['を', 'に', 'と', 'へ']);
+    let begins = |i: usize| {
+        let before = top[..i].chars().next_back();
+        before.is_none_or(|c| "。．、，！？!?…\n ".contains(c)) && !of(i)
+    };
+    let mut usual = String::with_capacity(top.len());
+    let mut before = None;
+    for (i, c) in top.char_indices() {
+        let after = &top[i + c.len_utf8()..];
+        let verb = |ends: &str| after.starts_with(|c| ends.contains(c));
+        let compound = before.is_some_and(|b| "政明統自完根法退主湯全難不".contains(b));
+        usual.push(match c {
+            '治' if mends && !compound && verb("らりるれろっしすさせそ") && !ill() => {
+                '直'
+            }
+            '勧' if begins(i)
+                && after
+                    .strip_prefix('め')
+                    .is_some_and(|rest| rest.starts_with(|c| "てたるよろらなま".contains(c))) =>
+            {
+                '進'
+            }
+            _ => c,
+        });
+        before = Some(c);
+    }
+    if usual != *top {
+        candidates.retain(|c| *c != usual);
+        candidates.insert(0, usual);
+    }
+    candidates
+}
+
 pub fn drawn_out_in_hiragana(
     reading: &str,
     mut candidates: Vec<String>,
@@ -598,19 +678,17 @@ pub fn drawn_out_in_hiragana(
     candidates
 }
 
-pub fn ten_thousands_after_digits(
-    reading: &str,
-    context: &str,
-    candidates: Vec<String>,
-) -> Vec<String> {
+pub fn counters_after_digits(reading: &str, context: &str, candidates: Vec<String>) -> Vec<String> {
     let digit = |c: Option<char>| c.is_some_and(|c| to_half(c).is_ascii_digit());
     let counted = |text: &str, i: usize| {
         digit(text[..i].chars().next_back()) || i == 0 && digit(context.chars().next_back())
     };
-    if !reading
-        .match_indices("まん")
-        .any(|(i, _)| counted(reading, i))
-    {
+    let read = ["まん", "ふん"].iter().any(|kana| {
+        reading
+            .match_indices(kana)
+            .any(|(i, _)| counted(reading, i))
+    });
+    if !read {
         return candidates;
     }
     let said = |text: String| {
@@ -619,6 +697,7 @@ pub fn ten_thousands_after_digits(
             ("満点", "万点"),
             ("満天", "万点"),
             ("マンコ", "万個"),
+            ("糞", "分"),
         ];
         let mut text = text;
         for (from, to) in wrong {
@@ -2055,16 +2134,55 @@ mod tests {
     }
 
     #[test]
-    fn man_after_digits_is_ten_thousand() {
+    fn things_are_mended_and_work_goes_on_unless_the_text_says_otherwise() {
+        let first = |reading: &str, context: &str, top: &str| {
+            usual_verb_first(reading, context, vec![top.to_string()]).remove(0)
+        };
+        for (reading, context, top, usual) in [
+            ("なおった", "", "治った", "直った"),
+            (
+                "さいきどうしたらなおった",
+                "",
+                "再起動したら治った",
+                "再起動したら直った",
+            ),
+            ("ぜんぶなおして", "", "全部治して", "全部直して"),
+            ("すすめてくれ", "それでいいよ", "勧めてくれ", "進めてくれ"),
+            ("ok。すすめてくれ", "", "ok。勧めてくれ", "ok。進めてくれ"),
+        ] {
+            assert_eq!(first(reading, context, top), usual);
+            let list = usual_verb_first(reading, context, vec![top.into(), usual.into()]);
+            assert_eq!(list, [usual, top]);
+        }
+        for (reading, context, top) in [
+            ("かぜがなおった", "", "風邪が治った"),
+            ("なおった？", "病院に行ってきた。", "治った？"),
+            ("ねたらなおった", "", "寝たら治った"),
+            ("はやくなおるといいね", "", "早く治るといいね"),
+            ("なお、とうちする", "", "なお、統治する"),
+            ("せいじをなおす", "", "政治を直す"),
+            ("すすめてくれ", "この本を", "勧めてくれ"),
+            ("ともだちにすすめて", "", "友達に勧めて"),
+            ("すすめどおり", "", "勧めどおり"),
+            ("おすすめ", "", "お勧め"),
+        ] {
+            assert_eq!(first(reading, context, top), top);
+        }
+    }
+
+    #[test]
+    fn man_and_fun_after_digits_are_counters() {
         let listed = |reading: &str, context: &str, list: &[&str]| {
             let list = list.iter().map(|s| s.to_string()).collect();
-            ten_thousands_after_digits(reading, context, list)
+            counters_after_digits(reading, context, list)
         };
         assert_eq!(
             listed("100まんかい", "", &["100満開", "100万回", "100万階"]),
             ["100万回", "100万階"]
         );
         assert_eq!(listed("まんてん", "累計５", &["満点"]), ["万点"]);
+        assert_eq!(listed("ふんげんしゅ", "5", &["糞厳守"]), ["分厳守"]);
+        assert_eq!(listed("ふんだと", "5つ", &["糞だと"]), ["糞だと"]);
         assert_eq!(
             listed("3まんこのねじ", "", &["3マンコのネジ"]),
             ["3万個のネジ"]

@@ -6093,6 +6093,21 @@ fn a_long_mark_typed_once_is_no_slip() {
 }
 
 #[test]
+fn what_a_rule_moved_down_is_not_kept_on_screen() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.end_hold = Duration::ZERO;
+    bridge.cfg.start_hold = Duration::from_millis(300);
+    type_str(&mut bridge, "susume");
+    answer_scored(&mock, &["勧め", "進め"], &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "勧め");
+    type_str(&mut bridge, "te");
+    answer_scored(&mock, &["勧めて", "進めて"], &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "進めて");
+}
+
+#[test]
 fn what_is_shown_is_not_kept_with_a_word_of_another_reading() {
     for (fixed, shown) in [(None, "間時間"), (Some("まじかん"), "マジかー")] {
         let (mut bridge, mock) = bridge_with_mock();
