@@ -436,20 +436,47 @@ fn particle_after_count(s: &[char], reading: &[char]) -> bool {
         })
 }
 
+const NO_VERB_ENDS_SO: &[&str] = &[
+    "これ",
+    "それ",
+    "あれ",
+    "やっぱ",
+    "やっぱり",
+    "たぶん",
+    "多分",
+    "全部",
+    "一部",
+    "一旦",
+    "今回",
+    "毎回",
+    "今日",
+    "明日",
+    "結局",
+    "基本",
+    "普通",
+    "最初",
+    "最後",
+    "自分",
+];
+
 pub fn hand_after_a_stop(
     reading: &str,
     context: &str,
     candidates: Vec<String>,
     does: impl Fn(&str) -> bool,
 ) -> Vec<String> {
+    let stop = |c: Option<char>| c.is_none_or(|c| "。．、，！？!?「『（(【\n ".contains(c));
     let starts = |text: &str, i: usize| {
-        let before = text[..i].chars().next_back();
-        before
-            .or_else(|| context.chars().next_back())
-            .is_some_and(|c| "。．、，！？!?「『（(【\n".contains(c))
+        let said = &text[..i];
+        let before = said.chars().next_back();
+        stop(before.or_else(|| context.chars().next_back()))
+            || before.is_some_and(|c| "はがを".contains(c))
+            || NO_VERB_ENDS_SO.iter().any(|w| {
+                said.strip_suffix(w)
+                    .is_some_and(|b| !w.ends_with('れ') || stop(b.chars().next_back()))
+            })
     };
-    let typed = reading.match_indices('て').any(|(i, _)| starts(reading, i));
-    let Some(top) = candidates.first().filter(|_| typed) else {
+    let Some(top) = candidates.first().filter(|_| reading.contains('て')) else {
         return candidates;
     };
     let mut hand = String::with_capacity(top.len());
@@ -2092,9 +2119,24 @@ mod tests {
             listed("てへんかん", "確認した。", &["テ変換", "て返還"]),
             ["手変換", "テ変換", "て返還"]
         );
+        for (reading, context, top, hand) in [
+            ("てじっそうの", "", "て実装の", "手実装の"),
+            ("これてじっそう？", "", "これて実装？", "これ手実装？"),
+            ("ここはてじっそう", "", "ここはテ実装", "ここは手実装"),
+            (
+                "ぜんぶてへんかんした",
+                "",
+                "全部て変換した",
+                "全部手変換した",
+            ),
+        ] {
+            assert_eq!(listed(reading, context, &[top, "別"]), [hand, top, "別"]);
+        }
         for (reading, context, top) in [
-            ("てじっそうの", "", "て実装の"),
             ("てじっそうの", "食べ", "て実装の"),
+            ("つくれてじっそう", "", "作れて実装"),
+            ("つくられてじっそう", "", "つくられて実装"),
+            ("ぜんぶみてじっそう", "", "全部見て実装"),
             ("たべてじっそう", "、", "食べて実装"),
             ("てけっきょく", "。", "て結局"),
             ("みて。てみる", "", "見て。てみる"),
