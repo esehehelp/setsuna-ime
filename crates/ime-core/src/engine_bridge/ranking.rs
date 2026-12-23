@@ -747,6 +747,8 @@ impl EngineBridge {
             }
             None => processed,
         };
+        let processed =
+            crate::postprocess::pieces_after_a_number(reading, &self.ctx.context, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
@@ -785,9 +787,9 @@ impl EngineBridge {
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
+        arranged = crate::postprocess::other_numerals_second(arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
-        arranged = crate::postprocess::other_numerals_second(arranged);
         }
         if self.cfg.date_time_enabled && crate::date_time::is_reading(reading) {
             self.comp.date_time_now.get_or_insert_with(Local::now);

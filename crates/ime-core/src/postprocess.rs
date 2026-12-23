@@ -466,6 +466,33 @@ pub fn hand_after_a_stop(
     out
 }
 
+pub fn pieces_after_a_number(
+    reading: &str,
+    context: &str,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let counted = context
+        .chars()
+        .next_back()
+        .is_some_and(|c| to_half(c).is_ascii_digit());
+    let said = match reading {
+        "こ" => "個",
+        "この" => "個の",
+        "こを" => "個を",
+        "こが" => "個が",
+        "こは" => "個は",
+        "こに" => "個に",
+        "こも" => "個も",
+        "こで" => "個で",
+        "こめ" => "個目",
+        _ => return candidates,
+    };
+    if let Some(at) = candidates.iter().position(|c| counted && c == said) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let said = reading.trim_end_matches(['、', '。', '，', '．', '！', '？', '…', 'ー']);
     let wish = matches!(said, "したいが" | "したいがな" | "したいし" | "したいしな");
@@ -820,33 +847,6 @@ pub fn insert_listed_numbers(reading: &str, mut list: Vec<String>) -> Vec<String
     list
 }
 
-const WIDTH_TABLE: &str = include_str!("../data/symbol_width.tsv");
-
-/// Whether Japanese text writes ASCII symbol `c` full-width with `beside`
-/// (0, 1, 2) digits or letters right beside it (`data/symbol_width.tsv`).
-pub(crate) fn usually_full(c: char, beside: usize) -> bool {
-    static TABLE: OnceLock<HashMap<char, [u8; 3]>> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        WIDTH_TABLE
-            .lines()
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .filter_map(|l| {
-                let mut f = l.split('\t');
-                let c = f.next()?.chars().next()?;
-                let mut pct = [0u8; 3];
-                for p in &mut pct {
-                    *p = f.next()?.parse().ok()?;
-                }
-                Some((c, pct))
-            })
-            .collect()
-    });
-    table.get(&c).is_some_and(|p| p[beside.min(2)] > 50)
-}
-
-/// `symbol_width = "auto"`: every ASCII or full-width ASCII char of `cand`
-/// in the width the text before the caret (`context`) uses.
-///
 #[derive(PartialEq)]
 enum Numerals {
     Digits,
@@ -957,6 +957,33 @@ pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
     list
 }
 
+const WIDTH_TABLE: &str = include_str!("../data/symbol_width.tsv");
+
+/// Whether Japanese text writes ASCII symbol `c` full-width with `beside`
+/// (0, 1, 2) digits or letters right beside it (`data/symbol_width.tsv`).
+pub(crate) fn usually_full(c: char, beside: usize) -> bool {
+    static TABLE: OnceLock<HashMap<char, [u8; 3]>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        WIDTH_TABLE
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| {
+                let mut f = l.split('\t');
+                let c = f.next()?.chars().next()?;
+                let mut pct = [0u8; 3];
+                for p in &mut pct {
+                    *p = f.next()?.parse().ok()?;
+                }
+                Some((c, pct))
+            })
+            .collect()
+    });
+    table.get(&c).is_some_and(|p| p[beside.min(2)] > 50)
+}
+
+/// `symbol_width = "auto"`: every ASCII or full-width ASCII char of `cand`
+/// in the width the text before the caret (`context`) uses.
+///
 /// - A digit / letter: the width of the last digit / letter of the context;
 ///   none there, half-width.
 /// - A symbol between two digits / letters: full-width when Japanese text
@@ -1249,33 +1276,6 @@ mod tests {
     use crate::config::{PunctuationStyle, Replacement};
 
     #[test]
-    fn numbers_with_a_slash_or_a_comma_offer_the_listed_form_too() {
-        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(
-            insert_listed_numbers("1/2がっき", v(&["1/2学期", "1/2楽器", "1/2がっき"])),
-            v(&["1/2学期", "1/2楽器", "1・2学期", "1/2がっき"])
-        );
-        assert_eq!(
-            insert_listed_numbers("1,2", v(&["1,2"])),
-            v(&["1,2", "1、2"])
-        );
-        for plain in ["りんご・みかん", "3.5", "and/or"] {
-            assert_eq!(insert_listed_numbers(plain, v(&["x1/2"])), v(&["x1/2"]));
-        }
-    }
-
-    #[test]
-    fn numbers_beside_a_symbol_are_written_in_digits() {
-        assert_eq!(digits_by_symbols("ごじゅう%おふ", "五十%オフ"), "50%オフ");
-        assert_eq!(digits_by_symbols("いち/に", "一/二"), "1/2");
-        assert_eq!(digits_by_symbols("さん〜ごにん", "三〜五人"), "3〜5人");
-        assert_eq!(digits_by_symbols("じゅう%", "十%"), "10%");
-        assert_eq!(
-            digits_by_symbols("じゅうじ：さんじゅう", "十時：三十"),
-            "十時：30"
-        );
-        assert_eq!(digits_by_symbols("ゆいいつ/", "唯一/"), "唯一/");
-    #[test]
     fn a_number_in_the_other_numerals_comes_second() {
         let order = |list: &[&str]| {
             super::other_numerals_second(list.iter().map(|c| c.to_string()).collect()).join(" ")
@@ -1313,6 +1313,33 @@ mod tests {
         assert!(super::other_numerals_second(Vec::new()).is_empty());
     }
 
+    #[test]
+    fn numbers_with_a_slash_or_a_comma_offer_the_listed_form_too() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            insert_listed_numbers("1/2がっき", v(&["1/2学期", "1/2楽器", "1/2がっき"])),
+            v(&["1/2学期", "1/2楽器", "1・2学期", "1/2がっき"])
+        );
+        assert_eq!(
+            insert_listed_numbers("1,2", v(&["1,2"])),
+            v(&["1,2", "1、2"])
+        );
+        for plain in ["りんご・みかん", "3.5", "and/or"] {
+            assert_eq!(insert_listed_numbers(plain, v(&["x1/2"])), v(&["x1/2"]));
+        }
+    }
+
+    #[test]
+    fn numbers_beside_a_symbol_are_written_in_digits() {
+        assert_eq!(digits_by_symbols("ごじゅう%おふ", "五十%オフ"), "50%オフ");
+        assert_eq!(digits_by_symbols("いち/に", "一/二"), "1/2");
+        assert_eq!(digits_by_symbols("さん〜ごにん", "三〜五人"), "3〜5人");
+        assert_eq!(digits_by_symbols("じゅう%", "十%"), "10%");
+        assert_eq!(
+            digits_by_symbols("じゅうじ：さんじゅう", "十時：三十"),
+            "十時：30"
+        );
+        assert_eq!(digits_by_symbols("ゆいいつ/", "唯一/"), "唯一/");
         assert_eq!(digits_by_symbols("/いっしょ", "/一緒"), "/一緒");
         assert_eq!(digits_by_symbols("/いっこ", "/一個"), "/1個");
         assert_eq!(digits_by_symbols("さんにん", "三人"), "三人");
@@ -1811,6 +1838,24 @@ mod tests {
         ] {
             assert_eq!(listed(reading, &cands), cands);
         }
+    }
+
+    #[test]
+    fn pieces_are_counted_after_a_number() {
+        let first = |reading: &str, context: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            super::pieces_after_a_number(reading, context, list).join(" ")
+        };
+        let kono = ["この", "子の", "個の"];
+        assert_eq!(first("この", "3", &kono), "個の この 子の");
+        assert_eq!(first("この", "基板１０", &kono), "個の この 子の");
+        assert_eq!(first("こ", "5", &["子", "個"]), "個 子");
+        assert_eq!(first("こめ", "2", &["コメ", "個目"]), "個目 コメ");
+        for before in ["", "3 ", "3つ", "v"] {
+            assert_eq!(first("この", before, &kono), "この 子の 個の");
+        }
+        assert_eq!(first("これ", "3", &["これ", "個れ"]), "これ 個れ");
+        assert_eq!(first("この", "3", &["この"]), "この");
     }
 
     #[test]

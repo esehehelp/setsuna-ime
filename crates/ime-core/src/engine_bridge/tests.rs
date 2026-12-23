@@ -1962,6 +1962,41 @@ fn a_broken_first_candidate_gives_way_to_a_close_one_the_lexicon_knows_far_bette
 }
 
 #[test]
+fn a_number_typed_with_the_ime_off_is_read_before_what_it_counts() {
+    let context = |keys: &str, app: Option<&str>| {
+        let (mut bridge, _mock) = bridge_with_mock();
+        for c in keys.chars() {
+            bridge.typed_while_off((c != '\n').then_some(c));
+        }
+        bridge.switched();
+        bridge.set_app_context(app);
+        bridge.context().to_string()
+    };
+    assert_eq!(context("3", Some("")), "3");
+    assert_eq!(context("3", None), "3");
+    assert_eq!(context("git 12", Some("")), "12");
+    assert_eq!(context("35\u{8}", Some("")), "3");
+    assert_eq!(context("3", Some("基板が")), "基板が");
+    for none in ["", "v3", "3 ", "3\n", "12345", "ab", "3\u{8}"] {
+        assert_eq!(context(none, Some("")), "", "{none:?}");
+    }
+
+    let (mut bridge, _mock) = bridge_with_mock();
+    bridge.typed_while_off(Some('3'));
+    bridge.forget_context();
+    bridge.set_app_context(Some(""));
+    assert_eq!(bridge.context(), "");
+
+    bridge.typed_while_off(Some('3'));
+    bridge.set_private_field(true);
+    bridge.set_app_context(Some(""));
+    assert_eq!(bridge.context(), "");
+    bridge.set_private_field(false);
+    bridge.set_app_context(Some(""));
+    assert_eq!(bridge.context(), "");
+}
+
+#[test]
 fn katakana_the_lexicon_finds_needless_gives_way_to_kanji() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let lex = crate::lexicon::Lexicon::from_table(

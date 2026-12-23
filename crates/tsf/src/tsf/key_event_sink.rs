@@ -146,6 +146,10 @@ impl SetsunaTextService_Impl {
             return Ok(BOOL::from(outcome.consumed));
         }
 
+        if pic.is_some() && !self.inner.borrow().enabled {
+            self.note_typed_while_off(vk);
+        }
+
         if ctrl_down() || alt_down() || win_down() {
             return Ok(FALSE);
         }
@@ -365,6 +369,21 @@ impl SetsunaTextService_Impl {
         }
     }
 
+    fn note_typed_while_off(&self, vk: u32) {
+        let held = ctrl_down() || alt_down() || win_down();
+        let typed = match vk {
+            _ if held => None,
+            0x08 => Some('\u{8}'),
+            _ => crate::keymap::layout_char(vk, shift_down()).filter(|c| !c.is_control()),
+        };
+        if typed.is_none() && !breaks_context(vk, held) {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.engine.typed_while_off(typed);
+        }
+    }
+
     /// `kind` starts a composition: take the left context from the app's
     /// text before the caret (kept as it is when the app does not expose
     /// its text), and the kind of field. True when the field never takes
@@ -496,7 +515,7 @@ impl SetsunaTextService_Impl {
             } else {
                 let flush = inner.engine.handle_enter();
                 inner.enabled = on;
-                inner.engine.forget_context();
+                inner.engine.switched();
                 (flush.actions, true, quiet, converts, inner.client_id, mode)
             }
         };

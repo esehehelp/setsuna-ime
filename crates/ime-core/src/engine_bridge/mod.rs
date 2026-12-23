@@ -763,7 +763,18 @@ impl EngineBridge {
         self.ctx.passing = false;
         self.ctx.raw_context.clear();
         self.ctx.context.clear();
+        self.ctx.typed_off = Default::default();
         self.composing.set_before(&self.ctx.context);
+    }
+
+    pub fn switched(&mut self) {
+        let typed = std::mem::take(&mut self.ctx.typed_off);
+        self.forget_context();
+        self.ctx.typed_off = typed;
+    }
+
+    pub fn typed_while_off(&mut self, c: Option<char>) {
+        self.ctx.typed_off.key(c);
     }
 
     /// The text before the caret as the app holds it, read as a composition
@@ -774,6 +785,16 @@ impl EngineBridge {
     pub fn set_app_context(&mut self, text: Option<&str>) {
         if self.ctx.private_field {
             self.forget_context();
+            return;
+        }
+        let typed = std::mem::take(&mut self.ctx.typed_off);
+        if let (true, true, Some(number)) = (
+            text.is_none_or(str::is_empty),
+            self.ctx.raw_context.is_empty(),
+            typed.number(),
+        ) {
+            self.append_context(number);
+            self.ctx.at_word_start = Some(false);
             return;
         }
         let Some(text) = text else {

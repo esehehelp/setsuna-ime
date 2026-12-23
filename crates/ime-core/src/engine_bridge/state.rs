@@ -260,6 +260,39 @@ pub(super) struct ContextState {
     /// marked private): its text is no context, nothing is rewritten and
     /// nothing learned (learned choices still apply).
     pub(super) private_field: bool,
+    pub(super) typed_off: TypedOff,
+}
+
+#[derive(Default)]
+pub(super) struct TypedOff {
+    run: String,
+    at: Option<Instant>,
+}
+
+const TYPED_OFF_RUN: usize = 32;
+const TYPED_OFF_DIGITS: usize = 4;
+const TYPED_OFF_FOR: Duration = Duration::from_secs(10);
+
+impl TypedOff {
+    pub(super) fn key(&mut self, c: Option<char>) {
+        self.at = Some(Instant::now());
+        match c {
+            Some('\u{8}') => {
+                self.run.pop();
+            }
+            Some(c) if c.is_alphanumeric() && self.run.len() < TYPED_OFF_RUN => {
+                self.run.push(if c.is_ascii_digit() { c } else { 'x' });
+            }
+            _ => self.run.clear(),
+        }
+    }
+
+    pub(super) fn number(&self) -> Option<&str> {
+        let fresh = self.at.is_some_and(|at| at.elapsed() <= TYPED_OFF_FOR);
+        let number = (1..=TYPED_OFF_DIGITS).contains(&self.run.len())
+            && self.run.bytes().all(|b| b.is_ascii_digit());
+        (fresh && number).then_some(self.run.as_str())
+    }
 }
 
 pub(super) struct LivePick {
