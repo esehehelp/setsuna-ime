@@ -537,7 +537,16 @@ impl EngineBridge {
     }
 
     pub fn handle_space(&mut self) -> KeyOutcome {
+        if self.space_is_full_width() {
+            return self.commit_space();
+        }
         self.convert_by_key(true)
+    }
+
+    pub(super) fn space_is_full_width(&self) -> bool {
+        self.cfg.full_width_space
+            && matches!(self.phase, Phase::Empty)
+            && self.input_mode != super::InputMode::HalfAlnum
     }
 
     pub fn handle_convert(&mut self) -> KeyOutcome {
@@ -1001,7 +1010,9 @@ impl EngineBridge {
             }
             Phase::Converting { .. } => {
                 self.back_to_composing();
-                self.show_kana();
+                if self.cfg.escape_to_kana {
+                    self.show_kana();
+                }
                 let preedit = self.live_preedit();
                 KeyOutcome {
                     consumed: true,
@@ -1012,7 +1023,9 @@ impl EngineBridge {
                 }
             }
             Phase::Composing { .. }
-                if !self.comp.kana_shown && self.live_preedit() != self.composing.preedit() =>
+                if self.cfg.escape_to_kana
+                    && !self.comp.kana_shown
+                    && self.live_preedit() != self.composing.preedit() =>
             {
                 self.show_kana();
                 consumed(vec![Action::UpdatePreedit {
@@ -1116,6 +1129,7 @@ impl EngineBridge {
         // the list the preview went without, whole for this key
         self.finish_list_now(true);
         match self.phase {
+            Phase::Empty if self.space_is_full_width() => not_consumed(),
             Phase::Empty => self.commit_space(),
             _ => self.handle_space(),
         }

@@ -581,7 +581,8 @@ impl EngineBridge {
     /// align with, and a last char read only with the one before it (日 of
     /// 今日, きょう).
     pub(super) fn backspace_shown(&mut self) -> Option<KeyOutcome> {
-        if !self.cfg.live_conversion
+        if !self.cfg.backspace_deletes_shown
+            || !self.cfg.live_conversion
             || self.input_mode != super::InputMode::Hiragana
             || self.composing.is_ascii_mode()
             || !self.composing.cursor_at_end()

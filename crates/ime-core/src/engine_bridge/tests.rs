@@ -2313,6 +2313,44 @@ fn enter_does_not_commit_a_deleted_or_edited_reading() {
 }
 
 #[test]
+fn backspace_deletes_a_kana_when_it_is_set_not_to_delete_what_is_shown() {
+    let shown_after = |deletes_shown: bool| {
+        let frontend = crate::config::Config::load_from_str(&format!(
+            "[frontend]\nbackspace_deletes_shown = {deletes_shown}"
+        ))
+        .unwrap()
+        .frontend;
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.live_conversion = true;
+        bridge.cfg.backspace_deletes_shown = frontend.backspace_deletes_shown;
+        type_str(&mut bridge, "kaisha");
+        let (req_id, _, reading) = mock.state.dispatched.borrow().last().cloned().unwrap();
+        *mock.state.next.borrow_mut() = Some(EngineResult {
+            req_id,
+            reading,
+            candidates: vec!["会社".into()],
+            reading_pos: vec![vec![0, 2]],
+            ..Default::default()
+        });
+        bridge.apply_async_result();
+        bridge.handle_backspace();
+        bridge.composing.hiragana().to_string()
+    };
+    assert_eq!(shown_after(true), "かい");
+    assert_eq!(shown_after(false), "かいし");
+
+    let (mut bridge, _) = converted_kasano();
+    bridge.cfg.backspace_deletes_shown = false;
+    bridge.handle_backspace();
+    assert_eq!(
+        bridge.handle_enter().actions,
+        vec![Action::Commit {
+            text: "かさ".into()
+        }]
+    );
+}
+
+#[test]
 fn space_uses_the_whole_reading_while_its_conversion_is_pending() {
     let (mut bridge, _) = converted_kasano();
     type_str(&mut bridge, "ame");
@@ -4400,6 +4438,39 @@ fn space_widths() {
     type_str(&mut bridge, "ka");
     bridge.handle_shift_space();
     assert!(bridge.is_converting());
+}
+
+#[test]
+fn space_types_a_full_width_space_when_it_is_set_to() {
+    let (mut bridge, _mock) = bridge_with_mock();
+    bridge.cfg.full_width_space = true;
+    assert!(bridge.space_is_full_width());
+    assert_eq!(commits(&bridge.handle_space().actions), vec!["\u{3000}"]);
+    assert!(!bridge.handle_shift_space().consumed);
+    bridge.input_mode = InputMode::HalfAlnum;
+    assert!(!bridge.handle_space().consumed);
+    bridge.input_mode = InputMode::Hiragana;
+    type_str(&mut bridge, "ka");
+    bridge.handle_space();
+    assert!(bridge.is_converting());
+}
+
+#[test]
+fn escape_goes_back_to_the_live_conversion_when_it_is_set_not_to_show_the_kana() {
+    let (mut bridge, _) = converted_kasano();
+    bridge.cfg.escape_to_kana = false;
+    bridge.handle_space();
+    let out = bridge.handle_escape();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
+    let out = bridge.handle_escape();
+    assert_eq!(out.actions, vec![Action::EndComposition]);
+    assert!(!bridge.is_active());
+
+    let (mut bridge, _) = converted_kasano();
+    bridge.handle_space();
+    let out = bridge.handle_escape();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("かさの"));
+    assert!(bridge.is_active());
 }
 
 #[test]

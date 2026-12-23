@@ -418,6 +418,27 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
+      <div class="title">Backspace で表示中の文字を消す</div>
+      <div class="desc">ライブ変換中の Backspace で、表示されている最後の文字をその読みごと消します（例: 日本語入力 → 日本語入）。オフにすると、読みの最後のかなを 1 つずつ消して変換し直します（例: にほんごにゅうりょく → にほんごにゅうりょ）。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.backspace_deletes_shown"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">Esc 1 回でかなに戻す</div>
+      <div class="desc">変換中や変換が表示されているときに Esc を押すと、入力したかなに戻します。もう一度押すと取り消します。オフにすると、候補一覧からはライブ変換の表示に戻り、そこで押すと取り消します。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.escape_to_kana"></div>
+  </div>
+  <div class="row">
+    <div class="text">
+      <div class="title">スペースで全角の空白を入力</div>
+      <div class="desc">何も入力していないときのスペースで全角の空白を入力し、Shift+スペースで半角の空白を入力します。半角英数モードでは半角のままです。オフのときは逆になります。既定はオフです。</div>
+    </div>
+    <div class="control" data-switch="frontend.full_width_space"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">入力ミスの補正</div>
       <div class="desc">ローマ字として解釈できない入力に対し、隣接キー・余分なキー・文字の入れ替えを補正した候補を提示します（例: kaisga → 会社）。「ず／づ」の取り違えも補正します（例: tuzuku → 続く）。</div>
     </div>

@@ -867,8 +867,8 @@ impl EngineBridge {
             | KeyKind::Exclaim
             | KeyKind::Question
             | KeyKind::Punctuation(_) => true,
-            KeyKind::Space => self.is_active(),
-            KeyKind::ShiftSpace => true,
+            KeyKind::Space => self.is_active() || self.space_is_full_width(),
+            KeyKind::ShiftSpace => !self.space_is_full_width(),
             KeyKind::Backspace
             | KeyKind::Enter
             | KeyKind::Escape

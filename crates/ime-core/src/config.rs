@@ -568,8 +568,7 @@ pub struct FrontendCfg {
     /// `$skill`, `@file`, whose completion the app offers). Only where the
     /// text before the caret can be read.
     pub pass_through_commands: bool,
-    #[serde(default, skip_serializing)]
-    pub full_width_space: serde::de::IgnoredAny,
+    pub full_width_space: bool,
     /// Space converts the sentence typed and opens the list of its last
     /// segment (文節) only, the segments before it kept as converted: Space
     /// again steps through that segment's candidates, ← / → move to another.
@@ -582,10 +581,8 @@ pub struct FrontendCfg {
     /// (false, as Mozc does). Unset: true on every frontend.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub live_conversion: Option<bool>,
-    #[serde(default, skip_serializing)]
-    pub backspace_deletes_shown: serde::de::IgnoredAny,
-    #[serde(default, skip_serializing)]
-    pub escape_to_kana: serde::de::IgnoredAny,
+    pub backspace_deletes_shown: bool,
+    pub escape_to_kana: bool,
     pub mark_uncertain: bool,
     pub end_hold_ms: u64,
     pub start_hold_ms: u64,
@@ -788,12 +785,12 @@ impl Default for FrontendCfg {
             romaji_table: "standard".to_string(),
             typo_correction: true,
             pass_through_commands: false,
-            full_width_space: Default::default(),
+            full_width_space: false,
             space_converts_last_segment: false,
             live_noun_end_penalty: Default::default(),
             live_conversion: None,
-            backspace_deletes_shown: Default::default(),
-            escape_to_kana: Default::default(),
+            backspace_deletes_shown: true,
+            escape_to_kana: true,
             mark_uncertain: true,
             end_hold_ms: 400,
             start_hold_ms: 200,
@@ -1833,8 +1830,6 @@ timeout_ms = 20000
             "vocab_blacklist",
             "font_face",
             "color",
-            "full_width_space",
-            "escape_to_kana",
             "preedit_cursor_at_start",
             "timeout_ms",
         ] {
