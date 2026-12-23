@@ -2972,7 +2972,71 @@ pub fn protected_ranges(chars: &[char]) -> Vec<(usize, usize)> {
 /// `spans` with each protected range (`protected_ranges`) one English span
 /// of its own: never cut, never romaji.
 fn protect(chars: &[char], spans: Vec<Span>) -> Vec<Span> {
-    protect_ranges(&protected_ranges(chars), spans)
+    let mut ranges = protected_ranges(chars);
+    let mut spans = spans;
+    for (from, to) in &mut ranges {
+        let Some(end) = address_ending(chars, *from, *to) else {
+            continue;
+        };
+        if !spans.iter().any(|s| s.lang == Lang::Ja && s.start == end) {
+            if leftover(&chars[end..*to], false).is_some() {
+                continue;
+            }
+            spans = with_a_japanese_span(spans, end, *to);
+        }
+        *to = end;
+    }
+    protect_ranges(&ranges, spans)
+}
+
+fn address_ending(chars: &[char], from: usize, to: usize) -> Option<usize> {
+    let follows = |end: usize| {
+        let rest: String = chars[end..to].iter().collect();
+        PARTICLES
+            .iter()
+            .chain(PARTICLES_AFTER_A_LETTER)
+            .chain(&["desu"])
+            .any(|p| rest.starts_with(p))
+            && !rest.contains(['/', '@', ':', '='])
+    };
+    (from..to)
+        .rev()
+        .filter(|&i| chars[i] == '.')
+        .find_map(|dot| {
+            let after = &chars[dot + 1..to];
+            DOMAINS
+                .iter()
+                .chain(FILES)
+                .chain(DOT_FILES)
+                .filter(|name| {
+                    after.len() > name.len() && name.chars().eq(after[..name.len()].iter().copied())
+                })
+                .map(|name| dot + 1 + name.len())
+                .filter(|&end| follows(end))
+                .max()
+        })
+}
+
+fn with_a_japanese_span(spans: Vec<Span>, start: usize, end: usize) -> Vec<Span> {
+    let mut out: Vec<Span> = Vec::with_capacity(spans.len() + 2);
+    for s in spans {
+        for (a, b) in [(s.start, s.end.min(start)), (s.start.max(end), s.end)] {
+            if a < b {
+                out.push(Span {
+                    lang: s.lang,
+                    start: a,
+                    end: b,
+                });
+            }
+        }
+    }
+    out.push(Span {
+        lang: Lang::Ja,
+        start,
+        end,
+    });
+    out.sort_by_key(|s| s.start);
+    out
 }
 
 fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -5221,6 +5285,38 @@ pub(crate) mod tests {
         assert!(!english_after("Hello "));
         assert!(!english_after("100"));
         assert!(!english_after(""));
+    }
+
+    #[test]
+    fn what_follows_an_address_is_japanese() {
+        for (typed, end) in [
+            ("test@gmail.comniokutte", 14),
+            ("info@example.co.jpmaderenraku", 18),
+            ("https://google.comwomite", 18),
+            ("https://a.jp/x.pdfdesu", 18),
+            ("~/memo.txtnikaku", 10),
+            ("user@example.com", 16),
+            ("user@example.commerce", 21),
+            ("user@example.comn", 17),
+            ("https://example.comno/de", 24),
+        ] {
+            let chars: Vec<char> = typed.chars().collect();
+            let spans = protect(
+                &chars,
+                vec![Span {
+                    lang: Lang::En,
+                    start: 0,
+                    end: chars.len(),
+                }],
+            );
+            let langs: Vec<(Lang, usize)> = spans.iter().map(|s| (s.lang, s.end)).collect();
+            let want = if end == chars.len() {
+                vec![(Lang::En, end)]
+            } else {
+                vec![(Lang::En, end), (Lang::Ja, chars.len())]
+            };
+            assert_eq!(langs, want, "{typed}");
+        }
     }
 
     #[test]
