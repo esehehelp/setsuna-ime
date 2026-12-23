@@ -127,6 +127,7 @@ impl EngineBridge {
             raw.clone(),
             true,
         );
+        let list = self.keep_converted(&result.reading, &raw, list);
         let starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
         let scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
         result.candidates = list;
@@ -307,6 +308,28 @@ impl EngineBridge {
                 return;
             }
         }
+    }
+
+    fn keep_converted(&self, reading: &str, raw: &[String], mut list: Vec<String>) -> Vec<String> {
+        let none_left = self.composing.is_mixed()
+            && raw.first().is_some_and(|c| c != reading)
+            && raw
+                .iter()
+                .all(|c| c == reading || !crate::mixed::keeps_latin(reading, c))
+            && list.first() == Some(&self.typed(reading.to_string()));
+        let (read, text) = (
+            &self.comp.cached_prefix_reading,
+            &self.comp.cached_prefix_kanji,
+        );
+        if !none_left || !self.cfg.live_conversion || read.is_empty() || text == read {
+            return list;
+        }
+        if let Some(rest) = reading.strip_prefix(read.as_str()) {
+            let kept = format!("{text}{}", self.typed(rest.to_string()));
+            list.retain(|c| *c != kept);
+            list.insert(0, kept);
+        }
+        list
     }
 
     /// Keep the other reading's list for the list shown (`mixed_list`);
@@ -648,6 +671,7 @@ impl EngineBridge {
             raw.clone(),
             true,
         );
+        list = self.keep_converted(&result.reading, &raw, list);
         let mut starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
         self.comp.list_scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
         self.comp.corrected_reading = result.corrected_reading.clone();

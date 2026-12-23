@@ -305,6 +305,7 @@ mod tests {
         assert_eq!(read(&t, "kzsr", true), "かんする");
         assert_eq!(read(&t, "ds", true), "です");
         assert_eq!(read(&t, "ka;ta", true), "かった");
+        assert_eq!(read(&t, "kajijikz", true), "かじじかん");
         assert!(t.uses(';'));
         // a start of a longer input waits at the end
         assert!(read(&t, "k", false).starts_with('['));

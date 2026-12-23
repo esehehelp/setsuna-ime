@@ -5211,6 +5211,46 @@ fn zu_for_du_converts_as_du_and_the_reading_typed_comes_too() {
 }
 
 #[test]
+fn a_stray_letter_does_not_turn_the_text_converted_back_to_kana() {
+    let (mut bridge, mock) = voicing_bridge();
+    let drawn = |actions: &[Action]| {
+        actions.iter().rev().find_map(|a| match a {
+            Action::UpdatePreedit { text } => Some(text.clone()),
+            _ => None,
+        })
+    };
+    type_str(&mut bridge, "souryouga");
+    mock.set_result("そうりょうが", &["送料が", "総量が"]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "bakja");
+    let reading = mock.dispatched_readings().last().unwrap().clone();
+    assert_eq!(reading, "そうりょうがばkじゃ");
+    mock.set_result(&reading, &["送料がばっか", "総量がバッカ"]);
+    let out = bridge.apply_async_result();
+    assert_eq!(drawn(&out).as_deref(), Some("送料がばkじゃ"));
+    bridge.finish_list_now(false);
+    assert_eq!(bridge.live_preedit(), "送料がばkじゃ");
+    assert_eq!(
+        commits(&bridge.handle_enter().actions),
+        vec!["送料がばkじゃ"]
+    );
+
+    // the engine's own choice of kana stays
+    type_str(&mut bridge, "souryouga");
+    mock.set_result("そうりょうが", &["送料が"]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "bakja");
+    mock.set_result(&reading, &["そうりょうがばkじゃ"]);
+    let out = bridge.apply_async_result();
+    assert_eq!(drawn(&out).as_deref(), Some("そうりょうがばkじゃ"));
+
+    // a conversion that has the letter is shown as it is
+    mock.set_result(&reading, &["総量が場kじゃ", "送料がばっか"]);
+    let out = bridge.apply_async_result();
+    assert_eq!(drawn(&out).as_deref(), Some("総量が場kじゃ"));
+}
+
+#[test]
 fn a_shift_released_a_key_late_offers_the_reading_put_right() {
     // issue #6: IMENo stays English as typed (capitals are), and the
     // reading with the N as romaji is converted next to it
