@@ -10,6 +10,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::keymap::{classify_vk, Mods, OnOff};
 use crate::placement::Rect;
+use crate::tsf::edit_control;
 use crate::tsf::edit_session::ActionEditSession;
 use crate::tsf::text_input_processor::SetsunaTextService_Impl;
 use setsuna_core::engine_bridge::{can_be_reconverted, Action, KeyKind, LONGEST_SELECTION};
@@ -389,7 +390,12 @@ impl SetsunaTextService_Impl {
             return None;
         }
         let client_id = self.inner.try_borrow().ok()?.client_id;
-        let text = selected_text(context, client_id)?;
+        let text = selected_text(context, client_id).or_else(|| {
+            let window = edit_control::focused_without_a_document(context)?;
+            let longest = 2 * LONGEST_SELECTION;
+            edit_control::selected(window, longest)
+                .or_else(|| edit_control::offered(window, longest))
+        })?;
         can_be_reconverted(&text).then_some((on, text))
     }
 
@@ -498,7 +504,14 @@ impl SetsunaTextService_Impl {
     }
 
     fn take_app_context(&self, context: &ITfContext, client_id: u32) -> bool {
-        let (text, field) = text_before_caret(context, client_id);
+        let (mut text, field) = text_before_caret(context, client_id);
+        let unread = text.as_ref().is_none_or(String::is_empty);
+        if unread && !(field.secret || field.private || field.starts_off) {
+            let window = edit_control::focused_without_a_document(context);
+            text = window
+                .and_then(|w| edit_control::text_before(w, CONTEXT_UNITS as usize))
+                .or(text);
+        }
         setsuna_core::diagnostics::log(match &text {
             Some(t) => format!("app context len={} field={field:?}", t.chars().count()),
             None => format!("app context unavailable field={field:?}"),

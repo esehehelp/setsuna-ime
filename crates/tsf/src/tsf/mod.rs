@@ -6,6 +6,7 @@ pub mod candidate_window;
 pub mod class_factory;
 pub mod composition_sink;
 pub mod display_attribute;
+pub(crate) mod edit_control;
 pub mod edit_session;
 pub mod key_event_sink;
 pub mod mode;
