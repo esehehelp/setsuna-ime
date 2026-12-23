@@ -1983,6 +1983,11 @@ impl MixedModel {
                     ctx = ['^', '^'];
                     end
                 }
+                UnitKind::Char(c @ ('(' | '[' | '{' | '<')) => {
+                    let mark = add(kana_class(c));
+                    ctx = ['^', '^'];
+                    mark
+                }
                 UnitKind::Char(c) => add(kana_class(c)),
                 UnitKind::Pending if fin => p.leftover * (unit.end - unit.start) as f64,
                 // Romaji still being typed: the odds of a kana it may become.
@@ -3273,6 +3278,7 @@ fn context_class(c: char) -> char {
     match c {
         '\u{30A1}'..='\u{30F6}' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
         c if c.is_ascii_alphabetic() => '@',
+        c if !c.is_ascii() && !c.is_alphanumeric() && kana_class(c) == '#' => '。',
         c => kana_class(c),
     }
 }
@@ -3954,6 +3960,36 @@ pub(crate) mod tests {
 
     fn shown(model: &MixedModel, typed: &str, before: Option<&str>) -> String {
         render(typed, &model.segment(typed, before, true), true)
+    }
+
+    #[test]
+    fn a_reading_starts_over_after_a_mark() {
+        for c in ['？', '！', '「', '」', '…', '→', '★', '（', '😊'] {
+            assert_eq!(context_class(c), '。', "{c}");
+        }
+        for (c, class) in [
+            ('、', '、'),
+            ('ー', 'ー'),
+            ('カ', 'か'),
+            ('東', '#'),
+            ('７', '#'),
+            ('?', '#'),
+            ('a', '@'),
+        ] {
+            assert_eq!(context_class(c), class, "{c}");
+        }
+        let m = model();
+        let cost = |typed: &str| m.segment_masked(typed, None, true, None).1;
+        for word in ["google", "kyou"] {
+            let alone = cost(&format!("3{word}")) - cost("3");
+            for mark in ['(', '[', '{', '<'] {
+                let after = cost(&format!("kore{mark}{word}")) - cost(&format!("kore{mark}"));
+                assert!(
+                    (after - alone).abs() < 1e-9,
+                    "{mark}{word}: {after} {alone}"
+                );
+            }
+        }
     }
 
     #[test]
