@@ -51,7 +51,7 @@ impl Correction {
         score_typed: f32,
         threshold: f32,
     ) -> Self {
-        let changed = !corrected.is_empty() && corrected != typed;
+        let changed = !corrected.is_empty() && corrected != typed && is_slip(typed, &corrected);
         let reading = if changed {
             corrected
         } else {
@@ -76,6 +76,24 @@ impl Correction {
     fn margin_of(score_fix: f32, score_typed: f32) -> Option<f32> {
         (score_fix.is_finite() && score_typed.is_finite()).then(|| score_fix - score_typed)
     }
+}
+
+const MAX_READING: usize = 40;
+
+pub fn reads(reading: &str) -> bool {
+    reading.chars().nth(MAX_READING).is_none()
+}
+
+const DELETED_MAX: usize = 2;
+
+fn is_slip(typed: &str, corrected: &str) -> bool {
+    let kept = |c: &char| c.is_numeric() || !c.is_alphanumeric();
+    let (n, m) = (typed.chars().count(), corrected.chars().count());
+    n.saturating_sub(m) <= DELETED_MAX + n / 8
+        && typed
+            .chars()
+            .filter(kept)
+            .eq(corrected.chars().filter(kept))
 }
 
 /// For each char of `corrected`, the char of `typed` it stands for, by an alignment of the fewest edits: a char kept
@@ -228,6 +246,39 @@ mod tests {
         to_typed_positions(&mut cands, &typed_positions("かみをる", "かみをきる"));
         assert_eq!(cands[0].reading_pos, [0, 1, 2, 3, 3]);
         assert!(cands[1].reading_pos.is_empty() && cands[2].reading_pos.is_empty());
+    }
+
+    #[test]
+    fn a_long_reading_is_left_as_typed() {
+        assert!(reads(""));
+        assert!(reads(&"あ".repeat(MAX_READING)));
+        assert!(!reads(&"あ".repeat(MAX_READING + 1)));
+    }
+
+    #[test]
+    fn symbols_digits_and_repeated_kana_are_no_slip() {
+        for (typed, corrected) in [
+            ("ええと、、、、ね、、", "と、、、"),
+            ("てすと、、、、", "てすと、、"),
+            ("それで、、。", "それで、ち。"),
+            ("そう！！", "そう！"),
+            ("10じに", "1じに"),
+            ("ああああああああ", "あ"),
+            ("わらわらわら", "わら"),
+        ] {
+            let c = Correction::judged(typed, corrected.into(), -0.1, -90.0, 4.0);
+            assert!(!c.changed && !c.applied, "{typed}");
+            assert_eq!(c.reading, typed);
+        }
+        for (typed, corrected) in [
+            ("ととも", "とも"),
+            ("きょううは、はれ。", "きょうは、はれ。"),
+            ("10じにに", "10じに"),
+            ("かみをる", "かみをきる"),
+        ] {
+            let c = Correction::judged(typed, corrected.into(), -0.1, -90.0, 4.0);
+            assert!(c.changed && c.applied, "{typed}");
+        }
     }
 
     #[test]

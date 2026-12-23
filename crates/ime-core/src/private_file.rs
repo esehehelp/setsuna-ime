@@ -7,7 +7,11 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use crate::worker::{Refused, Worker};
 
 #[cfg(unix)]
 fn narrow(file: &File) -> std::io::Result<()> {
@@ -121,6 +125,88 @@ pub fn append_locked(path: &Path, line: &[u8]) -> std::io::Result<()> {
     written
 }
 
+const SETTLE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 30 });
+const SETTLE_ALL: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 1 });
+
+struct Append {
+    path: PathBuf,
+    line: Vec<u8>,
+    written: Arc<Written>,
+}
+
+#[derive(Default)]
+struct Written {
+    lines: Mutex<u64>,
+    more: Condvar,
+}
+
+impl Append {
+    fn run(self) {
+        let made = self.path.parent().map_or(Ok(()), create_dir_all);
+        if let Err(e) = made.and_then(|()| append_locked(&self.path, &self.line)) {
+            tracing::warn!("append failed: {e}");
+        }
+        *self.written.lines.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.written.more.notify_all();
+    }
+}
+
+static WRITER: Worker<Append> = Worker::new(
+    "setsuna-history",
+    usize::MAX,
+    Duration::from_secs(60),
+    Append::run,
+    || {},
+);
+
+#[derive(Default)]
+pub struct Appender {
+    sent: u64,
+    waited: u64,
+    written: Arc<Written>,
+}
+
+impl Appender {
+    pub fn send(&mut self, path: &Path, line: Vec<u8>) {
+        self.sent += 1;
+        let append = Append {
+            path: path.to_path_buf(),
+            line,
+            written: self.written.clone(),
+        };
+        if let Err(Refused::Full(append) | Refused::NoThread(append)) = WRITER.send(append) {
+            append.run();
+        }
+    }
+
+    pub fn settle(&mut self) -> bool {
+        let sent = self.waited < self.sent;
+        if sent {
+            self.wait(SETTLE);
+        }
+        sent
+    }
+
+    pub fn settle_all(&mut self) {
+        self.wait(SETTLE_ALL);
+    }
+
+    fn wait(&mut self, timeout: Duration) {
+        self.waited = self.sent;
+        let lines = self.written.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self
+            .written
+            .more
+            .wait_timeout_while(lines, timeout, |lines| *lines < self.sent);
+    }
+}
+
+impl Drop for Appender {
+    fn drop(&mut self) {
+        self.settle_all();
+    }
+}
+
 /// `f` run under `path`'s lock when no other process holds it (`None`
 /// when one does): a compaction's check that nothing was appended and its
 /// replacing the file are then one step to every appender.
@@ -137,6 +223,24 @@ pub fn try_locked<T>(
     let done = f();
     let _ = lock.unlock();
     done.map(Some)
+}
+
+const REPLACE_TRIES: u32 = 12;
+const REPLACE_WAIT: Duration = Duration::from_millis(5);
+
+pub(crate) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let in_use = |e: &std::io::Error| {
+        cfg!(windows)
+            && (e.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(e.raw_os_error(), Some(32 | 33)))
+    };
+    for _ in 1..REPLACE_TRIES {
+        match std::fs::rename(from, to) {
+            Err(e) if in_use(&e) => std::thread::sleep(REPLACE_WAIT),
+            done => return done,
+        }
+    }
+    std::fs::rename(from, to)
 }
 
 /// `bytes` written to `path`, made or replaced at once: written whole to a
@@ -158,7 +262,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&tmp, path)
+        replace(&tmp, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -168,6 +272,37 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_open_for_a_moment_is_still_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("setsuna-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "old").unwrap();
+        let hold = |ms: u64| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                drop(file);
+            })
+        };
+        let held = hold(15);
+        super::write(&path, b"new").unwrap();
+        held.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let held = hold(1500);
+        assert!(super::write(&path, b"newer").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        held.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn one_holds_the_lock_and_the_next_gets_it_once_it_is_let_go() {
         let dir = std::env::temp_dir().join(format!("setsuna-lock-{}", std::process::id()));
@@ -179,6 +314,32 @@ mod tests {
         super::append_locked(&path, b"x\n").unwrap();
         assert_eq!(super::try_locked(&path, || Ok(3)).unwrap(), Some(3));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_sent_waits_for_the_lock_off_the_callers_thread() {
+        let dir = std::env::temp_dir().join(format!("setsuna-appender-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jsonl");
+        let mut appender = super::Appender::default();
+        let sending = super::try_locked(&path, || {
+            let start = std::time::Instant::now();
+            appender.send(&path, b"1\n".to_vec());
+            appender.send(&path, b"2\n".to_vec());
+            let took = start.elapsed();
+            assert!(!path.exists(), "the lock is held");
+            Ok(took)
+        })
+        .unwrap()
+        .unwrap();
+        assert!(sending < super::APPEND_WAIT / 2, "{sending:?}");
+        appender.settle();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "1\n2\n");
+        let deep = dir.join("made").join("b.jsonl");
+        appender.send(&deep, b"3\n".to_vec());
+        drop(appender);
+        assert_eq!(std::fs::read_to_string(&deep).unwrap(), "3\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

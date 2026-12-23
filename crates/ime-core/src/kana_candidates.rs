@@ -28,6 +28,11 @@ pub fn arrange(reading: &str, kept: Option<&str>, candidates: Vec<String>) -> Ve
     let mut seen: HashSet<String> = HashSet::new();
     let mut out: Vec<String> = Vec::with_capacity(candidates.len() + 2);
     let reading_chars: Vec<char> = reading.chars().collect();
+    let on_top = if reading_chars.len() < LONG_READING {
+        KEEP_ON_TOP
+    } else {
+        KEEP_ON_TOP_OF_LONG
+    };
     for c in candidates {
         let keep = kept == Some(c.as_str());
         if c.is_empty()
@@ -37,14 +42,14 @@ pub fn arrange(reading: &str, kept: Option<&str>, candidates: Vec<String>) -> Ve
             continue;
         }
         // A kana form below the model's top two moves up with the others.
-        if out.len() >= KEEP_ON_TOP && kana.contains(&c) {
+        if out.len() >= on_top && kana.contains(&c) {
             continue;
         }
         if seen.insert(c.clone()) {
             out.push(c);
         }
     }
-    let at = out.len().min(KEEP_ON_TOP);
+    let at = out.len().min(on_top);
     let missing: Vec<String> = kana
         .into_iter()
         .filter(|k| seen.insert(k.clone()))
@@ -55,6 +60,10 @@ pub fn arrange(reading: &str, kept: Option<&str>, candidates: Vec<String>) -> Ve
 
 /// Model candidates kept above the reading and its katakana.
 const KEEP_ON_TOP: usize = 2;
+
+const LONG_READING: usize = 6;
+
+const KEEP_ON_TOP_OF_LONG: usize = 7;
 
 /// Every char is hiragana (including ゝゞ) or the prolonged sound mark.
 fn is_hiragana(s: &str) -> bool {
@@ -158,6 +167,28 @@ mod tests {
     fn reading_and_katakana_go_third_and_fourth() {
         let got = arrange("かみ", None, v(&["紙", "神", "髪", "加味", "カミ"]));
         assert_eq!(got, v(&["紙", "神", "かみ", "カミ", "髪", "加味"]));
+    }
+
+    #[test]
+    fn a_long_readings_kana_go_last_on_the_first_page() {
+        let model = [
+            "仕様は未定",
+            "使用は未定",
+            "仕様は見て",
+            "仕様派未定",
+            "私用は未定",
+        ];
+        let more = ["試用は未定", "枝葉は未定", "飼養は未定", "仕様は身底"];
+        let all: Vec<&str> = model.into_iter().chain(more).collect();
+        let got = arrange("しようはみてい", None, v(&all));
+        assert_eq!(got[..7], v(&all[..7]));
+        assert_eq!(got[7..9], v(&["しようはみてい", "シヨウハミテイ"]));
+        assert_eq!(got[9..], v(&all[7..]));
+        let got = arrange("しようはみてい", None, v(&model[..3]));
+        assert_eq!(got[3..], v(&["しようはみてい", "シヨウハミテイ"]));
+        let got = arrange("すまーとふぉん", None, v(&["スマートフォン", "スマホ用"]));
+        assert_eq!(got[0], "スマートフォン");
+        assert_eq!(got.last().unwrap(), "すまーとふぉん");
     }
 
     #[test]

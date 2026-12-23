@@ -5,94 +5,105 @@
 //! えもじ / かおもじ list them all at the end. A reading of one followed by
 //! a particle (にこにこを) gives it with the particle.
 
-use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../data/emoji.tsv");
 
 /// Emoji put among the first candidates; the rest go at the end.
 const INLINE: usize = 3;
+const WORDS_BEFORE: usize = 7;
 
 /// Particles a reading of an emoji may end in.
 const PARTICLES: &[&str] = &["を", "が", "は", "に", "で", "の", "と", "も", "や"];
 
-#[derive(Default)]
-struct Table {
-    emoji: HashMap<String, Vec<&'static str>>,
-    kaomoji: HashMap<String, Vec<&'static str>>,
-    all_emoji: Vec<&'static str>,
-    all_kaomoji: Vec<&'static str>,
+fn hash(reading: &str) -> u32 {
+    reading.bytes().fold(0x811c_9dc5, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
 }
 
-fn table() -> &'static Table {
-    static T: OnceLock<Table> = OnceLock::new();
-    T.get_or_init(|| {
-        let mut t = Table::default();
-        for line in TABLE.lines() {
-            if line.starts_with('#') {
-                continue;
+fn rows() -> impl Iterator<Item = &'static str> {
+    TABLE.lines().filter(|l| !l.starts_with('#'))
+}
+
+fn symbol(row: &'static str) -> Option<(&'static str, bool)> {
+    let mut cols = row.split('\t');
+    Some((cols.next()?, cols.next()? == "k"))
+}
+
+fn index() -> &'static [u64] {
+    static INDEX: OnceLock<Box<[u64]>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let (mut index, mut at) = (Vec::with_capacity(TABLE.len() / 16), 0);
+        for line in TABLE.split_inclusive('\n') {
+            let row = line.trim_end_matches(['\r', '\n']);
+            let named = row.match_indices('\t').nth(1).map(|(i, _)| i + 1);
+            if let Some(mut from) = named.filter(|_| !row.starts_with('#')) {
+                for reading in row[from..].split(' ') {
+                    index.push(u64::from(hash(reading)) << 32 | (at + from) as u64);
+                    from += reading.len() + 1;
+                }
             }
-            let mut cols = line.split('\t');
-            let (Some(sym), Some(kind), Some(readings)) = (cols.next(), cols.next(), cols.next())
-            else {
-                continue;
-            };
-            let (map, all) = if kind == "k" {
-                (&mut t.kaomoji, &mut t.all_kaomoji)
-            } else {
-                (&mut t.emoji, &mut t.all_emoji)
-            };
-            all.push(sym);
-            for r in readings.split(' ') {
-                map.entry(r.to_string()).or_default().push(sym);
-            }
+            at += line.len();
         }
-        t
+        index.sort_unstable();
+        index.into()
     })
+}
+
+fn named(reading: &str) -> Vec<(&'static str, bool)> {
+    let (index, h) = (index(), hash(reading));
+    let from = index.partition_point(|&e| ((e >> 32) as u32) < h);
+    index[from..]
+        .iter()
+        .take_while(|&&e| (e >> 32) as u32 == h)
+        .filter_map(|&e| {
+            let at = e as u32 as usize;
+            let rest = TABLE[at..].strip_prefix(reading)?;
+            if !rest.is_empty() && !rest.starts_with([' ', '\r', '\n', '\t']) {
+                return None;
+            }
+            let row = TABLE[..at].rfind('\n').map_or(0, |n| n + 1);
+            symbol(&TABLE[row..])
+        })
+        .collect()
+}
+
+fn all(kaomoji: bool) -> Vec<String> {
+    rows()
+        .filter_map(symbol)
+        .filter(|&(_, k)| k == kaomoji)
+        .map(|(s, _)| s.to_string())
+        .collect()
 }
 
 /// The emoji and kaomoji of `reading`: (put among the first, at the end).
 pub fn candidates(reading: &str) -> (Vec<String>, Vec<String>) {
-    let t = table();
     match reading {
-        "えもじ" => {
-            return (
-                Vec::new(),
-                t.all_emoji.iter().map(|s| s.to_string()).collect(),
-            )
-        }
-        "かおもじ" => {
-            return (
-                Vec::new(),
-                t.all_kaomoji.iter().map(|s| s.to_string()).collect(),
-            )
-        }
+        "えもじ" => return (Vec::new(), all(false)),
+        "かおもじ" => return (Vec::new(), all(true)),
         _ => {}
     }
-    let (word, particle) = match (
-        t.emoji.contains_key(reading) || t.kaomoji.contains_key(reading),
-        reading,
-    ) {
-        (true, r) => (r, ""),
-        (false, r) => match PARTICLES
+    let mut found = named(reading);
+    let mut particle = "";
+    if found.is_empty() {
+        if let Some((w, p)) = PARTICLES
             .iter()
-            .find_map(|p| r.strip_suffix(p).map(|w| (w, *p)))
+            .find_map(|p| reading.strip_suffix(p).map(|w| (w, *p)))
+            .filter(|(w, _)| w.chars().count() >= 2)
         {
-            Some((w, p)) if w.chars().count() >= 2 => (w, p),
-            _ => (r, ""),
-        },
+            found = named(w);
+            particle = p;
+        }
+    }
+    let of = |kaomoji: bool| {
+        found
+            .iter()
+            .filter(move |&&(_, k)| k == kaomoji)
+            .map(|(s, _)| format!("{s}{particle}"))
+            .collect::<Vec<String>>()
     };
-    let with = |s: &&str| format!("{s}{particle}");
-    let emoji: Vec<String> = t
-        .emoji
-        .get(word)
-        .map(|v| v.iter().map(with).collect())
-        .unwrap_or_default();
-    let kaomoji: Vec<String> = t
-        .kaomoji
-        .get(word)
-        .map(|v| v.iter().map(with).collect())
-        .unwrap_or_default();
+    let (emoji, kaomoji) = (of(false), of(true));
     // with a particle (かさの: ⛱の) they are a guess: at the end only
     let inline_n = if particle.is_empty() { INLINE } else { 0 };
     let inline: Vec<String> = emoji.iter().take(inline_n).cloned().collect();
@@ -107,7 +118,20 @@ pub fn insert(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if inline.is_empty() && end.is_empty() {
         return candidates;
     }
-    let mut out = crate::date_time::insert(reading, candidates, inline);
+    let mut out: Vec<String> = candidates
+        .into_iter()
+        .filter(|c| !inline.contains(c))
+        .collect();
+    let kana = [
+        reading.to_string(),
+        crate::kana_candidates::to_katakana(reading),
+    ];
+    let after_kana = out
+        .iter()
+        .rposition(|c| kana.contains(c))
+        .map_or(0, |i| i + 1);
+    let at = after_kana.max(out.len().min(WORDS_BEFORE));
+    out.splice(at..at, inline);
     for c in end {
         if !out.contains(&c) {
             out.push(c);
@@ -128,11 +152,23 @@ mod tests {
     fn emoji_go_after_the_kana_and_kaomoji_last() {
         let out = insert("にこにこ", list(&["ニコニコ", "にこにこ", "にこ二個"]));
         assert_eq!(out[0], "ニコニコ");
-        let kana = out.iter().position(|c| c == "にこにこ").unwrap();
-        assert!(out[kana + 1].chars().all(|c| !c.is_ascii()) && out[kana + 1] != "にこ二個");
+        assert_eq!(out[..3], ["ニコニコ", "にこにこ", "にこ二個"]);
+        assert!(out[3].chars().all(|c| c as u32 > 0x2000), "{out:?}");
         // kaomoji last
         assert!(out.last().unwrap().contains('^'));
         assert!(out.contains(&"＼(^o^)／".to_string()));
+    }
+
+    #[test]
+    fn emoji_leave_the_words_of_a_short_reading_the_first_places() {
+        let words = ["花", "はな", "ハナ", "鼻", "華", "端", "派な", "洟", "英"];
+        let out = insert("はな", list(&words));
+        assert_eq!(out[..7], words[..7]);
+        assert!(out[7..10].iter().all(|c| !words.contains(&c.as_str())));
+        assert_eq!(out[10..12], ["洟", "英"]);
+        let out = insert("て", list(&["て", "手", "照", "テ"]));
+        assert_eq!(out[..4], ["て", "手", "照", "テ"]);
+        assert_eq!(out.iter().filter(|c| *c == "手").count(), 1);
     }
 
     #[test]
@@ -142,6 +178,27 @@ mod tests {
         assert!(inline.is_empty() && !end.is_empty() && end.iter().all(|c| c.ends_with('を')));
         let (inline, end) = candidates("きょうを");
         assert!(inline.is_empty() && end.is_empty());
+    }
+
+    #[test]
+    fn every_reading_gives_its_rows_in_order() {
+        let mut rows: std::collections::HashMap<&str, Vec<(&str, bool)>> = Default::default();
+        for line in TABLE.lines().filter(|l| !l.starts_with('#')) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            for r in cols[2].split(' ') {
+                rows.entry(r).or_default().push((cols[0], cols[1] == "k"));
+            }
+        }
+        assert!(rows.len() > 1000);
+        for (reading, listed) in &rows {
+            assert_eq!(&named(reading), listed, "{reading}");
+        }
+        for reading in ["", "に", "にこにこに", "ぬるぽが", "k", "🙂"] {
+            assert_eq!(
+                named(reading),
+                rows.get(reading).cloned().unwrap_or_default()
+            );
+        }
     }
 
     #[test]

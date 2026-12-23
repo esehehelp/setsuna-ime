@@ -16,7 +16,7 @@ use crate::pipeline::symtoken;
 /// Readings longer than this many chars are converted in chunks, and no
 /// chunk is longer. Matches `max_seq_len - 2` (126 for 128-token models) so
 /// long single-pass readings stay coherent rather than splitting at 80 chars.
-pub const MAX_CHUNK: usize = 126;
+pub const MAX_CHUNK: usize = 80;
 /// Where a chunk with no comma to end at is cut.
 const HARD_CUT: usize = 60;
 /// A chunk ends at a comma only when it is at least this long.
@@ -293,6 +293,12 @@ mod tests {
         assert_eq!(split("", 80), [""]);
         let long = "あ".repeat(MAX_CHUNK);
         assert_eq!(split(&long, MAX_CHUNK), [long]);
+        let sentences = [
+            "きしょくわるいなぁ、しんぷるにのうりょくがたかくてやることがわかっている。",
+            "できることといまやるべきこと、やるべきでないことのくべつがかなりできる。",
+            "おーばーえんじにありんぐになるほうがおおそうだがこっちはいくら",
+        ];
+        assert_eq!(split(&sentences.concat(), MAX_CHUNK), sentences);
     }
 
     #[test]

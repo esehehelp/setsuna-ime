@@ -588,6 +588,7 @@ pub struct FrontendCfg {
     pub escape_to_kana: serde::de::IgnoredAny,
     pub mark_uncertain: bool,
     pub end_hold_ms: u64,
+    pub start_hold_ms: u64,
     #[serde(default, skip_serializing)]
     pub preedit_cursor_at_start: serde::de::IgnoredAny,
     /// Directory of the mixed-input model (`setsuna_core::mixed`): English
@@ -795,6 +796,7 @@ impl Default for FrontendCfg {
             escape_to_kana: Default::default(),
             mark_uncertain: true,
             end_hold_ms: 400,
+            start_hold_ms: 200,
             preedit_cursor_at_start: Default::default(),
             mixed_model: None,
             name_dictionary_file: None,
@@ -1241,7 +1243,7 @@ impl Config {
             return Err(e).with_context(|| format!("write {}", tmp.display()));
         }
         prepare(&tmp);
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        if let Err(e) = crate::private_file::replace(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("replace {}", path.display()));
         }

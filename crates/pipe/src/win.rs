@@ -883,7 +883,49 @@ mod tests {
         assert!(std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
-            .all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")));
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .all(|name| !(name.starts_with("key.") && name.ends_with(".tmp"))));
+    }
+
+    #[test]
+    fn a_file_in_use_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("setsuna-in-use-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, tmp) = (dir.join("key"), dir.join("key.tmp"));
+        let key = "0123456789abcdef0123456789abcdef";
+        std::fs::write(&path, key).unwrap();
+        let hold = |share: u32| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(share)
+                .open(&path)
+                .unwrap()
+        };
+        let let_go = |file: std::fs::File, ms: u64| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                drop(file);
+            })
+        };
+        let file = hold(0);
+        assert!(std::fs::read(&path).is_err());
+        let held = let_go(file, 15);
+        assert_eq!(read_key(&path).unwrap().as_deref(), Some(key));
+        held.join().unwrap();
+        let file = hold(0);
+        assert!(read_key(&path).is_err());
+        drop(file);
+        std::fs::write(&path, "broken").unwrap();
+        assert_eq!(read_key(&path).unwrap(), None);
+        std::fs::write(&tmp, key).unwrap();
+        let file = hold(1);
+        assert!(std::fs::rename(&tmp, &path).is_err());
+        let held = let_go(file, 150);
+        tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)).unwrap();
+        held.join().unwrap();
+        assert_eq!(read_key(&path).unwrap().as_deref(), Some(key));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -893,9 +935,16 @@ mod tests {
         assert_eq!(proof_pid(&name), None);
         let path = write_proof(&name, &user).unwrap();
         assert_eq!(proof_pid(&name), Some(std::process::id()));
-        std::fs::write(&path, "1").unwrap();
+        let mut other = std::process::Command::new("cmd.exe")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::fs::write(&path, other.id().to_string()).unwrap();
         remove_proof(&path);
-        assert_eq!(proof_pid(&name), Some(1));
+        assert_eq!(proof_pid(&name), Some(other.id()));
+        drop(other.stdin.take());
+        other.wait().unwrap();
         write_proof(&name, &user).unwrap();
         assert_eq!(proof_pid(&name), Some(std::process::id()));
         remove_proof(&path);
@@ -946,11 +995,39 @@ pub fn pipe_dir() -> Option<PathBuf> {
     )
 }
 
+const IN_USE_TRIES: u32 = 12;
+const IN_USE_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+const PLACE_TRIES: u32 = 100;
+
+fn unless_in_use<T>(act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    tried(IN_USE_TRIES, act)
+}
+
+fn tried<T>(times: u32, mut act: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    const ACCESS_DENIED: i32 = 5;
+    const SHARING_VIOLATION: i32 = 32;
+    const LOCK_VIOLATION: i32 = 33;
+    for _ in 1..times {
+        match act() {
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(ACCESS_DENIED | SHARING_VIOLATION | LOCK_VIOLATION)
+                ) =>
+            {
+                std::thread::sleep(IN_USE_WAIT)
+            }
+            done => return done,
+        }
+    }
+    act()
+}
+
 pub fn login_key(user_sid: &str, create: bool) -> io::Result<String> {
     let dir =
         pipe_dir().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no USERPROFILE"))?;
     let path = dir.join("key");
-    if let Some(key) = read_key(&path) {
+    if let Some(key) = read_key(&path)? {
         return Ok(key);
     }
     if !create {
@@ -966,11 +1043,17 @@ pub fn login_key(user_sid: &str, create: bool) -> io::Result<String> {
     let tmp = dir.join(format!("key.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     write_for_app_containers(&tmp, key.as_bytes(), user_sid)?;
-    if std::fs::hard_link(&tmp, &path).is_err() && read_key(&path).is_none() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
-    let _ = std::fs::remove_file(&tmp);
-    read_key(&path).ok_or_else(|| {
+    let placed = match std::fs::hard_link(&tmp, &path) {
+        Ok(()) => Ok(()),
+        Err(_) => match read_key(&path) {
+            Ok(None) => tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)),
+            Ok(Some(_)) => Ok(()),
+            Err(e) => Err(e),
+        },
+    };
+    let _ = unless_in_use(|| std::fs::remove_file(&tmp));
+    placed?;
+    read_key(&path)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
             format!("no login key at {}", path.display()),
@@ -978,10 +1061,21 @@ pub fn login_key(user_sid: &str, create: bool) -> io::Result<String> {
     })
 }
 
-fn read_key(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
+fn read_key(path: &Path) -> io::Result<Option<String>> {
+    let Some(text) = read_if_there(path)? else {
+        return Ok(None);
+    };
     let key = text.trim();
-    (key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit())).then(|| key.to_string())
+    let whole = key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit());
+    Ok(whole.then(|| key.to_string()))
+}
+
+fn read_if_there(path: &Path) -> io::Result<Option<String>> {
+    match unless_in_use(|| std::fs::read(path)) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn random(buf: &mut [u8]) -> io::Result<()> {
@@ -1052,7 +1146,7 @@ fn proof_path(pipe_name: &str) -> Option<PathBuf> {
 }
 
 fn proof_at(path: &Path) -> Option<u32> {
-    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    read_if_there(path).ok()??.trim().parse().ok()
 }
 
 pub fn proof_pid(pipe_name: &str) -> Option<u32> {
@@ -1068,7 +1162,7 @@ pub fn write_proof(pipe_name: &str, user_sid: &str) -> io::Result<PathBuf> {
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     write_for_app_containers(&tmp, std::process::id().to_string().as_bytes(), user_sid)?;
-    if let Err(e) = std::fs::rename(&tmp, &path) {
+    if let Err(e) = tried(PLACE_TRIES, || std::fs::rename(&tmp, &path)) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -1076,7 +1170,13 @@ pub fn write_proof(pipe_name: &str, user_sid: &str) -> io::Result<PathBuf> {
         for e in entries.flatten() {
             let other = e.path();
             let is_proof = other.extension().is_some_and(|x| x == "pid");
-            if is_proof && other != path && proof_at(&other).is_none_or(|pid| !is_running(pid)) {
+            if !is_proof || other == path {
+                continue;
+            }
+            let Ok(Some(text)) = read_if_there(&other) else {
+                continue;
+            };
+            if !text.trim().parse().is_ok_and(is_running) {
                 let _ = std::fs::remove_file(&other);
             }
         }

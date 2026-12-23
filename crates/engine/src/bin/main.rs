@@ -809,6 +809,10 @@ fn to_line(response: &Response) -> String {
 }
 
 fn run_daemon(args: EngineArgs) -> Result<()> {
+    #[cfg(windows)]
+    if let Err(e) = setsuna_pipe::resident::prefer_this_process() {
+        eprintln!("setsuna-engine daemon: priority not raised: {e}");
+    }
     let (mut daemon, ready) = Daemon::load(args)?;
     let stdout = std::io::stdout();
     let mut out = stdout.lock();

@@ -203,17 +203,27 @@ impl Session {
     /// old one, as on Windows.
     pub fn configure_with(&mut self, cfg: &Config, client: Option<Box<dyn EngineClient>>) {
         crate::diagnostics::set_log_typed_text(cfg.diagnostics.log_typed_text);
+        let (learning, predictor) = self.bridge.take_history();
         match client {
-            Some(client) => self.bridge = EngineBridge::with_frontend(Some(client), &cfg.frontend),
+            Some(client) => {
+                let mode = self.bridge.input_mode();
+                self.bridge = EngineBridge::with_frontend(Some(client), &cfg.frontend);
+                self.bridge.set_input_mode(mode);
+            }
             None => self.bridge.reset_preserving_client(&cfg.frontend),
         }
-        self.bridge.set_learning(Learning::open(&cfg.learning));
+        self.bridge
+            .set_learning(Learning::open_again(learning, &cfg.learning));
         self.bridge.set_lexicon(&cfg.lexicon);
         self.bridge.set_hidden(crate::hidden::Hidden::open());
         self.bridge.set_pinned(crate::pinned::Pinned::open());
         self.bridge.set_saves_settings(true);
         self.bridge.use_user_dictionary_file();
-        self.bridge.open_predictor(&cfg.frontend);
+        self.bridge.set_predictor(if cfg.frontend.prediction {
+            crate::predict::Predictor::open_again(predictor)
+        } else {
+            None
+        });
         self.bridge
             .set_candidate_paging(cfg.ui.candidate_window.page(), true);
         self.bridge.set_live_conversion(live_conversion(cfg));
@@ -378,6 +388,9 @@ impl Session {
                 self.bridge.set_app_context(before_caret);
             }
         }
+        if !self.bridge.is_active() {
+            self.view.status.clear();
+        }
         let clear_translate = self.bridge.cancel_translate();
         let outcome = match kind {
             Some(kind) => self.dispatch(kind),
@@ -425,6 +438,7 @@ impl Session {
             KeyKind::Down => b.handle_down(),
             KeyKind::PageUp => b.handle_page_up(),
             KeyKind::PageDown => b.handle_page_down(),
+            KeyKind::Convert => b.handle_convert(),
             KeyKind::Delete => b.handle_delete(),
             KeyKind::Home => b.handle_home_end(false),
             KeyKind::End => b.handle_home_end(true),
@@ -538,7 +552,10 @@ impl Session {
         self.view.caret = self.bridge.caret();
         self.view.reading = self.bridge.shown_reading().unwrap_or_default();
         self.view.form = self.bridge.shown_form().map(|f| f.label());
-        let suggestions = self.bridge.suggestions();
+        let mut suggestions = self.bridge.suggestions();
+        if suggestions.is_empty() && self.bridge.suggestions_coming() {
+            suggestions = std::mem::take(&mut self.view.suggestions);
+        }
         // at most a page of the conversion, so the panel never grows past it
         self.view.suggestions = suggestions
             .iter()
@@ -943,6 +960,37 @@ mod tests {
     }
 
     #[test]
+    fn suggestions_stay_up_until_the_next_conversion_is_in() {
+        let (mut s, echo) = session_with(|c| c.frontend.live_conversion = Some(false));
+        echo.answer("きょうは", &["今日は", "京は"]);
+        type_str(&mut s, "kyouha");
+        assert!(s.apply_async_result());
+        for key in ["i", "i"] {
+            type_str(&mut s, key);
+            assert_eq!(s.view().suggestions[..2], ["今日は", "京は"], "{key}");
+        }
+        assert_eq!(s.view().preedit, vec!["きょうはいい"]);
+        echo.answer("きょうはいい", &["今日はいい", "京はいい"]);
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().suggestions[..2], ["今日はいい", "京はいい"]);
+        type_str(&mut s, "e");
+        assert!(!s.view().suggestions.is_empty());
+        echo.answer("きょうはいいえ", &[]);
+        assert!(s.apply_async_result());
+        assert!(!s.view().suggestions.contains(&"今日はいい".to_string()));
+        echo.answer("きょうはいい", &["今日はいい", "京はいい"]);
+        press(&mut s, 0xff08, 0);
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().suggestions[0], "今日はいい");
+        type_str(&mut s, "ne");
+        assert!(!s.view().suggestions.is_empty());
+        press(&mut s, RETURN, 0);
+        assert!(s.view().suggestions.is_empty());
+        type_str(&mut s, "a");
+        assert!(s.view().suggestions.is_empty());
+    }
+
+    #[test]
     fn a_caret_moved_by_hand_is_shown() {
         let (mut s, _) = session_with(|_| {});
         type_str(&mut s, "kana");
@@ -1122,6 +1170,60 @@ mod tests {
         echo.deliver_translation();
         assert!(!s.apply_async_result());
         assert_ne!(s.view().preedit, vec!["Today"]);
+    }
+
+    #[test]
+    fn a_switch_committed_with_enter_leaves_its_message_in_the_view() {
+        let (mut s, echo) = session();
+        s.bridge.set_saves_settings(false);
+        type_str(&mut s, "komando");
+        echo.answer("こまんど", &["コマンド"]);
+        s.apply_async_result();
+        assert!(press(&mut s, SPACE, 0));
+        assert!(press(&mut s, DOWN, 0));
+        assert_eq!(s.view().preedit, vec!["【ライブ変換をオフ】"]);
+        assert!(press(&mut s, RETURN, 0));
+        assert!(s.view().commits.is_empty());
+        assert!(s.view().candidates.is_empty());
+        assert!(
+            s.view().status.starts_with("ライブ変換をオフにしました"),
+            "{:?}",
+            s.view().status
+        );
+        type_str(&mut s, "a");
+        assert!(s.view().status.is_empty());
+    }
+
+    #[test]
+    fn a_new_engine_keeps_the_input_mode() {
+        let (mut s, echo) = session();
+        assert!(press(&mut s, 0xff26, 0));
+        assert_eq!(s.input_mode(), InputMode::Katakana);
+        s.configure_with(&Config::default(), Some(Box::new(echo.clone())));
+        assert_eq!(s.input_mode(), InputMode::Katakana);
+        type_str(&mut s, "ka");
+        assert_eq!(s.view().preedit, vec!["カ"]);
+    }
+
+    #[test]
+    fn a_conversion_landing_while_translating_is_translated_instead() {
+        let (mut s, echo) = session();
+        for (ja, en) in [("今日は", "Today"), ("京は", "The capital")] {
+            echo.translations.borrow_mut().insert(ja.into(), en.into());
+        }
+        type_str(&mut s, "kyouha");
+        assert!(press(&mut s, keys::F11, 0));
+        assert_eq!(s.view().status, "英訳中…");
+        echo.answer("きょうは", &["今日は"]);
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().preedit, vec!["今日は"]);
+        echo.deliver_translation();
+        s.apply_async_result();
+        assert_eq!(s.view().status, "英訳中…");
+        echo.deliver_translation();
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().preedit, vec!["Today"]);
+        assert!(s.view().status.is_empty());
     }
 
     #[test]

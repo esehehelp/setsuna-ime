@@ -28,6 +28,7 @@ use anyhow::{ensure, Result};
 use std::borrow::Cow;
 
 pub(super) const VERSION: usize = 4;
+pub(super) const CHECKS: u32 = 1;
 /// Strings in a block of a front-coded table.
 const BLOCK: usize = 16;
 /// An entry's cost: centinats up to 2^12 - 1 (40.95 nats).
@@ -497,7 +498,7 @@ pub(super) struct Packed {
 impl Packed {
     /// The packed lexicon in `b` (its header read: keys, entries, readings,
     /// ids, triples).
-    pub(super) fn open(b: &[u8]) -> Result<Self> {
+    pub(super) fn open(b: &[u8], sound: bool) -> Result<Self> {
         let (keys, entries, readings, ids, triples) = (
             u32_at(b, 12),
             u32_at(b, 16),
@@ -603,7 +604,9 @@ impl Packed {
             conn_book: sec(Sec::ConnBook).0,
         })
         .and_then(|p| {
-            p.check(b, readings, triples)?;
+            if !sound {
+                p.check(b, readings, triples)?;
+            }
             Ok(p)
         })
     }

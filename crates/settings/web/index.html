@@ -411,6 +411,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 <div class="card">
   <div class="row">
     <div class="text">
+      <div class="title">ライブ変換</div>
+      <div class="desc">入力中の文をその場で漢字に変換して表示します。オフにすると、入力中はかなのまま表示し、変換候補を候補ウィンドウに表示します。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.live_conversion" data-unset="on"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">入力ミスの補正</div>
       <div class="desc">ローマ字として解釈できない入力に対し、隣接キー・余分なキー・文字の入れ替えを補正した候補を提示します（例: kaisga → 会社）。「ず／づ」の取り違えも補正します（例: tuzuku → 続く）。</div>
     </div>
@@ -434,6 +441,12 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
     <div class="text">
       <div class="title">ライブ変換で末尾を変換するまでの待ち時間</div>
       <div class="desc">ライブ変換中、入力途中の最後の語はかなのまま表示し、入力の手が止まってからこの時間がたつと変換します。短くするほど早く変換されますが、入力途中に表示が変わりやすくなります。0 にすると末尾も入力のたびに変換します。既定は 400ms です。</div>
+    </div>
+  </div>
+  <div class="row" data-range="frontend.start_hold_ms" data-min="0" data-max="500" data-step="50" data-unit="ms">
+    <div class="text">
+      <div class="title">ライブ変換で前の語の切り替えを待つ時間</div>
+      <div class="desc">入力を続けている間に前の語の変換が変わるときは、次の入力でも同じ結果になるか、この時間だけ手が止まってから切り替えます（例: 完了が→官僚が→完了が、という入れ替わりを抑えます）。Enter で確定するのは、そのとき表示されている方です。0 にすると入力のたびに切り替えます。既定は 200ms です。</div>
     </div>
   </div>
 </div>
@@ -578,8 +591,8 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 <div class="card">
   <div class="row">
     <div class="text">
-      <div class="title">登録単語</div>
-      <div class="desc" id="dict_desc">読みはひらがなで入力します（ローマ字入力可）。英字・記号のみの読み（例: w → (笑)）はそのまま入力して Space キーで変換できます。読み全体だけでなく一部に一致した場合も候補に表示されます。品詞に「短縮よみ」を指定すると完全一致時のみ表示され、「抑制単語」を指定すると変換候補から除外されます。</div>
+      <div class="title" id="dict_title">登録単語</div>
+      <div class="desc">読みはひらがなで入力します（ローマ字入力可）。英字・記号のみの読み（例: w → (笑)）はそのまま入力して Space キーで変換できます。読み全体だけでなく一部に一致した場合も候補に表示されます。品詞に「短縮よみ」を指定すると完全一致時のみ表示され、「抑制単語」を指定すると変換候補から除外されます。</div>
     </div>
     <div class="control">
       <input type="text" id="dict_search" placeholder="検索">
@@ -811,6 +824,13 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
   <div class="row">
     <div class="text">
+      <div class="title">URL・ファイルパスの自動判別</div>
+      <div class="desc">https:// や ~/、C:\ などで始まる入力を、かなに変換せず英数字のまま表示します。既定はオンです。</div>
+    </div>
+    <div class="control" data-switch="frontend.auto_ascii"></div>
+  </div>
+  <div class="row">
+    <div class="text">
       <div class="title">英訳</div>
       <div class="desc">変換中の文を英訳キーで英語にします。オフにすると英訳モデルを読み込まず（エンジンのメモリが約 150MB 減ります）、英訳キーも効かなくなります。</div>
     </div>
@@ -976,6 +996,18 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
 </div>
 
+<div class="modal" id="close_notice" hidden>
+  <div class="box">
+    <h3>保存していない変更があります</h3>
+    <p>このまま閉じると、変更は失われます。</p>
+    <div class="actions">
+      <button id="close_stay">編集に戻る</button>
+      <button id="close_discard">保存せずに閉じる</button>
+      <button class="primary" id="close_save">保存して閉じる</button>
+    </div>
+  </div>
+</div>
+
 <div class="bar">
   <div class="inner">
     <div class="status" id="status"></div>
@@ -1032,7 +1064,13 @@ let cfg = null;        // the config being edited
 let saved = "";        // JSON of the config as last loaded / saved
 let canSave = false;   // false while the file could not be read
 let learned = null;
+let hasHistory = false;
 let dict = [];
+let dictEdited = false;
+let awaited = 0;
+let toldUnsaved = false;
+let closing = false;
+const DICT_SHOWN = 300;
 const DICT_POS = ["名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "抑制単語"];
 let hidden = [];
 let pinned = [];
@@ -1213,7 +1251,7 @@ function render() {
   renderSymbols();
   for (const slot of document.querySelectorAll("[data-switch]")) {
     const path = slot.dataset.switch;
-    slot.replaceChildren(toggle(at(path), (v) => { setAt(path, v); changed(); }));
+    slot.replaceChildren(toggle(at(path) ?? slot.dataset.unset === "on", (v) => { setAt(path, v); changed(); }));
   }
   for (const row of document.querySelectorAll("[data-range]")) {
     const path = row.dataset.range;
@@ -1432,21 +1470,33 @@ function renderDict() {
   const rows = dict
     .map((e, i) => [e, i])
     .filter(([e]) => !query || e.reading.includes(query) || e.word.includes(query));
-  $("dict_rows").replaceChildren(...rows.slice(0, 300).map(([e, i]) => {
+  const shown = rows.slice(0, DICT_SHOWN).map(([e, i]) => {
     const reading = el("input", { type: "text", value: e.reading, placeholder: "読み" });
     const word = el("input", { type: "text", value: e.word, placeholder: "単語" });
     const pos = el("select", {}, ...[...new Set([...DICT_POS, e.pos])].map((p) =>
       el("option", { value: p, textContent: p, selected: p === e.pos })));
     const comment = el("input", { type: "text", value: e.comment, placeholder: "コメント" });
-    reading.addEventListener("input", () => { e.reading = reading.value; });
-    word.addEventListener("input", () => { e.word = word.value; });
-    pos.addEventListener("change", () => { e.pos = pos.value; });
-    comment.addEventListener("input", () => { e.comment = comment.value; });
+    reading.addEventListener("input", () => { e.reading = reading.value; editedDict(); });
+    word.addEventListener("input", () => { e.word = word.value; editedDict(); });
+    pos.addEventListener("change", () => { e.pos = pos.value; editedDict(); });
+    comment.addEventListener("input", () => { e.comment = comment.value; editedDict(); });
     const del = el("button", { textContent: "削除", className: "danger" });
-    del.addEventListener("click", () => { dict.splice(i, 1); renderDict(); });
+    del.addEventListener("click", () => { dict.splice(i, 1); renderDict(); editedDict(); });
     return el("div", { className: "rep" }, reading, word, pos, comment, del);
-  }));
-  $("dict_desc").dataset.count = dict.length;
+  });
+  if (rows.length > shown.length) {
+    shown.push(el("div", {
+      className: "empty",
+      textContent: `${rows.length} 件のうち ${shown.length} 件を表示しています。検索で絞り込めます。`,
+    }));
+  }
+  $("dict_rows").replaceChildren(...shown);
+  $("dict_title").textContent = dict.length ? `登録単語（${dict.length} 件）` : "登録単語";
+}
+
+function editedDict() {
+  dictEdited = true;
+  changed();
 }
 
 $("dict_search").addEventListener("input", renderDict);
@@ -1454,6 +1504,8 @@ $("dict_add").addEventListener("click", () => {
   dict.unshift({ reading: "", word: "", pos: "名詞", comment: "" });
   $("dict_search").value = "";
   renderDict();
+  editedDict();
+  $("dict_rows").querySelector("input")?.focus();
 });
 $("dict_save").addEventListener("click", () => send({ type: "dict_save", entries: dict }));
 $("dict_import").addEventListener("click", () => $("dict_file").click());
@@ -1520,7 +1572,7 @@ function renderLearned() {
     no.addEventListener("click", () => { confirmClear = false; renderLearned(); });
     box.replaceChildren(el("span", { textContent: "学習履歴をすべて消去しますか？" }), yes, no);
   } else {
-    const clear = el("button", { textContent: "学習履歴を消去", disabled: !(learned > 0) });
+    const clear = el("button", { textContent: "学習履歴を消去", disabled: !hasHistory });
     clear.addEventListener("click", () => { confirmClear = true; renderLearned(); });
     box.replaceChildren(clear);
   }
@@ -1562,8 +1614,32 @@ function changed() {
     row.classList.toggle("disabled", !cfg.learning.enabled);
   }
   const dirty = configDirty() || keyboardDirty();
-  $("save").disabled = !(dirty && canSave);
-  $("revert").disabled = !dirty;
+  $("save").disabled = !(dirty && canSave || dictEdited);
+  $("revert").disabled = !(dirty || dictEdited);
+  if (!ANDROID && toldUnsaved !== unsaved()) {
+    toldUnsaved = unsaved();
+    send({ type: "unsaved", unsaved: toldUnsaved });
+  }
+}
+
+function unsaved() {
+  return cfg !== null && (configDirty() || keyboardDirty() || dictEdited);
+}
+
+function askToClose() {
+  if (!unsaved()) {
+    send({ type: "close" });
+    return;
+  }
+  $("close_save").disabled = $("save").disabled;
+  $("close_notice").hidden = false;
+  $($("close_save").disabled ? "close_stay" : "close_save").focus();
+}
+
+function closeOnceSaved() {
+  if (!closing || awaited > 0) return;
+  closing = false;
+  if (!unsaved()) send({ type: "close" });
 }
 
 $("punctuation").addEventListener("change", (e) => { cfg.frontend.punctuation = e.target.value; changed(); });
@@ -1744,16 +1820,37 @@ $("plan_ok").addEventListener("click", () => {
 });
 
 $("save").addEventListener("click", () => {
-  if (configDirty()) send({ type: "save", config: cfg });
-  if (keyboardDirty()) send({ type: "keyboard_save", keyboard: kb });
+  const messages = [];
+  if (canSave && configDirty()) messages.push({ type: "save", config: cfg });
+  if (canSave && keyboardDirty()) messages.push({ type: "keyboard_save", keyboard: kb });
+  if (dictEdited) messages.push({ type: "dict_save", entries: dict });
+  awaited = messages.length;
+  $("status").textContent = "";
+  messages.forEach(send);
 });
 $("revert").addEventListener("click", () => {
   cfg = JSON.parse(saved);
   if (kb) kb = JSON.parse(kbSaved);
+  if (dictEdited) send({ type: "dict_load" });
   render();
   $("status").textContent = "";
 });
+$("close_stay").addEventListener("click", () => {
+  $("close_notice").hidden = true;
+  send({ type: "stay" });
+});
+$("close_discard").addEventListener("click", () => send({ type: "close" }));
+$("close_save").addEventListener("click", () => {
+  $("close_notice").hidden = true;
+  send({ type: "stay" });
+  closing = true;
+  $("save").click();
+});
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("close_notice").hidden) {
+    $("close_stay").click();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === "s") {
     e.preventDefault();
     if (!$("save").disabled) $("save").click();
@@ -1795,7 +1892,19 @@ $("app_get_dicts").addEventListener("click", () => startDownload("dictionaries")
 
 window.setsuna = {
   receive(msg) {
-    if (msg.status !== undefined && msg.status !== null) $("status").textContent = msg.status;
+    if (msg.type === "closing") {
+      askToClose();
+      return;
+    }
+    this.take(msg);
+    closeOnceSaved();
+  },
+  take(msg) {
+    if (msg.status !== undefined && msg.status !== null) {
+      const before = awaited > 0 ? $("status").textContent : "";
+      $("status").textContent = before ? `${before} ${msg.status}` : msg.status;
+    }
+    if (awaited > 0) awaited -= 1;
     if (msg.type === "rewriter") {
       rw = msg;
       if (cfg) renderAccount();
@@ -1830,11 +1939,16 @@ window.setsuna = {
       if (msg.imported) {
         const key = (e) => `${e.reading}\t${e.word}\t${e.pos}`;
         const have = new Set(dict.map(key));
-        dict.push(...msg.imported.filter((e) => !have.has(key(e))));
+        const added = msg.imported.filter((e) => !have.has(key(e)));
+        dict = dict.concat(added);
+        if (added.length) dictEdited = true;
       } else if (msg.entries) {
-        dict = msg.entries;
+        const left = msg.left ?? [];
+        dict = left.concat(msg.entries);
+        dictEdited = left.length > 0;
       }
       renderDict();
+      changed();
       return;
     }
     if (msg.type !== "state") return;
@@ -1844,6 +1958,7 @@ window.setsuna = {
     }
     symbolKeys = msg.symbol_keys ?? [];
     learned = msg.learned;
+    hasHistory = msg.history === true;
     renderLearned();
     hidden = msg.hidden ?? [];
     renderHidden();

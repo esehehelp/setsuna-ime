@@ -164,7 +164,7 @@ pub const UNKNOWN_COST: f32 = 30.0;
 enum Bytes {
     Mapped {
         map: memmap2::Mmap,
-        _file: std::fs::File,
+        file: std::fs::File,
     },
     Owned(Vec<u8>),
 }
@@ -198,6 +198,60 @@ impl Entry<'_> {
             PREFIX_LAST
         } else {
             0.0
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Arrival {
+    cost: f32,
+    hash: u64,
+    text: usize,
+    piece: usize,
+    rid: u16,
+}
+
+struct Text {
+    text: String,
+    hash: u64,
+    shift: u64,
+}
+
+impl Default for Text {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl Text {
+    const BASE: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    fn new(text: &str) -> Self {
+        let (hash, shift) = text.bytes().fold((0u64, 1u64), |(hash, shift), b| {
+            (
+                hash.wrapping_mul(Self::BASE).wrapping_add(u64::from(b) + 1),
+                shift.wrapping_mul(Self::BASE),
+            )
+        });
+        Self {
+            text: text.to_string(),
+            hash,
+            shift,
+        }
+    }
+
+    fn hash_with(&self, piece: &Text) -> u64 {
+        self.hash.wrapping_mul(piece.shift).wrapping_add(piece.hash)
+    }
+
+    fn followed_by(&self, piece: &Text) -> Self {
+        let mut text = String::with_capacity(self.text.len() + piece.text.len());
+        text.push_str(&self.text);
+        text.push_str(&piece.text);
+        Self {
+            text,
+            hash: self.hash_with(piece),
+            shift: self.shift.wrapping_mul(piece.shift),
         }
     }
 }
@@ -242,6 +296,10 @@ fn pad8(n: usize) -> usize {
 
 impl Lexicon {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, crate::config::cache_dir().as_deref())
+    }
+
+    fn open_with(path: &Path, cache: Option<&Path>) -> Result<Self> {
         let file =
             crate::data_file::open(path).with_context(|| format!("open {}", path.display()))?;
         if crate::data_file::may_change(path) {
@@ -249,14 +307,32 @@ impl Lexicon {
                 .with_context(|| format!("read {}", path.display()))?;
             return Self::from_bytes(Bytes::Owned(bytes));
         }
+        let mark = cache.and_then(|cache| {
+            crate::data_file::mark(cache, "lexicon", packed::CHECKS, path, &file)
+        });
+        let sound = mark.as_deref().is_some_and(Path::exists);
         // SAFETY: the lexicon is a read-only data file the IME installs; it
         // is not written while mapped.
         let map = unsafe { memmap2::Mmap::map(&file) }
             .with_context(|| format!("map {}", path.display()))?;
-        Self::from_bytes(Bytes::Mapped { map, _file: file })
+        let lexicon = Self::from_checked(Bytes::Mapped { map, file }, sound)?;
+        if let Some(mark) = mark.filter(|_| !sound) {
+            crate::data_file::leave(&mark);
+        }
+        Ok(lexicon)
+    }
+
+    fn warm(&self) {
+        if let Bytes::Mapped { file, .. } = &self.bytes {
+            crate::data_file::warm(file);
+        }
     }
 
     fn from_bytes(bytes: Bytes) -> Result<Self> {
+        Self::from_checked(bytes, false)
+    }
+
+    fn from_checked(bytes: Bytes, sound: bool) -> Result<Self> {
         ensure!(
             bytes.len() >= HEADER && &bytes[..8] == MAGIC,
             "not a lexicon"
@@ -270,7 +346,7 @@ impl Lexicon {
         );
         let id = NEXT_LEXICON_ID.fetch_add(1, Ordering::Relaxed);
         if version == packed::VERSION {
-            let p = packed::Packed::open(&bytes)?;
+            let p = packed::Packed::open(&bytes, sound)?;
             return Ok(Self {
                 id,
                 keys: p.keys(),
@@ -445,6 +521,25 @@ impl Lexicon {
         Ok((n, out))
     }
 
+    pub fn starts_with_an_act(&self, text: &str) -> bool {
+        let mut acts: Vec<u16> = Vec::new();
+        for (act, reading) in [("計算", "けいさん"), ("変換", "へんかん")] {
+            self.prefixes(act, |len, e| {
+                if len == act.len() && e.reading == reading && e.lid != NO_ID {
+                    acts.push(e.lid);
+                }
+            });
+        }
+        let mut found = false;
+        self.prefixes(text, |len, e| {
+            let word = &text[..len];
+            found |= acts.contains(&e.lid)
+                && word.chars().count() >= 2
+                && word.chars().all(crate::reading_align::is_kanji);
+        });
+        found
+    }
+
     pub fn prefixes<'a>(&'a self, text: &str, mut f: impl FnMut(usize, Entry<'a>)) {
         if let Some(p) = &self.packed {
             p.prefixes(&self.bytes, text, MAX_KEY_CHARS, |len, e| f(len, e));
@@ -557,30 +652,51 @@ impl Lexicon {
         let r: Vec<(usize, char)> = reading.char_indices().collect();
         let m = r.len();
         let byte = |j: usize| r.get(j).map_or(reading.len(), |&(b, _)| b);
-        // paths ending at each reading position: (cost, surface, right id)
-        let mut paths: Vec<Vec<(f32, String, u16)>> = vec![Vec::new(); m + 1];
-        paths[0].push((0.0, String::new(), BOS));
+        let mut texts: Vec<Text> = vec![Text::default()];
+        let mut pieces: Vec<Text> = vec![Text::default()];
+        let mut paths: Vec<Vec<Arrival>> = vec![Vec::new(); m + 1];
+        paths[0].push(Arrival {
+            cost: 0.0,
+            hash: 0,
+            text: 0,
+            piece: 0,
+            rid: BOS,
+        });
         for j in 0..m {
             if paths[j].is_empty() {
                 continue;
             }
             // the `BEAM` cheapest surfaces, each ending in its `FORMS`
             // cheapest right ids
-            paths[j].sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut kept: HashMap<String, Vec<u16>> = HashMap::new();
-            paths[j].retain(|p| {
+            let mut arrived = std::mem::take(&mut paths[j]);
+            arrived.sort_by(|a, b| a.cost.total_cmp(&b.cost));
+            let mut kept: Vec<(usize, Vec<u16>)> = Vec::new();
+            let mut here: Vec<(f32, usize, u16)> = Vec::new();
+            for p in &arrived {
+                let (before, piece) = (&texts[p.text], &pieces[p.piece]);
+                let same = |t: &Text| {
+                    t.hash == p.hash
+                        && t.text
+                            .strip_prefix(before.text.as_str())
+                            .is_some_and(|rest| rest == piece.text)
+                };
                 let full = kept.len() == beam;
-                match kept.get_mut(&p.1) {
-                    Some(rids) if rids.len() < FORMS && !rids.contains(&p.2) => rids.push(p.2),
-                    None if !full => {
-                        kept.insert(p.1.clone(), vec![p.2]);
+                match kept.iter_mut().find(|(t, _)| same(&texts[*t])) {
+                    Some((t, rids)) if rids.len() < FORMS && !rids.contains(&p.rid) => {
+                        rids.push(p.rid);
+                        here.push((p.cost, *t, p.rid));
                     }
-                    _ => return false,
+                    None if !full => {
+                        let whole = before.followed_by(piece);
+                        kept.push((texts.len(), vec![p.rid]));
+                        here.push((p.cost, texts.len(), p.rid));
+                        texts.push(whole);
+                    }
+                    _ => {}
                 }
-                true
-            });
+            }
             // (to, surface, cost, lid, rid)
-            let mut steps: Vec<(usize, String, f32, u16, u16)> = Vec::new();
+            let mut steps: Vec<(usize, usize, f32, u16, u16)> = Vec::new();
             let mut per: (usize, Vec<String>) = (usize::MAX, Vec::new());
             self.reading_prefixes(&reading[byte(j)..], |len, surface, e| {
                 // each reading's cheapest few surfaces
@@ -607,9 +723,10 @@ impl Lexicon {
                         let mut it = surface.chars();
                         matches!((it.next(), it.next()), (Some(k), None) if crate::reading_align::is_kanji(k))
                     };
+                pieces.push(Text::new(surface));
                 steps.push((
                     j + chars,
-                    surface.to_string(),
+                    pieces.len() - 1,
                     e.cost + e.ending(last) + if lone { LONE_KANJI } else { 0.0 },
                     e.lid,
                     e.rid,
@@ -618,22 +735,35 @@ impl Lexicon {
             let c = r[j].1;
             if !(words_only && is_kana(c)) {
                 let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
-                let piece = &reading[byte(j)..byte(j + 1)];
-                steps.push((j + 1, piece.to_string(), typed, NO_ID, NO_ID));
+                pieces.push(Text::new(&reading[byte(j)..byte(j + 1)]));
+                steps.push((j + 1, pieces.len() - 1, typed, NO_ID, NO_ID));
             }
-            let here = std::mem::take(&mut paths[j]);
-            for (cost, surface, rid) in &here {
-                for (to, piece, c, lid, next) in &steps {
-                    let (to, c, lid, next) = (*to, *c, *lid, *next);
-                    let c = cost + self.connection(*rid, lid) + c;
-                    paths[to].push((c, format!("{surface}{piece}"), next));
+            let mut joins: Vec<(u16, Vec<f32>)> = Vec::new();
+            for &(cost, text, rid) in &here {
+                let at = joins.iter().position(|(r, _)| *r == rid);
+                let at = at.unwrap_or_else(|| {
+                    let from = steps.iter().map(|s| self.connection(rid, s.3));
+                    joins.push((rid, from.collect()));
+                    joins.len() - 1
+                });
+                for (&(to, piece, c, _, next), join) in steps.iter().zip(&joins[at].1) {
+                    paths[to].push(Arrival {
+                        cost: cost + join + c,
+                        hash: texts[text].hash_with(&pieces[piece]),
+                        text,
+                        piece,
+                        rid: next,
+                    });
                 }
             }
         }
-        let mut done = std::mem::take(&mut paths[m]);
+        let mut done: Vec<(f32, String)> = std::mem::take(&mut paths[m])
+            .iter()
+            .map(|p| (p.cost, texts[p.text].followed_by(&pieces[p.piece]).text))
+            .collect();
         done.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut out: Vec<(String, f32)> = Vec::new();
-        for (cost, surface, _) in done {
+        for (cost, surface) in done {
             if out.len() == n {
                 break;
             }
@@ -1055,16 +1185,21 @@ impl Lexicon {
         const START: u8 = u8::MAX;
         const TYPED: u8 = u8::MAX - 1;
         type Step = (u16, f32, (usize, usize), u8);
-        let mut best: Vec<Vec<Step>> = vec![Vec::new(); (n + 1) * (m + 1)];
-        let idx = |i: usize, j: usize| i * (m + 1) + j;
-        best[idx(0, 0)].push((BOS, 0.0, (0, 0), START));
-        let relax = |v: &mut Vec<Step>, rid: u16, c: f32, p: (usize, usize), k: u8| match v
-            .iter_mut()
-            .find(|x| x.0 == rid)
-        {
-            Some(x) if c < x.1 => (x.1, x.2, x.3) = (c, p, k),
-            Some(_) => {}
-            None => v.push((rid, c, p, k)),
+        let mut best: Vec<Vec<(usize, Vec<Step>)>> = vec![Vec::new(); n + 1];
+        best[0].push((0, vec![(BOS, 0.0, (0, 0), START)]));
+        let relax = |row: &mut Vec<(usize, Vec<Step>)>,
+                     j: usize,
+                     (rid, c, p, k): (u16, f32, (usize, usize), u8)| {
+            let at = row.iter().position(|(x, _)| *x == j).unwrap_or_else(|| {
+                row.push((j, Vec::new()));
+                row.len() - 1
+            });
+            let v = &mut row[at].1;
+            match v.iter_mut().find(|x| x.0 == rid) {
+                Some(x) if c < x.1 => (x.1, x.2, x.3) = (c, p, k),
+                Some(_) => {}
+                None => v.push((rid, c, p, k)),
+            }
         };
         let cheapest = |v: &[Step]| {
             v.iter()
@@ -1075,12 +1210,10 @@ impl Lexicon {
                 )
         };
         for i in 0..n {
-            for j in 0..=m {
-                // what leaves (i, j) arrives further on in the surface
-                let here = std::mem::take(&mut best[idx(i, j)]);
-                if here.is_empty() {
-                    continue;
-                }
+            // what leaves (i, j) arrives further on in the surface
+            let mut row = std::mem::take(&mut best[i]);
+            row.sort_by_key(|(j, _)| *j);
+            for (j, here) in row {
                 let (plain, (pieces, breaks)) = cheapest(&here);
                 let head: String = r[j.saturating_sub(1)..j].iter().collect();
                 for (chars, wr, e) in &words[i] {
@@ -1124,7 +1257,7 @@ impl Lexicon {
                                 && matches!(after, Some("part" | "aux"));
                             let c = c + self.connection(rid, e.lid) + own;
                             let shape = (p + counted + lone, b + usize::from(broke));
-                            relax(&mut best[idx(i2, j2)], e.rid, c, shape, e.class);
+                            relax(&mut best[i2], j2, (e.rid, c, shape, e.class));
                         }
                     }
                 }
@@ -1134,13 +1267,8 @@ impl Lexicon {
                     if rc.is_some_and(|rc| to_hira(c) == rc) {
                         let lone = n > 1 && lone_katakana(&surface[at(i)..at(i + 1)]);
                         let shape = (pieces + 1 + usize::from(lone), breaks);
-                        relax(
-                            &mut best[idx(i + 1, j + 1)],
-                            NO_ID,
-                            plain + KANA_COST,
-                            shape,
-                            TYPED,
-                        );
+                        let step = (NO_ID, plain + KANA_COST, shape, TYPED);
+                        relax(&mut best[i + 1], j + 1, step);
                     }
                     continue;
                 }
@@ -1149,29 +1277,20 @@ impl Lexicon {
                         && rc.is_some_and(|rc| !rc.is_alphanumeric() && !is_kana(rc)))
                 {
                     let shape = (pieces + usize::from(c.is_alphabetic()), breaks);
-                    relax(
-                        &mut best[idx(i + 1, j + 1)],
-                        NO_ID,
-                        plain + TYPED_COST,
-                        shape,
-                        TYPED,
-                    );
+                    let step = (NO_ID, plain + TYPED_COST, shape, TYPED);
+                    relax(&mut best[i + 1], j + 1, step);
                 }
                 if c.is_alphanumeric() {
                     for k in 1..=4.min(m - j) {
                         let shape = (pieces + 1, breaks);
-                        relax(
-                            &mut best[idx(i + 1, j + k)],
-                            NO_ID,
-                            plain + UNKNOWN_COST,
-                            shape,
-                            TYPED,
-                        );
+                        let step = (NO_ID, plain + UNKNOWN_COST, shape, TYPED);
+                        relax(&mut best[i + 1], j + k, step);
                     }
                 }
             }
         }
-        let (total, (pieces, breaks)) = cheapest(&best[idx(n, m)]);
+        let whole = best[n].iter().find(|(j, _)| *j == m)?;
+        let (total, (pieces, breaks)) = cheapest(&whole.1);
         total.is_finite().then_some((total, pieces, breaks))
     }
 
@@ -1379,22 +1498,59 @@ impl Lexicon {
 /// The lexicon at `path`, mapped once per process; `None` (logged) when it
 /// cannot be opened.
 pub fn shared(path: &str) -> Option<Arc<Lexicon>> {
-    type Cache = HashMap<String, Option<Arc<Lexicon>>>;
-    static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    let mut cache = CACHE
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    cache
-        .entry(path.to_string())
-        .or_insert_with(|| match Lexicon::open(Path::new(path)) {
-            Ok(l) => Some(Arc::new(l)),
-            Err(e) => {
-                crate::diagnostics::log(format!("lexicon: {e:#}"));
-                None
-            }
-        })
-        .clone()
+    Shared::at(path).opened().clone()
+}
+
+#[derive(Clone, Debug)]
+pub struct Shared {
+    path: Arc<str>,
+    lexicon: Arc<OnceLock<Option<Arc<Lexicon>>>>,
+}
+
+impl Shared {
+    fn at(path: &str) -> Self {
+        static CACHE: OnceLock<Mutex<HashMap<String, Shared>>> = OnceLock::new();
+        CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(path.to_string())
+            .or_insert_with(|| Self {
+                path: path.into(),
+                lexicon: Default::default(),
+            })
+            .clone()
+    }
+
+    pub fn open_ahead(path: &str) -> Self {
+        let shared = Self::at(path);
+        if shared.lexicon.get().is_none() {
+            let ahead = shared.clone();
+            let _ = std::thread::Builder::new()
+                .name("setsuna-lexicon".into())
+                .spawn(move || {
+                    if let Some(lexicon) = ahead.opened() {
+                        lexicon.warm();
+                    }
+                });
+        }
+        shared
+    }
+
+    fn opened(&self) -> &Option<Arc<Lexicon>> {
+        self.lexicon
+            .get_or_init(|| match Lexicon::open(Path::new(&*self.path)) {
+                Ok(l) => Some(Arc::new(l)),
+                Err(e) => {
+                    crate::diagnostics::log(format!("lexicon: {e:#}"));
+                    None
+                }
+            })
+    }
+
+    pub fn get(&self) -> Option<&Lexicon> {
+        self.opened().as_deref()
+    }
 }
 
 fn formal(word: &str, reading: &str) -> bool {
@@ -1532,6 +1688,29 @@ mod tests {
                          た\tた\t3.5\taux\n\
                          今日\tきょう\t8.7\tnoun\n\
                          今日\tこんにち\t11.9\tnoun\n";
+
+    #[test]
+    fn a_lexicon_opened_ahead_is_waited_for_and_opened_once() {
+        let dir = std::env::temp_dir().join(format!("setsuna-lex-ahead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("words.lexicon");
+        let table = "村\tむら\t6.0\tnoun\n";
+        std::fs::write(&path, Lexicon::build(table, None).unwrap()).unwrap();
+        let path = path.to_str().unwrap();
+        let ahead: Vec<Shared> = (0..4).map(|_| Shared::open_ahead(path)).collect();
+        let first = ahead[0].get().unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(ahead.iter().all(|a| std::ptr::eq(a.get().unwrap(), first)));
+        assert!(std::ptr::eq(&*shared(path).unwrap(), first));
+
+        let broken = dir.join("broken.lexicon");
+        std::fs::write(&broken, b"LEXICON1").unwrap();
+        for path in [broken, dir.join("none.lexicon")] {
+            assert!(Shared::open_ahead(path.to_str().unwrap()).get().is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_reading_counts_its_words_and_kana_as_typed_not_its_particles_or_digits() {
@@ -1880,6 +2059,51 @@ mod tests {
         .unwrap();
         assert!(packed.partial());
         assert_eq!(packed.len(), 4);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_lexicon_found_sound_is_not_read_through_again_until_it_changes() {
+        let dir = std::env::temp_dir().join(format!("setsuna-lex-mark-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, cache) = (dir.join("a.lexicon"), dir.join("cache"));
+        let table = "今日\tきょう\t8.0\tnoun\n京\tきょう\t11.0\tnoun\n会\tかい\t9.0\tnoun\n";
+        let sound = Lexicon::build_packed(table, None, None).unwrap();
+        let mut damaged = sound.clone();
+        let entries = u32::from_le_bytes(sound[48 + 8 * 9..][..4].try_into().unwrap()) as usize;
+        damaged[entries..entries + 4].fill(0xff);
+        let marks = || {
+            std::fs::read_dir(&cache)
+                .map(|d| d.flatten().map(|e| e.file_name()).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let at = |secs: u64| {
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        std::fs::write(&path, &damaged).unwrap();
+        at(1_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_err());
+        assert!(marks().is_empty());
+        std::fs::write(&path, &sound).unwrap();
+        at(2_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        let first = marks();
+        assert_eq!(first.len(), 1);
+        std::fs::write(&path, &damaged).unwrap();
+        at(2_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        assert!(Lexicon::open_with(&path, None).is_err());
+        at(3_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_err());
+        std::fs::write(&path, &sound).unwrap();
+        at(4_000);
+        assert!(Lexicon::open_with(&path, Some(&cache)).is_ok());
+        assert_eq!(marks().len(), 1);
+        assert_ne!(marks(), first);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What a lexicon answers, to compare one file with another: its

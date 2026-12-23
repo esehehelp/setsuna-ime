@@ -27,47 +27,47 @@ v[	ぴ
 ^[	ぺ
 -[	ぽ
 1	ぬ
-2	ふ
+2	ふ		DisplayAmbiguousResult
 3	あ
-4	う
+4	う		DisplayAmbiguousResult
 5	え
 6	お
 7	や
 8	ゆ
 9	よ
 0	わ
--	ほ
-^	へ
+-	ほ		DisplayAmbiguousResult
+^	へ		DisplayAmbiguousResult
 ¥	ー
-q	た
-w	て
+q	た		DisplayAmbiguousResult
+w	て		DisplayAmbiguousResult
 e	い
-r	す
-t	か
+r	す		DisplayAmbiguousResult
+t	か		DisplayAmbiguousResult
 y	ん
 u	な
 i	に
 o	ら
-p	せ
+p	せ		DisplayAmbiguousResult
 @	゛
 [	゜
-a	ち
-s	と
-d	し
-f	は
-g	き
-h	く
+a	ち		DisplayAmbiguousResult
+s	と		DisplayAmbiguousResult
+d	し		DisplayAmbiguousResult
+f	は		DisplayAmbiguousResult
+g	き		DisplayAmbiguousResult
+h	く		DisplayAmbiguousResult
 j	ま
 k	の
 l	り
 ;	れ
-:	け
+:	け		DisplayAmbiguousResult
 ]	む
-z	つ
-x	さ
-c	そ
-v	ひ
-b	こ
+z	つ		DisplayAmbiguousResult
+x	さ		DisplayAmbiguousResult
+c	そ		DisplayAmbiguousResult
+v	ひ		DisplayAmbiguousResult
+b	こ		DisplayAmbiguousResult
 n	み
 m	も
 ,	ね

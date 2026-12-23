@@ -111,7 +111,9 @@ pub fn normalize_reading(reading: &str) -> Option<String> {
                 'ァ'..='ヶ' => char::from_u32(c as u32 - 0x60).unwrap_or(c),
                 c => c,
             })
-            .collect()
+            .collect::<String>()
+            .replace("う゛", "ゔ")
+            .replace("う\u{3099}", "ゔ")
     };
     if kana
         .chars()
@@ -368,7 +370,8 @@ fn put_in(
 ) -> Option<String> {
     let starts = crate::alignment::align(reading, candidate, None, None, lexicon)?.starts;
     let chars: Vec<char> = candidate.chars().collect();
-    let n = reading.chars().count();
+    let read: Vec<char> = reading.chars().collect();
+    let n = read.len();
     let mut out = String::new();
     let mut i = 0;
     let mut changed = false;
@@ -386,6 +389,9 @@ fn put_in(
         if starts[a..b].iter().any(|&x| x < *s || x >= *e) {
             continue;
         }
+        if lexicon.is_some_and(|l| inside_a_word(l, &read, &chars, &starts, (a, b))) {
+            continue;
+        }
         out.extend(&chars[i..a]);
         out.push_str(word);
         changed |= chars[a..b].iter().collect::<String>() != *word;
@@ -393,6 +399,42 @@ fn put_in(
     }
     out.extend(&chars[i..]);
     changed.then_some(out)
+}
+
+const WORD_REACH: usize = 4;
+const RARE_WORD: f32 = 15.5;
+
+fn inside_a_word(
+    lexicon: &crate::lexicon::Lexicon,
+    reading: &[char],
+    chars: &[char],
+    starts: &[usize],
+    (a, b): (usize, usize),
+) -> bool {
+    let kanji = |r: &[char]| {
+        r.iter()
+            .filter(|&&c| crate::reading_align::is_kanji(c))
+            .count()
+    };
+    match kanji(&chars[a..b]) {
+        0 => {}
+        1 if a > 0 && crate::postprocess::numeral(chars[a - 1]) => return true,
+        1 => {}
+        _ => return false,
+    }
+    let at = |i: usize| starts.get(i).copied().unwrap_or(reading.len());
+    (a.saturating_sub(WORD_REACH)..=a).any(|i| {
+        (b..=(b + WORD_REACH).min(chars.len()))
+            .filter(|&k| (i, k) != (a, b) && at(i) < at(k))
+            .any(|k| {
+                let word: String = chars[i..k].iter().collect();
+                let read: String = reading[at(i)..at(k)].iter().collect();
+                lexicon
+                    .get(&word)
+                    .iter()
+                    .any(|e| e.reading == read && e.cost < RARE_WORD)
+            })
+    })
 }
 
 /// Where the user dictionary is.
@@ -419,27 +461,53 @@ pub fn save(path: &Path, entries: &[Entry]) -> std::io::Result<()> {
 /// (two saves within the clock's tick of each other differ in length, or
 /// in nothing that matters).
 type Stamp = Option<(SystemTime, u64)>;
-type Cached = Option<(PathBuf, Stamp, Arc<UserDict>)>;
-static SHARED: Mutex<Cached> = Mutex::new(None);
+type Known = (PathBuf, Stamp, Arc<UserDict>);
+
+struct Cached {
+    known: Option<Known>,
+    reading: crate::file_tail::Later<Option<Known>>,
+}
+
+static SHARED: Mutex<Cached> = Mutex::new(Cached {
+    known: None,
+    reading: crate::file_tail::Later::new(),
+});
 
 /// The user dictionary of the default config directory, read again when
 /// the file changed (the settings GUI saves it while the IME runs).
 pub fn shared() -> Option<Arc<UserDict>> {
     let path = path()?;
-    let stamp = std::fs::metadata(&path)
-        .and_then(|m| Ok((m.modified()?, m.len())))
-        .ok();
     let mut cache = SHARED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((p, t, d)) = cache.as_ref() {
-        if *p == path && *t == stamp {
-            return Some(d.clone());
+    let cache = &mut *cache;
+    if cache.known.as_ref().is_some_and(|(p, _, _)| *p != path) {
+        cache.known = None;
+        cache.reading = crate::file_tail::Later::new();
+    }
+    if cache.reading.is_out() {
+        if let Some(changed) = cache.reading.arrived() {
+            cache.known = changed.or(cache.known.take());
         }
+    } else if !cache.reading.is_fresh() {
+        let before = cache.known.as_ref().map(|(_, stamp, _)| *stamp);
+        let changed = cache
+            .reading
+            .ask(before.is_none(), move || read_again(path, before));
+        cache.known = changed.flatten().or(cache.known.take());
+    }
+    cache.known.as_ref().map(|(_, _, dict)| dict.clone())
+}
+
+fn read_again(path: PathBuf, before: Option<Stamp>) -> Option<Known> {
+    let stamp = std::fs::metadata(&path)
+        .and_then(|m| Ok((m.modified()?, m.len())))
+        .ok();
+    if before == Some(stamp) {
+        return None;
     }
     let dict = Arc::new(UserDict::new(&load(&path)));
-    *cache = Some((path, stamp, dict.clone()));
-    Some(dict)
+    Some((path, stamp, dict))
 }
 
 #[cfg(test)]
@@ -452,6 +520,39 @@ mod tests {
 
     fn list(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_registered_word_stays_out_of_the_middle_of_a_dictionary_word() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "理\tり\t12.0\tnoun\n由\tゆう\t12.0\tnoun\n理由\tりゆう\t9.0\tnoun\n\
+             毎\tまい\t12.0\tnoun\n日\tにち\t12.0\tnoun\n毎日\tまいにち\t9.0\tnoun\n\
+             遥か\tはるか\t10.0\tnoun\n遥\tはる\t13.0\tnoun\n春\tはる\t10.0\tnoun\n\
+             勇\tゆう\t12.0\tnoun\n君\tくん\t10.0\tnoun\n勇君\tゆうくん\t18.0\tnoun\n\
+             研\tけん\t12.0\tnoun\n修\tしゅう\t12.0\tnoun\n者\tしゃ\t10.0\tnoun\n\
+             研修者\tけんしゅうしゃ\t12.0\tnoun\n歳\tさい\t10.0\tnoun\n\
+             ありがとう\tありがとう\t9.0\tnoun\n",
+        );
+        let (entries, _) = parse(
+            "ゆう\t優\t名詞\nまい\t舞\t名詞\nはる\t陽\t名詞\nけんしゅう\t検収\t名詞\n\
+             さい\t彩\t名詞\nとう\t塔\t名詞\n",
+        );
+        let d = UserDict::new(&entries);
+        let top = |reading: &str, shown: &str| {
+            d.apply(reading, vec![shown.to_string()], Some(&lex))[0].clone()
+        };
+        for (reading, shown) in [
+            ("りゆうは", "理由は"),
+            ("まいにちの", "毎日の"),
+            ("はるかに", "遥かに"),
+            ("ありがとうの", "ありがとうの"),
+            ("10さいの", "10歳の"),
+        ] {
+            assert_eq!(top(reading, shown), shown);
+        }
+        assert_eq!(top("ゆうくんと", "勇君と"), "優君と");
+        assert_eq!(top("はるがきた", "春が来た"), "陽が来た");
+        assert_eq!(top("けんしゅうしゃに", "研修者に"), "検収者に");
     }
 
     #[test]
@@ -468,6 +569,12 @@ mod tests {
         // MS-IME
         let (e, _) = parse("!Microsoft IME Dictionary Tool\nかなかな\t仮名々\t名詞\n");
         assert_eq!(e[0].word, "仮名々");
+        let (e, skipped) = parse(
+            "!Microsoft IME Dictionary Tool\r\nう゛ぃとん\tヴィトン\t固有名詞\r\nウ゛ェネツィア\tヴェネツィア\t地名\r\n",
+        );
+        assert_eq!(skipped, Vec::<String>::new());
+        let readings: Vec<&str> = e.iter().map(|e| e.reading.as_str()).collect();
+        assert_eq!(readings, ["ゔぃとん", "ゔぇねつぃあ"]);
         // ATOK
         let (e, _) = parse("!!ATOK_TANGO_TEXT_HEADER_1\nあとっく\tATOK\t固有一般*\n");
         assert_eq!(e[0].pos, "固有一般");

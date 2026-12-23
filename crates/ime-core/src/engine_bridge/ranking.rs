@@ -17,7 +17,7 @@ use super::EngineBridge;
 /// does not has lost a char or put a kana out of place (ゼロプラモデル for
 /// ぜろせんぷらもでる): never the gold over wiki_fresh_v2 and AJIMEE.
 pub fn order_candidates(lexicon: Option<&crate::lexicon::Lexicon>, result: &mut EngineResult) {
-    order_candidates_with(lexicon, result, Order::Whole, true);
+    order_candidates_with(lexicon, result, Order::Whole, Mend::AsTyped);
 }
 
 /// An engine's candidate the model scores no more than this (nats) below its
@@ -35,8 +35,26 @@ const NEAR_TOP: f32 = 2.0;
 
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
+const KATAKANA_OVER: f32 = 3.5;
+const KATAKANA_WORTH: f32 = 0.4;
+const KATAKANA_WITHIN: f32 = 6.0;
+const SLIP_GAP: f64 = 8.0;
+const SLIP_WORTH: f32 = 5.0;
 
-fn repaired(top: usize, order: &[usize], costs: &[Option<f32>], model: &[f32]) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mend {
+    Never,
+    AsTyped,
+    Slip,
+}
+
+fn repaired(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
     let dear = costs.get(top).copied().flatten()?;
     let at_top = *model.get(top)?;
     order
@@ -44,7 +62,63 @@ fn repaired(top: usize, order: &[usize], costs: &[Option<f32>], model: &[f32]) -
         .copied()
         .filter(|&i| i != top && i < model.len() && at_top - model[i] <= BROKEN_WITHIN)
         .filter(|&i| costs[i].is_some_and(|c| dear - c >= BROKEN_GAP))
+        .filter(|&i| !crate::postprocess::flips_script(&candidates[i]))
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
+fn in_katakana(text: &str) -> bool {
+    let mut run = 0;
+    text.chars().any(|c| {
+        run = match c {
+            'ァ'..='ヺ' => run + 1,
+            'ー' if run > 0 => run + 1,
+            _ => 0,
+        };
+        run >= 2
+    })
+}
+
+fn kanji_in(text: &str) -> usize {
+    text.chars()
+        .filter(|&c| crate::reading_align::is_kanji(c))
+        .count()
+}
+
+fn kanji_for_katakana(candidates: &[String], top: usize, i: usize, model: &[f32]) -> bool {
+    i != top
+        && model[top] - model[i] <= KATAKANA_WITHIN
+        && !in_katakana(&candidates[i])
+        && kanji_in(&candidates[i]) > kanji_in(&candidates[top])
+}
+
+fn needless_katakana(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
+    let dear = costs.get(top).copied().flatten()?;
+    if top >= model.len() || !in_katakana(&candidates[top]) {
+        return None;
+    }
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i < model.len() && kanji_for_katakana(candidates, top, i, model))
+        .filter(|&i| {
+            costs[i].is_some_and(|c| {
+                dear - c >= KATAKANA_OVER && model[top] - model[i] <= KATAKANA_WORTH * (dear - c)
+            })
+        })
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
+pub(super) fn casual_ends(reading: &str) -> usize {
+    reading
+        .match_indices("っす")
+        .filter(|&(i, _)| !reading[..i].ends_with(['ま', 'で']))
+        .count()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +139,7 @@ pub(super) fn order_candidates_with(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &mut EngineResult,
     mode: Order,
-    mend: bool,
+    mend: Mend,
 ) {
     use unicode_normalization::UnicodeNormalization;
     // the lexicon that judges the engine's candidates: not a partial one,
@@ -88,6 +162,7 @@ pub(super) fn order_candidates_with(
     let corrected: Option<Vec<char>> = result
         .corrected_reading
         .as_ref()
+        .filter(|r| casual_ends(r) >= casual_ends(&result.reading))
         .map(|r| r.nfkc().collect());
     let (mut order, mut rest): (Vec<usize>, Vec<usize>) = (0..n).partition(|&i| {
         let c = &result.candidates[i];
@@ -119,6 +194,53 @@ pub(super) fn order_candidates_with(
     if any_mixed {
         order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
     }
+    let r: String = reading.iter().collect();
+    let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
+    let judge = |lex: &crate::lexicon::Lexicon, c: &str| {
+        let c: String = c.nfkc().collect();
+        lex.cost_and_shape(&c, &r)
+            .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
+    };
+    let of_the_fixed = |lex: &crate::lexicon::Lexicon, c: &str| {
+        let c: String = c.nfkc().collect();
+        lex.cost_and_shape(&c, &r).is_none()
+    };
+    let alike = |lex: &crate::lexicon::Lexicon, candidates: &[String], top: usize| -> Vec<bool> {
+        if mend == Mend::Slip || fixed.is_none() {
+            return vec![true; candidates.len()];
+        }
+        let of_top = of_the_fixed(lex, &candidates[top]);
+        candidates
+            .iter()
+            .map(|c| of_the_fixed(lex, c) == of_top)
+            .collect()
+    };
+    if let (Some(lex), true) = (
+        ranking.filter(|_| mode == Order::Quick && mend != Mend::Never && scored),
+        order.len() > 1,
+    ) {
+        let top = order[0];
+        let katakana = in_katakana(&result.candidates[top]);
+        let near = |i: usize| {
+            result.scores[top] - result.scores[i] <= BROKEN_WITHIN
+                || katakana && kanji_for_katakana(&result.candidates, top, i, &result.scores)
+        };
+        if order[1..].iter().any(|&i| near(i)) {
+            let mut costs: Vec<Option<f32>> = vec![None; n];
+            let alike = alike(lex, &result.candidates, top);
+            for &i in order.iter().filter(|&&i| i == top || near(i) && alike[i]) {
+                costs[i] = judge(lex, &result.candidates[i]).map(|(c, _, _)| c);
+            }
+            let (list, scored) = (&result.candidates, &result.scores);
+            if let Some(t) = repaired(list, top, &order, &costs, scored)
+                .or_else(|| needless_katakana(list, top, &order, &costs, scored))
+            {
+                order.retain(|&i| i != t);
+                scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
+                order.insert(0, t);
+            }
+        }
+    }
     if let (Some(lex), true) = (ranking.filter(|_| mode != Order::Quick), scored) {
         // the model's top as ordered so far stays first: the lexicon's costs
         // read no context, and putting their cheapest first lost more than
@@ -128,17 +250,8 @@ pub(super) fn order_candidates_with(
         // it put more golds in the first 20 (AJIMEE 87.9 -> 91.2, its proper
         // nouns 78.3 -> 83.3) either way.
         let model_top = order.first().copied();
-        let r: String = reading.iter().collect();
-        let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
-        let judged: Vec<Option<(f32, usize, usize)>> = result
-            .candidates
-            .iter()
-            .map(|c| {
-                let c: String = c.nfkc().collect();
-                lex.cost_and_shape(&c, &r)
-                    .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
-            })
-            .collect();
+        let judged: Vec<Option<(f32, usize, usize)>> =
+            result.candidates.iter().map(|c| judge(lex, c)).collect();
         let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _, _)| c)).collect();
         let mut shapes: Vec<Option<(usize, usize)>> =
             judged.iter().map(|j| j.map(|(_, p, b)| (p, b))).collect();
@@ -245,7 +358,18 @@ pub(super) fn order_candidates_with(
             }
             order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
             let first = model_top.map(|t| {
-                mend.then(|| repaired(t, &order, &costs, &result.scores))
+                let alike = alike(lex, &result.candidates, t);
+                let costs: Vec<Option<f32>> = costs
+                    .iter()
+                    .zip(&alike)
+                    .map(|(c, &a)| c.filter(|_| a))
+                    .collect();
+                let (list, scored) = (&result.candidates, &result.scores);
+                (mend != Mend::Never)
+                    .then(|| {
+                        repaired(list, t, &order, &costs, scored)
+                            .or_else(|| needless_katakana(list, t, &order, &costs, scored))
+                    })
                     .flatten()
                     .unwrap_or(t)
             });
@@ -308,6 +432,52 @@ fn drop_far_below_top(result: &mut EngineResult) {
     }
 }
 
+pub(super) fn is_worth_correcting(
+    lexicon: Option<&crate::lexicon::Lexicon>,
+    result: &EngineResult,
+) -> bool {
+    let (Some(fixed), Some(lexicon)) = (
+        result.corrected_reading.as_deref(),
+        lexicon.filter(|l| !l.partial()),
+    ) else {
+        return true;
+    };
+    let cost = |reading: &str| lexicon.convert(reading, 1).first().map(|(_, cost)| *cost);
+    match (cost(&result.reading), cost(fixed)) {
+        (Some(typed), Some(fixed)) => typed - fixed >= SLIP_WORTH,
+        _ => true,
+    }
+}
+
+pub(super) fn typed_reading_first(result: &mut EngineResult) {
+    use unicode_normalization::UnicodeNormalization;
+    let n = result.candidates.len();
+    if n < 2 || result.scores.len() != n {
+        return;
+    }
+    let reading: Vec<char> = result.reading.nfkc().collect();
+    let typed = |c: &String| crate::reading_align::spells_out(c, &reading);
+    if typed(&result.candidates[0]) {
+        return;
+    }
+    let Some(best) = (1..n)
+        .filter(|&i| typed(&result.candidates[i]))
+        .max_by(|&a, &b| {
+            result.scores[a]
+                .total_cmp(&result.scores[b])
+                .then(b.cmp(&a))
+        })
+    else {
+        return;
+    };
+    result.candidates[..=best].rotate_right(1);
+    result.scores[..=best].rotate_right(1);
+    result.scores[0] = result.scores[0].max(result.scores[1]);
+    if result.reading_pos.len() == n {
+        result.reading_pos[..=best].rotate_right(1);
+    }
+}
+
 impl EngineBridge {
     /// The engine's candidates in the IME's order (`order_candidates`),
     /// with this bridge's lexicon.
@@ -316,18 +486,44 @@ impl EngineBridge {
     }
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
+        let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
+        let worth = is_worth_correcting(lexicon, result);
+        if !worth {
+            typed_reading_first(result);
+        }
+        let mend = if !self.cfg.replace_broken_top {
+            Mend::Never
+        } else if worth && self.is_a_slip(result) {
+            Mend::Slip
+        } else {
+            Mend::AsTyped
+        };
         order_candidates_with(
-            self.lexicon.as_deref(),
+            self.lexicon.as_ref().and_then(|l| l.get()),
             result,
             order,
-            self.cfg.replace_broken_top,
+            mend,
         );
+    }
+
+    fn is_a_slip(&self, result: &EngineResult) -> bool {
+        let (Some(fixed), Some(kana)) = (
+            result.corrected_reading.as_deref(),
+            self.composing.mixed_model(),
+        ) else {
+            return false;
+        };
+        casual_ends(&result.reading) <= casual_ends(fixed)
+            && kana.kana_cost(&result.reading) - kana.kana_cost(fixed) >= SLIP_GAP
     }
 
     /// Whether the lexicon's costs would change the order of a result: a
     /// whole lexicon is loaded (`order_candidates`).
     pub(super) fn lexicon_ranks(&self) -> bool {
-        self.lexicon.as_deref().is_some_and(|l| !l.partial())
+        self.lexicon
+            .as_ref()
+            .and_then(|l| l.get())
+            .is_some_and(|l| !l.partial())
     }
 
     /// Space: the other reading to offer, or `None`: with English in the
@@ -349,11 +545,9 @@ impl EngineBridge {
             if !self.cfg.typo_correction || shifted {
                 return None;
             }
-            crate::typo::correct(
-                &self.composing.romaji(),
-                self.composing.mixed_model().as_deref(),
-            )
-            .or_else(|| self.composing.voicing_alt())
+            self.composing
+                .typo_alt()
+                .or_else(|| self.composing.voicing_alt())
         };
         if !self.composing.is_mixed() {
             return typo().map(|reading| AltList {
@@ -416,6 +610,12 @@ impl EngineBridge {
     /// with the other reading's candidates and the input as typed (see
     /// `AltList`). Unchanged without one.
     fn mixed_list(&mut self, main: Vec<String>) -> Vec<String> {
+        let forms = self.word_forms(&main);
+        let before_other = if self.has_a_slip_to_fix() {
+            1
+        } else {
+            ALT_EARLY
+        };
         let Some(alt) = self.comp.alt.as_mut() else {
             return main;
         };
@@ -436,11 +636,15 @@ impl EngineBridge {
         if alt.ends_english {
             list.extend(main.first().map(|top| format!("{top} ")));
             list.extend(other_early.iter().cloned());
-            list.extend(main);
+            let (first, late) = main.split_at(main.len().min(1));
+            list.extend(first.iter().cloned());
+            list.extend(forms);
+            list.extend(late.iter().cloned());
         } else {
-            let (early, late) = main.split_at(main.len().min(ALT_EARLY));
+            let (early, late) = main.split_at(main.len().min(before_other));
             list.extend(early.iter().cloned());
             list.extend(other_early.iter().cloned());
+            list.extend(forms);
             list.extend(late.iter().cloned());
         }
         list.extend(other_late.iter().cloned());
@@ -456,6 +660,21 @@ impl EngineBridge {
         // the mixed reading's would, which `finish_list` reranked alone
         let reading = self.composing.hiragana().to_string();
         list = self.rerank_learned(&reading, list);
+        if let Some(hidden) = self.hidden.as_mut() {
+            let left = hidden.filter(&reading, list.clone());
+            if !left.is_empty() {
+                list = left;
+            }
+        }
+        if let Some(first) = self.pinned.as_ref().and_then(|p| p.first_of(&reading)) {
+            if let Some(i) = list
+                .iter()
+                .position(|c| c.strip_suffix(' ').unwrap_or(c) == first)
+            {
+                let pinned = list.remove(i);
+                list.insert(0, pinned);
+            }
+        }
         // what Backspace left of the conversion shown stays first
         if let Some((_, text, _)) = self.comp.kept.as_ref().filter(|(r, _, _)| *r == reading) {
             if let Some(i) = list.iter().position(|c| c == text) {
@@ -464,6 +683,33 @@ impl EngineBridge {
             }
         }
         list
+    }
+
+    fn has_a_slip_to_fix(&self) -> bool {
+        self.comp.alt.as_ref().is_some_and(|a| {
+            a.reading
+                .as_ref()
+                .is_some_and(|r| !r.chars().any(|c| c.is_ascii_alphabetic()))
+        }) && crate::typo::has_a_stray_letter(&self.composing.full_reading())
+    }
+
+    fn word_forms(&self, main: &[String]) -> Vec<String> {
+        if self.comp.alt.is_none() {
+            return Vec::new();
+        }
+        let (Some(top), Some((word, forms))) = (main.first(), self.composing.english_word_forms())
+        else {
+            return Vec::new();
+        };
+        let mut found = top.match_indices(word.as_str());
+        let (Some((at, _)), None) = (found.next(), found.next()) else {
+            return Vec::new();
+        };
+        let (before, after) = (&top[..at], &top[at + word.len()..]);
+        forms
+            .iter()
+            .map(|form| format!("{before}{form}{after}"))
+            .collect()
     }
 
     /// The engine's candidates for `reading` as the IME lists them:
@@ -503,6 +749,19 @@ impl EngineBridge {
         } else {
             processed
         };
+        let processed = match self.lexicon.as_ref().and_then(|l| l.get()) {
+            Some(lex) => {
+                let context = &self.ctx.context;
+                crate::postprocess::hand_after_a_stop(reading, context, processed, |text| {
+                    lex.starts_with_an_act(text)
+                })
+            }
+            None => processed,
+        };
+        let processed =
+            crate::postprocess::pieces_after_a_number(reading, &self.ctx.context, processed);
+        let processed =
+            crate::postprocess::hours_before_orders(reading, &self.ctx.context, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
@@ -511,7 +770,7 @@ impl EngineBridge {
         let english = reading
             .chars()
             .any(|c| crate::postprocess::to_half(c).is_ascii_alphabetic());
-        if let (Some(lex), false) = (&self.lexicon, english) {
+        if let (Some(lex), false) = (self.lexicon.as_ref().and_then(|l| l.get()), english) {
             use unicode_normalization::UnicodeNormalization;
             let at = crate::lexicon::WORDS_AT.min(arranged.len());
             let words: Vec<String> = lex
@@ -538,6 +797,10 @@ impl EngineBridge {
             let at = crate::lexicon::CHAR_WORDS_AT.min(arranged.len());
             arranged.splice(at..at, chars);
         }
+        arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
+        arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
+        arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
+        arranged = crate::postprocess::other_numerals_second(arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
         }
@@ -550,6 +813,7 @@ impl EngineBridge {
             arranged =
                 crate::numbers::insert(reading, arranged, crate::numbers::candidates(reading));
         }
+        let arranged = crate::postprocess::insert_listed_numbers(reading, arranged);
         let mut list = self.cfg.char_rules.apply(arranged);
         // after the symbol widths: a kaomoji stays as it is drawn
         if self.cfg.emoji_enabled {
@@ -564,7 +828,7 @@ impl EngineBridge {
             list = dict.insert(reading, list);
         }
         if let Some(dict) = self.user_dict() {
-            list = dict.apply(reading, list, self.lexicon.as_deref());
+            list = dict.apply(reading, list, self.lexicon.as_ref().and_then(|l| l.get()));
         }
         if rerank {
             list = self.rerank_learned(reading, list);

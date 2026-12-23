@@ -73,8 +73,66 @@ fn tables_read_what_is_typed() {
     }
     assert_eq!(commit("kana_jis", &chars("Eq")), "ぃた");
     assert_eq!(commit_with("standard", &chars("./a"), true), "./a");
+    every_key_of_the_kana_layout_types_its_kana();
     // back to the built-in table
     assert_eq!(commit("standard", &chars("kanji")), "かんじ");
     // a table that cannot be read leaves the built-in one
     assert_eq!(commit("Z:/no/such/table.tsv", &chars("ka")), "か");
+}
+
+fn every_key_of_the_kana_layout_types_its_kana() {
+    use setsuna_core::config::typed_symbol;
+    let symbols = FrontendCfg::default().symbols;
+    let text = setsuna_core::romaji_table::text_of("kana_jis")
+        .unwrap()
+        .unwrap();
+    let mut wrong = Vec::new();
+    for line in text.lines().filter(|l| !l.starts_with("# ")) {
+        let mut cols = line.split('\t');
+        let (Some(input), Some(kana)) = (cols.next(), cols.next()) else {
+            continue;
+        };
+        let frontend = FrontendCfg {
+            romaji_table: "kana_jis".to_string(),
+            ..FrontendCfg::default()
+        };
+        let mut bridge = EngineBridge::with_frontend(None, &frontend);
+        let mut shown = String::new();
+        for c in input.chars() {
+            let outcome = match c {
+                'A'..='Z' => bridge.handle_shifted_alpha(c),
+                '¥' => bridge.handle_punctuation(&typed_symbol('\\', false, &symbols)),
+                '\\' => bridge.handle_punctuation(&typed_symbol('\\', true, &symbols)),
+                c if c.is_ascii_punctuation() => {
+                    bridge.handle_punctuation(&typed_symbol(c, false, &symbols))
+                }
+                c => bridge.handle_char(c),
+            };
+            for action in outcome.actions {
+                if let Action::UpdatePreedit { text } = action {
+                    shown = text;
+                }
+            }
+        }
+        if shown != kana {
+            wrong.push(format!("{input}: {shown:?}, not {kana}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    use setsuna_core::engine_bridge::KeyKind;
+    use setsuna_core::keysym::{classify, Key as Pressed, MOD_SHIFT};
+    let zero = |sym: char, code, mods| {
+        classify(
+            &Pressed {
+                sym: sym as u32,
+                code,
+                mods,
+            },
+            &symbols,
+        )
+    };
+    for (sym, code) in [('0', 0), ('0', 19), ('~', 19)] {
+        assert_eq!(zero(sym, code, MOD_SHIFT), Some(KeyKind::Char('を')));
+    }
+    assert_eq!(zero('0', 19, 0), Some(KeyKind::Char('0')));
 }

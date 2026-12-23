@@ -97,6 +97,44 @@ pub fn correct(typed: &str, lm: Option<&crate::mixed::MixedModel>) -> Option<Str
     fine.then_some(kana)
 }
 
+pub fn correct_parts(
+    typed: &str,
+    lm: Option<&MixedModel>,
+    render: impl Fn(&str) -> String,
+) -> Option<String> {
+    let of_a_word = |c: char| c.is_ascii_alphabetic() || c == '-';
+    let mut out = String::new();
+    let mut fixed = false;
+    let mut rest = typed;
+    while let Some(first) = rest.chars().next() {
+        let word = of_a_word(first);
+        let end = rest.find(|c| of_a_word(c) != word).unwrap_or(rest.len());
+        let (part, after) = rest.split_at(end);
+        rest = after;
+        let letters: Vec<char> = part.chars().collect();
+        if !word || reads(&letters).is_some() {
+            out.push_str(&render(part));
+            continue;
+        }
+        out.push_str(&correct(part, lm)?);
+        fixed = true;
+    }
+    fixed.then_some(out)
+}
+
+pub fn has_a_stray_letter(reading: &str) -> bool {
+    let chars: Vec<char> = reading.chars().collect();
+    (0..chars.len()).any(|i| {
+        let kana = |c: Option<&char>| c.is_some_and(|c| matches!(c, 'ぁ'..='ゖ' | 'ー'));
+        let before = i.checked_sub(1).and_then(|b| chars.get(b));
+        chars[i].is_ascii_lowercase()
+            && !"aiueo".contains(chars[i])
+            && kana(before)
+            && kana(chars.get(i + 1))
+            && !(chars[i] == 'k' && before == Some(&'お'))
+    })
+}
+
 /// The readings one edit near the first letter of `typed` that reads as no
 /// kana makes, each with the edit's cost; `None` when every letter reads.
 fn corrections(typed: &str) -> Option<Vec<(String, f64)>> {
@@ -271,6 +309,47 @@ mod tests {
         assert_eq!(correct("arigatuo", Some(&m)), None);
         assert_eq!(correct("", Some(&m)), None);
         assert_eq!(correct("Kaisga", Some(&m)).as_deref(), Some("かいしゃ"));
+    }
+
+    #[test]
+    fn punctuation_and_digits_do_not_stop_a_correction() {
+        let m = lm();
+        let fix = |typed: &str| {
+            correct_parts(typed, Some(&m), |p| {
+                let letters: Vec<char> = p.chars().collect();
+                reads(&letters)
+                    .unwrap_or_default()
+                    .replace('.', "。")
+                    .replace(',', "、")
+            })
+        };
+        assert_eq!(fix("kaisga.").as_deref(), Some("かいしゃ。"));
+        assert_eq!(
+            fix("asita,kaisga10ji").as_deref(),
+            Some("あした、かいしゃ10じ")
+        );
+        assert_eq!(fix("kaisga,yasmi?").as_deref(), Some("かいしゃ、やすみ?"));
+        assert_eq!(fix("kaisha,yasumi."), None);
+        assert_eq!(fix("github,kaisga."), None);
+    }
+
+    #[test]
+    fn a_lone_consonant_among_kana_is_a_stray_letter() {
+        for slip in ["きてるkが", "しーとhじゃ", "はんだんしrと、"] {
+            assert!(has_a_stray_letter(slip), "{slip}");
+        }
+        for fine in [
+            "おkなにが",
+            "commitのへんこう",
+            "あk",
+            "kあ",
+            "いaう",
+            "さいz1の",
+            "pqって",
+            "かいしゃ",
+        ] {
+            assert!(!has_a_stray_letter(fine), "{fine}");
+        }
     }
 
     #[test]

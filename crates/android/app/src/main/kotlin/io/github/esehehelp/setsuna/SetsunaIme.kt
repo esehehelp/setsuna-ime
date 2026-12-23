@@ -67,6 +67,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
 
     /** Where it starts in the app's text, as the app last reported. */
     private var composeStart = -1
+    private var composed = ""
     private var selStart = 0
 
     /**
@@ -400,7 +401,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
         ) {
             if (h != 0L) {
                 Native.flush(h)
-                render()
+                render(newSelStart to newSelEnd)
             }
         }
     }
@@ -566,7 +567,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
     }
 
     /** Write the session's view into the app and onto the keyboard. */
-    private fun render() {
+    private fun render(caret: Pair<Int, Int>? = null) {
         if (h == 0L) return
         val v = JSONObject(Native.view(h) ?: return)
         val commits = strings(v.optJSONArray("commits"))
@@ -577,9 +578,16 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
             var start = if (composing && composeStart >= 0) composeStart else selStart
             // what the IME commits extends the text known before the caret
             val known = if (beforeAt == start) before else null
+            val from = start
+            val stands = caret != null && composing && segments.isEmpty() && commits.joinToString("") == composed
             for (c in commits) {
-                ic.commitText(c, 1)
+                if (!stands) ic.commitText(c, 1)
                 start += c.length
+            }
+            if (caret != null && !stands && composing && segments.isEmpty()) {
+                val end = from + composed.length
+                val moved = { at: Int -> if (at >= end) at - end + start else at.coerceAtMost(start) }
+                ic.setSelection(moved(caret.first), moved(caret.second))
             }
             if (commits.isNotEmpty()) {
                 before = known?.let { (it + commits.joinToString("")).takeLast(BEFORE) }
@@ -590,6 +598,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
                 ic.setComposingText(preedit(segments, v.optInt("focus", -1), v.optJSONArray("marks")), 1)
                 if (!composing || commits.isNotEmpty()) composeStart = start
                 composing = true
+                composed = text
                 val cursor = v.optInt("cursor", text.length)
                 if (cursor < text.length && composeStart >= 0) {
                     ic.setSelection(composeStart + cursor, composeStart + cursor)
@@ -599,6 +608,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
                 ic.finishComposingText()
                 composing = false
                 composeStart = -1
+                composed = ""
             }
             ic.endBatchEdit()
         }

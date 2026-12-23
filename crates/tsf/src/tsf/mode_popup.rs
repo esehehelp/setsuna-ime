@@ -5,6 +5,7 @@
 //! Drawn as the candidate window is (`[ui.candidate_window] theme`), never
 //! takes the focus, and hides itself on a timer.
 
+use setsuna_core::char_forms::InputMode;
 use setsuna_core::config::CandidateWindowCfg;
 use windows::core::*;
 use windows::Win32::Foundation::*;
@@ -39,6 +40,21 @@ struct PopupData {
 
 pub struct ModePopup {
     hwnd: HWND,
+}
+
+fn notice(on: bool, mode: InputMode, converts: bool) -> (&'static str, &'static str) {
+    if !on {
+        return ("A", "直接入力");
+    }
+    let label = match mode {
+        InputMode::Hiragana if converts => "ひらがな",
+        InputMode::Hiragana => "ひらがな（変換エンジンなし）",
+        InputMode::Katakana => "全角カタカナ",
+        InputMode::HalfKatakana => "半角カタカナ",
+        InputMode::FullAlnum => "全角英数",
+        InputMode::HalfAlnum => "半角英数",
+    };
+    (mode.glyph(), label)
 }
 
 impl ModePopup {
@@ -87,7 +103,7 @@ impl ModePopup {
     /// above it near the bottom of the screen), else in the middle of the
     /// foreground window. Without a conversion engine (`converts` false)
     /// on says so: the IME types kana only.
-    pub fn show(&mut self, on: bool, converts: bool, at: Option<Rect>) {
+    pub fn show(&mut self, on: bool, mode: InputMode, converts: bool, at: Option<Rect>) {
         let hwnd = self.hwnd;
         if hwnd.0 as usize == 0 {
             return;
@@ -99,11 +115,7 @@ impl ModePopup {
         let Some(d) = (unsafe { ptr.as_mut() }) else {
             return;
         };
-        let (glyph, label) = match (on, converts) {
-            (true, true) => ("あ", "ひらがな"),
-            (true, false) => ("あ", "ひらがな（変換エンジンなし）"),
-            (false, _) => ("A", "直接入力"),
-        };
+        let (glyph, label) = notice(on, mode, converts);
         d.glyph = glyph.to_string();
         d.label = label.to_string();
         if d.theme == "auto" {
@@ -333,5 +345,25 @@ unsafe fn paint(hwnd: HWND) {
             let _ = DeleteDC(mem);
         }
         let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_notice_names_the_mode_in_use() {
+        assert_eq!(notice(true, InputMode::Hiragana, true), ("あ", "ひらがな"));
+        assert_eq!(
+            notice(true, InputMode::Hiragana, false),
+            ("あ", "ひらがな（変換エンジンなし）")
+        );
+        assert_eq!(
+            notice(true, InputMode::Katakana, true),
+            ("カ", "全角カタカナ")
+        );
+        assert_eq!(notice(true, InputMode::HalfAlnum, true), ("A", "半角英数"));
+        assert_eq!(notice(false, InputMode::Katakana, true), ("A", "直接入力"));
     }
 }

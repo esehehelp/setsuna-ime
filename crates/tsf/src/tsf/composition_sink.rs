@@ -33,6 +33,7 @@ impl ITfCompositionSink_Impl for SetsunaTextService_Impl {
                 let _ = inner.engine.discard();
                 inner.composition = None;
                 inner.last_preedit.clear();
+                inner.late = None;
             }
             self.hide_window();
             Ok(())

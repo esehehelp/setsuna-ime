@@ -276,9 +276,17 @@ fn has_script_flip(text: &str) -> bool {
     let hira = |c: char| matches!(c, '\u{3041}'..='\u{3096}');
     let kata = |c: char| matches!(c, '\u{30A1}'..='\u{30FA}' | 'ー');
     let chars: Vec<char> = text.chars().collect();
-    chars.windows(3).any(|w| {
-        let (p, c, n) = (w[0], w[1], w[2]);
-        (hira(c) && kata(p) && kata(n) && !"をがにはのでとへもやか".contains(c))
+    let sounded = |i: usize| {
+        let before = chars[..=i].iter().rev().find(|&&c| c != 'ー');
+        before.copied().filter(|&c| hira(c)).unwrap_or(chars[i])
+    };
+    (2..chars.len()).any(|i| {
+        let (p, c, n) = (sounded(i - 2), chars[i - 1], chars[i]);
+        let between_words = "ないる".contains(c)
+            && i >= 3
+            && kata(chars[i - 3])
+            && chars.get(i + 1).is_some_and(|&c| kata(c));
+        (hira(c) && kata(p) && kata(n) && !between_words && !"をがにはのでとへもやか".contains(c))
             || (kata(c) && c != 'ー' && hira(p) && hira(n))
     })
 }
@@ -415,8 +423,201 @@ pub fn drop_misread_digits(reading: &str, candidates: Vec<String>) -> Vec<String
         .collect()
 }
 
+fn particle_after_count(s: &[char], reading: &[char]) -> bool {
+    let kana = |c: char| matches!(c, '\u{3041}'..='\u{3096}') && !"つかこず".contains(c);
+    reading.contains(&'に')
+        && (2..s.len()).any(|i| {
+            matches!(s[i], '2' | '二')
+                && COUNTERS.contains(s[i - 1])
+                && numeral(s[i - 2])
+                && s.get(i + 1).is_none_or(|&c| {
+                    kana(c) || is_symbol(c) && !s.get(i + 2).is_some_and(|&n| numeral(n))
+                })
+        })
+}
+
+pub fn hand_after_a_stop(
+    reading: &str,
+    context: &str,
+    candidates: Vec<String>,
+    does: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let starts = |text: &str, i: usize| {
+        let before = text[..i].chars().next_back();
+        before
+            .or_else(|| context.chars().next_back())
+            .is_some_and(|c| "。．、，！？!?「『（(【\n".contains(c))
+    };
+    let typed = reading.match_indices('て').any(|(i, _)| starts(reading, i));
+    let Some(top) = candidates.first().filter(|_| typed) else {
+        return candidates;
+    };
+    let mut hand = String::with_capacity(top.len());
+    for (i, c) in top.char_indices() {
+        let te = matches!(c, 'て' | 'テ') && starts(top, i) && does(&top[i + c.len_utf8()..]);
+        hand.push(if te { '手' } else { c });
+    }
+    if hand == *top {
+        return candidates;
+    }
+    let mut out = candidates;
+    out.retain(|c| *c != hand);
+    out.insert(0, hand);
+    out
+}
+
+pub fn pieces_after_a_number(
+    reading: &str,
+    context: &str,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let counted = context
+        .chars()
+        .next_back()
+        .is_some_and(|c| to_half(c).is_ascii_digit());
+    let said = match reading {
+        "こ" => "個",
+        "この" => "個の",
+        "こを" => "個を",
+        "こが" => "個が",
+        "こは" => "個は",
+        "こに" => "個に",
+        "こも" => "個も",
+        "こで" => "個で",
+        "こめ" => "個目",
+        _ => return candidates,
+    };
+    if let Some(at) = candidates.iter().position(|c| counted && c == said) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
+pub fn is_a_short_count(reading: &str) -> bool {
+    let number = reading.trim_end_matches(['こ', 'ど', 'じ', 'わ', 'い']);
+    reading.chars().count() == number.chars().count() + 1
+        && !number.is_empty()
+        && number.chars().all(|c| to_half(c).is_ascii_digit())
+}
+
+pub fn hours_before_orders(
+    reading: &str,
+    context: &str,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let Some((number, rest)) = reading.split_once('じ') else {
+        return candidates;
+    };
+    let hour = number.chars().map(to_half).collect::<String>();
+    let of_a_day =
+        hour.bytes().all(|b| b.is_ascii_digit()) && hour.parse::<u32>().is_ok_and(|h| h <= 24);
+    let ends = [
+        "", "に", "で", "は", "も", "を", "が", "の", "と", "か", "だ", "です",
+    ];
+    if !of_a_day || !ends.contains(&rest) || context.ends_with('第') {
+        return candidates;
+    }
+    let is = |c: &String, unit: char| {
+        c.split_once(unit)
+            .is_some_and(|(n, r)| r == rest && n.chars().map(to_half).eq(hour.chars()))
+    };
+    if !candidates.first().is_some_and(|c| is(c, '次')) {
+        return candidates;
+    }
+    if let Some(at) = candidates.iter().position(|c| is(c, '時')) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
+pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let said = reading.trim_end_matches(['、', '。', '，', '．', '！', '？', '…', 'ー']);
+    let wish = matches!(said, "したいが" | "したいがな" | "したいし" | "したいしな");
+    if !wish || !context.trim().is_empty() {
+        return candidates;
+    }
+    let kana = |c: &String| c.starts_with(said);
+    if let Some(at) = candidates.iter().position(kana) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
+pub fn casual_end_in_hiragana(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let mark = |c: char| "、。，．！？!?…ー".contains(c);
+    let said = reading.trim_end_matches(mark);
+    let end = ["っす", "っすね", "っすよ", "っすか", "っすわ", "っすよね"]
+        .into_iter()
+        .find(|end| said.ends_with(end));
+    let Some(end) = end.filter(|end| said[..said.len() - end.len()].chars().count() >= 2) else {
+        return candidates;
+    };
+    let katakana = |c: &String| {
+        c.trim_end_matches(mark)
+            .chars()
+            .all(|c| matches!(c, '\u{30A1}'..='\u{30FA}' | 'ー'))
+    };
+    if !candidates.first().is_some_and(katakana) {
+        return candidates;
+    }
+    let hiragana = |c: &String| c.trim_end_matches(mark).ends_with(end);
+    if let Some(at) = candidates.iter().position(hiragana) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
+pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
+    if reading.chars().any(numeral) {
+        return candidates;
+    }
+    let chars: Vec<Vec<char>> = candidates.iter().map(|c| c.chars().collect()).collect();
+    let last: Vec<bool> = chars
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            c.iter().any(|&c| to_half(c).is_ascii_digit())
+                && chars[..i].iter().any(|better| number_for_kana(better, c))
+        })
+        .collect();
+    let (mut kept, mut moved) = (Vec::with_capacity(candidates.len()), Vec::new());
+    for (candidate, last) in candidates.into_iter().zip(last) {
+        if last {
+            moved.push(candidate);
+        } else {
+            kept.push(candidate);
+        }
+    }
+    kept.append(&mut moved);
+    kept
+}
+
+fn number_for_kana(better: &[char], candidate: &[char]) -> bool {
+    let start = better
+        .iter()
+        .zip(candidate)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let Some(digits) = candidate[start..]
+        .iter()
+        .position(|&c| !to_half(c).is_ascii_digit())
+        .or(Some(candidate.len() - start))
+        .filter(|&n| n > 0)
+    else {
+        return false;
+    };
+    let rest = &candidate[start + digits..];
+    better.len() == start + 1 + rest.len()
+        && !numeral(better[start])
+        && better[start + 1..] == *rest
+        && !rest.first().is_some_and(|&c| COUNTERS.contains(c))
+}
+
 fn misreads_digits(candidate: &str, reading: &[char], typed: bool) -> bool {
     let s: Vec<char> = candidate.chars().map(to_half).collect();
+    if particle_after_count(&s, reading) {
+        return true;
+    }
     if !s.iter().any(|c| c.is_ascii_digit()) {
         return false;
     }
@@ -473,67 +674,70 @@ fn reads_numbers(s: &[char], r: &[char]) -> bool {
         Digit,
         Free,
     }
-    let kind = |c: char| match c {
-        c if !is_free(c) => Kind::Anchor,
-        c if c.is_ascii_digit() => Kind::Digit,
-        _ => Kind::Free,
-    };
+    let kinds: Vec<Kind> = s
+        .iter()
+        .map(|&c| match c {
+            c if !is_free(c) => Kind::Anchor,
+            c if c.is_ascii_digit() => Kind::Digit,
+            _ => Kind::Free,
+        })
+        .collect();
     let width = r.len() + 1;
-    let at = |i: usize, j: usize| i * width + j;
-    let mut ok = vec![false; (s.len() + 1) * width];
-    ok[at(s.len(), r.len())] = true;
-    // where the run of digits, or of other free chars, at each char ends
-    let mut run_end = vec![s.len(); s.len() + 1];
-    for i in (0..s.len()).rev() {
-        run_end[i] =
-            if kind(s[i]) != Kind::Anchor && s.get(i + 1).is_some_and(|&c| kind(c) == kind(s[i])) {
-                run_end[i + 1]
-            } else {
-                i + 1
-            };
-    }
+    let mut seen = vec![false; (s.len() + 1) * width];
+    let mut todo = vec![(0, 0)];
     let latin = |c: Option<&char>| c.is_some_and(|c| c.is_ascii_alphabetic());
-    for i in (0..s.len()).rev() {
-        let k = run_end[i];
-        if kind(s[i]) != Kind::Anchor && i > 0 && kind(s[i - 1]) == kind(s[i]) {
+    while let Some((mut i, mut j)) = todo.pop() {
+        while i < s.len() && kinds[i] == Kind::Anchor && j < r.len() && anchor_matches(s[i], r[j]) {
+            i += 1;
+            j += 1;
+        }
+        if i == s.len() {
+            if j == r.len() {
+                return true;
+            }
             continue;
         }
-        for j in 0..=r.len() {
-            ok[at(i, j)] = match kind(s[i]) {
-                Kind::Anchor => j < r.len() && anchor_matches(s[i], r[j]) && ok[at(i + 1, j + 1)],
-                Kind::Digit => {
-                    let digits: String = s[i..k].iter().collect();
-                    let n = k - i;
-                    let typed = r.get(j..j + n).is_some_and(|t| t == &s[i..k]);
-                    if typed && ok[at(k, j + n)] {
-                        true
-                    } else if latin(i.checked_sub(1).and_then(|b| s.get(b))) || latin(s.get(k)) {
-                        // a name (MI6, えむあいしっくす): read as it may be
-                        (j + 1..=r.len().min(j + 4 * n)).any(|l| ok[at(k, l)])
-                    } else {
-                        let follower = s.get(k).copied();
-                        crate::numbers::reading_ends(&digits, r, j).into_iter().any(
-                            |(end, said)| {
-                                let fits = match said {
-                                    crate::numbers::Said::Alone => true,
-                                    crate::numbers::Said::BeforeCounter(next) => {
-                                        follower.is_some_and(|f| {
-                                            !matches!(f, '\u{3041}'..='\u{3096}')
-                                                || "かこつ".contains(f)
-                                        }) && (next.is_empty()
-                                            || r.get(end).is_some_and(|c| next.contains(*c)))
-                                    }
-                                };
-                                fits && end <= r.len() && ok[at(k, end)]
-                            },
-                        )
+        if kinds[i] == Kind::Anchor {
+            continue;
+        }
+        let k = (i..s.len())
+            .find(|&k| kinds[k] != kinds[i])
+            .unwrap_or(s.len());
+        let n = k - i;
+        let mut go = |l: usize| {
+            if !std::mem::replace(&mut seen[k * width + l], true) {
+                todo.push((k, l));
+            }
+        };
+        if kinds[i] == Kind::Free {
+            (j + 1..=r.len().min(j + 4 * n)).for_each(go);
+            continue;
+        }
+        if latin(i.checked_sub(1).and_then(|b| s.get(b))) || latin(s.get(k)) {
+            // a name (MI6, えむあいしっくす): read as it may be
+            (j + 1..=r.len().min(j + 4 * n)).for_each(&mut go);
+        } else {
+            let digits: String = s[i..k].iter().collect();
+            let follower = s.get(k).copied();
+            for (end, said) in crate::numbers::reading_ends(&digits, r, j) {
+                let fits = match said {
+                    crate::numbers::Said::Alone => true,
+                    crate::numbers::Said::BeforeCounter(next) => {
+                        follower.is_some_and(|f| {
+                            !matches!(f, '\u{3041}'..='\u{3096}') || "かこつ".contains(f)
+                        }) && (next.is_empty() || r.get(end).is_some_and(|c| next.contains(*c)))
                     }
+                };
+                if fits && end <= r.len() {
+                    go(end);
                 }
-                Kind::Free => (j + 1..=r.len().min(j + 4 * (k - i))).any(|l| ok[at(k, l)]),
-            };
+            }
+        }
+        if r.get(j..j + n).is_some_and(|t| t == &s[i..k]) {
+            go(j + n);
         }
     }
-    ok[0]
+    false
 }
 
 /// Drop the candidates of kana alone with a katakana char between hiragana
@@ -549,6 +753,10 @@ pub fn drop_lone_katakana(candidates: Vec<String>) -> Vec<String> {
         .into_iter()
         .filter(|c| !has_lone_katakana(c))
         .collect()
+}
+
+pub(crate) fn flips_script(text: &str) -> bool {
+    has_script_flip(text) || has_lone_katakana(text)
 }
 
 fn has_lone_katakana(text: &str) -> bool {
@@ -646,6 +854,146 @@ impl WidthHint {
     }
 }
 
+pub fn insert_listed_numbers(reading: &str, mut list: Vec<String>) -> Vec<String> {
+    let listed = |s: &str| -> String {
+        let chars: Vec<char> = s.chars().collect();
+        let digit = |j: Option<usize>| {
+            j.and_then(|j| chars.get(j))
+                .is_some_and(|&c| to_half(c).is_ascii_digit())
+        };
+        let form = |(i, &c): (usize, &char)| match c {
+            '/' | ',' if digit(i.checked_sub(1)) && digit(Some(i + 1)) => {
+                if c == '/' {
+                    '・'
+                } else {
+                    '、'
+                }
+            }
+            c => c,
+        };
+        chars.iter().enumerate().map(form).collect()
+    };
+    if listed(reading) == reading {
+        return list;
+    }
+    if let Some(text) = list.first().map(|top| listed(top)) {
+        if !list.contains(&text) {
+            list.insert(list.len().min(2), text);
+        }
+    }
+    list
+}
+
+#[derive(PartialEq)]
+enum Numerals {
+    Digits,
+    Kanji,
+}
+
+fn number_said(run: &[char]) -> Option<u64> {
+    let (mut total, mut section, mut digits) = (0u64, 0u64, None::<u64>);
+    for &c in run {
+        let digit = match c {
+            '〇' => Some(0),
+            c => c.to_digit(10).or_else(|| {
+                "一二三四五六七八九"
+                    .chars()
+                    .position(|d| d == c)
+                    .map(|i| i as u32 + 1)
+            }),
+        };
+        if let Some(d) = digit {
+            digits = Some(
+                digits
+                    .unwrap_or(0)
+                    .checked_mul(10)?
+                    .checked_add(u64::from(d))?,
+            );
+            continue;
+        }
+        let (unit, large) = match c {
+            '十' => (10, false),
+            '百' => (100, false),
+            '千' => (1000, false),
+            '万' => (1_0000, true),
+            '億' => (1_0000_0000, true),
+            _ => (1_0000_0000_0000, true),
+        };
+        if large {
+            section = section.checked_add(digits.take().unwrap_or(0))?.max(1);
+            total = total.checked_add(section.checked_mul(unit)?)?;
+            section = 0;
+        } else {
+            section = section.checked_add(digits.take().unwrap_or(1).checked_mul(unit)?)?;
+        }
+    }
+    total.checked_add(section)?.checked_add(digits.unwrap_or(0))
+}
+
+fn numbers_said(text: &str) -> Option<(Numerals, String)> {
+    let chars: Vec<char> = text.chars().map(to_half).collect();
+    let digits = chars.iter().any(char::is_ascii_digit);
+    let kanji = |set: &str| chars.iter().any(|&c| set.contains(c));
+    let form = if digits && !kanji("〇一二三四五六七八九十") {
+        Numerals::Digits
+    } else if !digits && kanji("〇一二三四五六七八九十百千") {
+        Numerals::Kanji
+    } else {
+        return None;
+    };
+    let mut said = String::new();
+    for run in chars.chunk_by(|&a, &b| numeral(a) == numeral(b)) {
+        if numeral(run[0]) {
+            said.push_str(&number_said(run)?.to_string());
+        } else {
+            said.extend(run);
+        }
+    }
+    Some((form, said))
+}
+
+fn counts(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut rest = &chars[..];
+    for run in chars.chunk_by(|&a, &b| numeral(a) == numeral(b)) {
+        rest = &rest[run.len()..];
+        if !numeral(run[0]) {
+            continue;
+        }
+        let first_of_all =
+            run == ['一'] && rest.first() == Some(&'番') && rest.get(1) != Some(&'目');
+        let counted = match rest.first() {
+            Some(&c) => {
+                COUNTERS.contains(c) || "つ丁代か箇%％".contains(c) || matches!(c, 'ァ'..='ヶ')
+            }
+            None => run.len() == chars.len(),
+        };
+        if first_of_all || !counted {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
+    let Some((form, said)) = list
+        .first()
+        .filter(|top| top.chars().any(numeral) && counts(top))
+        .and_then(|top| numbers_said(top))
+    else {
+        return list;
+    };
+    let other = list
+        .iter()
+        .skip(1)
+        .position(|c| numbers_said(c).is_some_and(|(other, same)| other != form && same == said));
+    if let Some(i) = other.filter(|&i| i > 0) {
+        let text = list.remove(i + 1);
+        list.insert(1, text);
+    }
+    list
+}
+
 const WIDTH_TABLE: &str = include_str!("../data/symbol_width.tsv");
 
 /// Whether Japanese text writes ASCII symbol `c` full-width with `beside`
@@ -707,39 +1055,90 @@ pub fn auto_width(cand: &str, context: &str) -> String {
         if !half[a..b].iter().any(|c| c.is_ascii_alphabetic()) {
             return false;
         }
-        let inside = a < i && i + 1 < b;
+        let word = |part: &[char]| part.iter().any(char::is_ascii_alphanumeric);
+        let inside = word(&half[a..i]) && word(&half[i + 1..b]);
         inside || {
             let before: String = context.chars().chain(chars[..i].iter().copied()).collect();
-            !crate::mixed::sentence_of(&before).0
+            let sentence = crate::mixed::sentence_of(&before);
+            match half[i] {
+                ':' => sentence.is_english() && !crate::mixed::colon_is_japanese(&before),
+                '(' if half.get(i + 1).is_some_and(|c| !c.is_ascii()) => false,
+                '!' | '?' | '(' | ')' => sentence.is_english(),
+                _ => !sentence.japanese,
+            }
         }
     };
-    (0..chars.len())
+    let mut full: Vec<bool> = (0..chars.len())
         .map(|i| {
             let h = half[i];
-            if !ascii(i) {
-                return chars[i];
-            }
-            let full = hint.alnum_full(h).unwrap_or_else(|| {
-                if english(i) {
-                    return hint.letter.unwrap_or(false);
-                }
-                let (left, right) = (alnum_at(i.checked_sub(1)), alnum_at(Some(i + 1)));
-                let beside = left.or(right);
-                let n = usize::from(left.is_some()) + usize::from(right.is_some());
-                let by_text = || usually_full(h, n) || beside.unwrap_or(false);
-                if n == 2 {
-                    by_text()
-                } else {
-                    hint.symbols.get(&h).copied().unwrap_or_else(by_text)
-                }
-            });
-            if full {
-                to_full_ascii(h)
-            } else {
-                h
-            }
+            ascii(i)
+                && hint.alnum_full(h).unwrap_or_else(|| {
+                    if english(i) {
+                        return hint.letter.unwrap_or(false);
+                    }
+                    let (left, right) = (alnum_at(i.checked_sub(1)), alnum_at(Some(i + 1)));
+                    let beside = left.or(right);
+                    let n = usize::from(left.is_some()) + usize::from(right.is_some());
+                    let by_text = || usually_full(h, n) || beside.unwrap_or(false);
+                    if n == 2 {
+                        by_text()
+                    } else {
+                        hint.symbols.get(&h).copied().unwrap_or_else(by_text)
+                    }
+                })
+        })
+        .collect();
+    one_width(&half, &mut full, hint.letter.unwrap_or(false));
+    (0..chars.len())
+        .map(|i| match (ascii(i), full[i]) {
+            (false, _) => chars[i],
+            (true, true) => to_full_ascii(half[i]),
+            (true, false) => half[i],
         })
         .collect()
+}
+
+fn one_width(half: &[char], full: &mut [bool], letters: bool) {
+    let ends = |c: char| matches!(c, '!' | '?');
+    let same = |a: char, b: char| a == b || ends(a) && ends(b);
+    let mut i = 0;
+    while i < half.len() {
+        let n = half[i..].iter().take_while(|&&c| same(half[i], c)).count();
+        if n > 1 && half[i].is_ascii_punctuation() {
+            let width = full[if ends(half[i]) { i + n - 1 } else { i }];
+            full[i..i + n].fill(width);
+        }
+        i += n;
+    }
+    for i in 1..half.len() {
+        if matches!(
+            [half[i - 1], half[i]],
+            ['-' | '=', '>'] | ['<', '-' | '='] | ['>', '=']
+        ) {
+            full[i - 1..=i].fill(letters);
+        }
+    }
+    let mut open: Vec<usize> = Vec::new();
+    for (i, &c) in half.iter().enumerate() {
+        match c {
+            '(' | '[' | '{' => open.push(i),
+            ')' | ']' | '}' => {
+                let Some(o) = open
+                    .pop()
+                    .filter(|&o| matches!([half[o], c], ['(', ')'] | ['[', ']'] | ['{', '}']))
+                else {
+                    open.clear();
+                    continue;
+                };
+                let call = o > 0
+                    && half[o - 1].is_ascii_alphabetic()
+                    && half[o..i].iter().all(char::is_ascii);
+                full[o] = if call { letters } else { full[i] };
+                full[i] = full[o];
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Apply both rules to every candidate (dropping duplicates they create).
@@ -754,7 +1153,7 @@ fn kanji_numeral(c: char) -> bool {
     "〇一二三四五六七八九十百千万億兆".contains(c)
 }
 
-fn numeral(c: char) -> bool {
+pub(crate) fn numeral(c: char) -> bool {
     kanji_numeral(c) || c.is_ascii_digit() || ('０'..='９').contains(&c)
 }
 
@@ -826,6 +1225,49 @@ pub fn digits_by_symbols(reading: &str, text: &str) -> String {
     out
 }
 
+fn mark_runs(s: &str) -> Vec<(char, usize, usize)> {
+    let mut runs: Vec<(char, usize, usize)> = Vec::new();
+    let mark = |c: char| is_symbol(c) && !c.is_whitespace();
+    for (i, c) in s.chars().enumerate().filter(|&(_, c)| mark(c)) {
+        let class = symbol_class(c);
+        match runs.last_mut() {
+            Some((of, start, n)) if *of == class && *start + *n == i => *n += 1,
+            _ => runs.push((class, i, 1)),
+        }
+    }
+    runs
+}
+
+fn restore_mark_runs(reading: &str, candidate: String) -> Option<String> {
+    let typed = mark_runs(reading);
+    if typed.iter().all(|&(_, _, n)| n < 2) || candidate.contains(['…', '‥']) {
+        return Some(candidate);
+    }
+    let runs = mark_runs(&candidate);
+    let chars: Vec<char> = candidate.chars().collect();
+    let len = reading.chars().count();
+    let same_place = |t: &(char, usize, usize), r: &(char, usize, usize)| {
+        t.0 == r.0 && (t.1 == 0) == (r.1 == 0) && (t.1 + t.2 == len) == (r.1 + r.2 == chars.len())
+    };
+    if typed.len() != runs.len() || !typed.iter().zip(&runs).all(|(t, r)| same_place(t, r)) {
+        let mut left = runs.iter();
+        let kept = typed
+            .iter()
+            .filter(|&&(_, _, n)| n > 1)
+            .all(|t| left.any(|r| t.2 == r.2 && same_place(t, r)));
+        return kept.then_some(candidate);
+    }
+    let mut out = String::with_capacity(candidate.len());
+    let mut at = 0;
+    for (&(_, _, want), &(_, start, n)) in typed.iter().zip(&runs) {
+        out.extend(&chars[at..start]);
+        out.extend(std::iter::repeat_n(chars[start], want));
+        at = start + n;
+    }
+    out.extend(&chars[at..]);
+    Some(out)
+}
+
 pub fn apply(
     reading: &str,
     candidates: Vec<String>,
@@ -836,6 +1278,7 @@ pub fn apply(
     let mut seen = std::collections::HashSet::new();
     candidates
         .into_iter()
+        .filter_map(|c| restore_mark_runs(reading, c))
         .map(|c| keep_reading_in_parens(reading, &restore_width(reading, &c, width)))
         .map(|c| {
             if digits {
@@ -916,6 +1359,60 @@ mod tests {
     use crate::config::{PunctuationStyle, Replacement};
 
     #[test]
+    fn a_number_in_the_other_numerals_comes_second() {
+        let order = |list: &[&str]| {
+            super::other_numerals_second(list.iter().map(|c| c.to_string()).collect()).join(" ")
+        };
+        assert_eq!(
+            order(&["十二月二十四日", "12月廿四日", "12月二十四日", "12月24日"]),
+            "十二月二十四日 12月24日 12月廿四日 12月二十四日"
+        );
+        assert_eq!(
+            order(&["九時", "くじ", "クジ", "9時"]),
+            "九時 9時 くじ クジ"
+        );
+        assert_eq!(order(&["１回", "一階", "一回"]), "１回 一回 一階");
+        assert_eq!(
+            order(&["1万2千円", "壱万円", "一万二千円"]),
+            "1万2千円 一万二千円 壱万円"
+        );
+        assert_eq!(order(&["1200円", "店", "千二百円"]), "1200円 千二百円 店");
+        assert_eq!(order(&["二百五十", "に", "250"]), "二百五十 250 に");
+        assert_eq!(order(&["一番目", "市", "1番目"]), "一番目 1番目 市");
+        assert_eq!(order(&["一ヶ月", "一か月", "1ヶ月"]), "一ヶ月 1ヶ月 一か月");
+        for left in [
+            &["三日後", "3日後", "みっかご"][..],
+            &["九時", "くじ", "8時"],
+            &["九時", "くじ", "9児"],
+            &["今日", "きょう", "1"],
+            &["万が一", "まんがいち", "マンガイチ"],
+            &["一意に", "一位に", "1意に"],
+            &["一番楽", "一番ラク", "1番楽"],
+            &["女子の二", "女子に", "女子の2"],
+            &["99999999999999999999円", "円", "九円"],
+        ] {
+            assert_eq!(order(left), left.join(" "));
+        }
+        assert!(super::other_numerals_second(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn numbers_with_a_slash_or_a_comma_offer_the_listed_form_too() {
+        let v = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            insert_listed_numbers("1/2がっき", v(&["1/2学期", "1/2楽器", "1/2がっき"])),
+            v(&["1/2学期", "1/2楽器", "1・2学期", "1/2がっき"])
+        );
+        assert_eq!(
+            insert_listed_numbers("1,2", v(&["1,2"])),
+            v(&["1,2", "1、2"])
+        );
+        for plain in ["りんご・みかん", "3.5", "and/or"] {
+            assert_eq!(insert_listed_numbers(plain, v(&["x1/2"])), v(&["x1/2"]));
+        }
+    }
+
+    #[test]
     fn numbers_beside_a_symbol_are_written_in_digits() {
         assert_eq!(digits_by_symbols("ごじゅう%おふ", "五十%オフ"), "50%オフ");
         assert_eq!(digits_by_symbols("いち/に", "一/二"), "1/2");
@@ -992,6 +1489,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_long_mark_is_of_the_script_of_the_kana_before_it() {
+        let kept = |c: &str| !drop_script_flips(vec![c.to_string()]).is_empty();
+        for c in [
+            "よーしリリース準備するぞ",
+            "うーんモジュールの依存",
+            "さーてリリースする",
+            "そーゆーコード",
+            "らーめんセット",
+            "データとデータ",
+            "シンプルなコサイン類似度",
+            "ヤバいバグ",
+            "バグるケース",
+        ] {
+            assert!(kept(c), "{c}");
+        }
+        for c in [
+            "よーシやるぞ",
+            "スーぱーマーケット",
+            "データきセット",
+            "デーたベース",
+            "デるタ",
+            "ハなシタ",
+            "コンなト",
+        ] {
+            assert!(!kept(c), "{c}");
+        }
+    }
+
     fn one(reading: &str, cand: &str, w: SymbolWidth) -> String {
         apply(reading, vec![cand.to_string()], w, "", true).remove(0)
     }
@@ -1056,6 +1582,11 @@ mod tests {
             auto("しょうさいはhttps://a.com", "詳細はhttps://a.com", ""),
             "詳細はhttps://a.com"
         );
+        assert_eq!(auto("My DSL:", "My DSL:", "書けない。"), "My DSL：");
+        assert_eq!(auto("My DSL:", "My DSL:", ""), "My DSL:");
+        assert_eq!(auto("My DSL!", "My DSL!", "書けない。"), "My DSL！");
+        assert_eq!(auto("My DSL!", "My DSL!", ""), "My DSL!");
+        assert_eq!(auto("See http://a", "See http://a", "あ："), "See http://a");
         // full-width letters: their symbols too
         assert_eq!(auto("Ｏｋ！", "Ok!", "ＸＹＺ"), "Ｏｋ！");
         // English inside Japanese ends as Japanese does
@@ -1063,6 +1594,33 @@ mod tests {
             auto("これはGoogle！", "これはGoogle!", ""),
             "これはGoogle！"
         );
+    }
+
+    #[test]
+    fn auto_width_writes_marks_that_go_together_in_one_width() {
+        for (cand, want) in [
+            ("どこのホストのE?????", "どこのホストのE？？？？？"),
+            ("これはAI!!です", "これはAI！！です"),
+            ("これはAI!?です", "これはAI！？です"),
+            ("AI???", "AI???"),
+            ("AI(人口)の", "AI（人口）の"),
+            ("AI(人", "AI（人"),
+            ("それw(笑)", "それw（笑）"),
+            ("API(REST)を", "API(REST)を"),
+            ("これはfoo()です", "これはfoo()です"),
+            ("これはfoo(x)です", "これはfoo(x)です"),
+            ("これはC++です", "これはC++です"),
+            ("これはC#です", "これはC#です"),
+            ("日本->アメリカ", "日本->アメリカ"),
+            ("Vue -> React", "Vue -> React"),
+            ("明日=>来た", "明日=>来た"),
+            ("(本当)", "（本当）"),
+            ("本当)", "本当）"),
+        ] {
+            assert_eq!(auto_width(cand, ""), want);
+        }
+        assert_eq!(auto_width("(a)と(b)", "（あ)"), "(a)と(b)");
+        assert_eq!(auto_width("X->Y", "ＡＢＣ"), "Ｘ－＞Ｙ");
     }
 
     #[test]
@@ -1099,6 +1657,64 @@ mod tests {
         );
         // the typed colon sits between ひ and ふ, the model's own one at the end
         assert_eq!(one("ひ：ふ", "比:ふ:", SymbolWidth::AsTyped), "比：ふ:");
+    }
+
+    #[test]
+    fn a_run_of_marks_keeps_its_length() {
+        for (reading, raw, want) in [
+            (
+                "てすと、、、、、、、、",
+                "テスト、、、、、、、、、",
+                "テスト、、、、、、、、",
+            ),
+            (
+                "てすと、、、、、、、、",
+                "テスト、、、、、",
+                "テスト、、、、、、、、",
+            ),
+            (
+                "ええ、、、ね。。。。",
+                "ええ、、ね。。。。。",
+                "ええ、、、ね。。。。",
+            ),
+            ("ほんと！！！！", "本当!!!", "本当！！！！"),
+            ("・・・・ね", "・・・ね", "・・・・ね"),
+            ("てすと、、、", "テスト…", "テスト…"),
+            ("てすと、だよ。", "テスト、、だよ。", "テスト、、だよ。"),
+        ] {
+            assert_eq!(one(reading, raw, SymbolWidth::AsTyped), want, "{reading}");
+        }
+    }
+
+    #[test]
+    fn a_candidate_that_loses_a_run_of_marks_is_dropped() {
+        let all = |reading: &str, raw: &[&str]| {
+            let raw = raw.iter().map(|s| s.to_string()).collect();
+            apply(reading, raw, SymbolWidth::AsTyped, "", false)
+        };
+        assert_eq!(
+            all(
+                "OK、、、、、、、、ね、、",
+                &["OK、、、、、、、、", "OK、、、、、、、ね、、", "OKね"]
+            ),
+            ["OK、、、、、、、、ね、、"]
+        );
+        assert_eq!(
+            all(
+                "ん、、、、ね",
+                &["ん、、、、、", "ん、、、、", "ん、、、ね"]
+            ),
+            ["ん、、、、ね"]
+        );
+        assert_eq!(
+            all("ん、、、、ね、", &["ん、、、、", "ん、、、、ね、"]),
+            ["ん、、、、ね、"]
+        );
+        assert_eq!(
+            all("「てすと」、、", &["『テスト』、、", "『テスト』"]),
+            ["『テスト』、、"]
+        );
+        assert_eq!(all("てすと、だよ", &["テストだよ"]), ["テストだよ"]);
     }
 
     #[test]
@@ -1275,6 +1891,202 @@ mod tests {
             misread("じゃっかんじゅうさんさい", &["若干13歳", "若干103歳"]),
             ["若干13歳"]
         );
+    }
+
+    #[test]
+    fn te_after_a_stop_is_a_hand_before_what_one_does() {
+        let does = |text: &str| ["実装", "変換"].iter().any(|w| text.starts_with(w));
+        let listed = |reading: &str, context: &str, cands: &[&str]| {
+            let cands = cands.iter().map(|s| s.to_string()).collect();
+            hand_after_a_stop(reading, context, cands, does)
+        };
+        assert_eq!(
+            listed(
+                "みて。てじっそうの",
+                "",
+                &["見て。て実装の", "みて。て実装の", "見て。手実装の"]
+            ),
+            ["見て。手実装の", "見て。て実装の", "みて。て実装の"]
+        );
+        assert_eq!(
+            listed("てへんかん", "確認した。", &["テ変換", "て返還"]),
+            ["手変換", "テ変換", "て返還"]
+        );
+        for (reading, context, top) in [
+            ("てじっそうの", "", "て実装の"),
+            ("てじっそうの", "食べ", "て実装の"),
+            ("たべてじっそう", "、", "食べて実装"),
+            ("てけっきょく", "。", "て結局"),
+            ("みて。てみる", "", "見て。てみる"),
+        ] {
+            assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
+        }
+        assert!(listed("てじっそう", "。", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_casual_ending_is_hiragana_first() {
+        let listed = |reading: &str, cands: &[&str]| {
+            casual_end_in_hiragana(reading, cands.iter().map(|s| s.to_string()).collect())
+        };
+        assert_eq!(
+            listed("いくっす", &["イクッス", "いくっす", "行くっす"]),
+            ["いくっす", "イクッス", "行くっす"]
+        );
+        assert_eq!(
+            listed(
+                "くるっすよ。",
+                &["クルッスヨ。", "クルっすよ。", "来るっすよ。"]
+            )[0],
+            "クルっすよ。"
+        );
+        for (reading, cands) in [
+            ("きっす", ["キッス", "きっす"]),
+            ("だめっす", ["ダメっす", "だめっす"]),
+            ("いくっす", ["イクッス", "行くッス"]),
+            ("れっすん", ["レッスン", "れっすん"]),
+        ] {
+            assert_eq!(listed(reading, &cands), cands);
+        }
+    }
+
+    #[test]
+    fn a_number_and_its_counter_are_a_short_count() {
+        for reading in ["3こ", "1ど", "５じ", "12わ", "2い"] {
+            assert!(is_a_short_count(reading), "{reading}");
+        }
+        for reading in ["3", "こ", "3が", "3ほ", "3ここ", "3kこ", "ここ", ""] {
+            assert!(!is_a_short_count(reading), "{reading}");
+        }
+    }
+
+    #[test]
+    fn an_hour_comes_before_an_order() {
+        let v = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let got = |reading: &str, context: &str, list: &[&str]| {
+            hours_before_orders(reading, context, v(list))
+        };
+        assert_eq!(
+            got("3じ", "", &["3次", "3時", "3字"]),
+            v(&["3時", "3次", "3字"])
+        );
+        assert_eq!(
+            got("3じに", "明日", &["3次に", "3自に", "3時に"]),
+            v(&["3時に", "3次に", "3自に"])
+        );
+        for (reading, context, list) in [
+            ("3じ", "第", ["3次", "3時"]),
+            ("25じ", "", ["25次", "25時"]),
+            ("3じかい", "", ["3次会", "3時会"]),
+            ("だい3じ", "", ["第3次", "第3時"]),
+            ("3じ", "", ["3字", "3時"]),
+            ("じ", "", ["次", "時"]),
+        ] {
+            assert_eq!(got(reading, context, &list), v(&list), "{reading}");
+        }
+    }
+
+    #[test]
+    fn pieces_are_counted_after_a_number() {
+        let first = |reading: &str, context: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            super::pieces_after_a_number(reading, context, list).join(" ")
+        };
+        let kono = ["この", "子の", "個の"];
+        assert_eq!(first("この", "3", &kono), "個の この 子の");
+        assert_eq!(first("この", "基板１０", &kono), "個の この 子の");
+        assert_eq!(first("こ", "5", &["子", "個"]), "個 子");
+        assert_eq!(first("こめ", "2", &["コメ", "個目"]), "個目 コメ");
+        for before in ["", "3 ", "3つ", "v"] {
+            assert_eq!(first("この", before, &kono), "この 子の 個の");
+        }
+        assert_eq!(first("これ", "3", &["これ", "個れ"]), "これ 個れ");
+        assert_eq!(first("この", "3", &["この"]), "この");
+    }
+
+    #[test]
+    fn a_wish_with_nothing_before_it_is_kana_first() {
+        let listed = |reading: &str, context: &str, cands: &[&str]| {
+            let cands = cands.iter().map(|s| s.to_string()).collect();
+            wish_in_kana(reading, context, cands)
+        };
+        assert_eq!(
+            listed("したいが", "", &["死体が", "したいが", "シタイガ"]),
+            ["したいが", "死体が", "シタイガ"]
+        );
+        assert_eq!(
+            listed("したいし、", "", &["した医師、", "下医師、", "したいし、"]),
+            ["したいし、", "した医師、", "下医師、"]
+        );
+        for (reading, context, top) in [
+            ("したいが", "川で見つかった", "死体が"),
+            ("したいし", "診察", "した医師"),
+            ("したいがみつかる", "", "死体が見つかる"),
+            ("したい", "", "死体"),
+        ] {
+            assert_eq!(listed(reading, context, &[top, reading]), [top, reading]);
+        }
+        assert_eq!(listed("したいが", "", &["死体が"]), ["死体が"]);
+    }
+
+    #[test]
+    fn a_number_standing_for_kana_goes_below_the_other_candidates() {
+        for (reading, cands, listed) in [
+            (
+                "きほんてきに",
+                vec!["基本的に", "基本的2", "基本てきに"],
+                vec!["基本的に", "基本てきに", "基本的2"],
+            ),
+            (
+                "さきにかいけつ",
+                vec!["先に解決", "先２解決", "先2解決", "さきに解決"],
+                vec!["先に解決", "さきに解決", "先２解決", "先2解決"],
+            ),
+            (
+                "にほんごにゅうりょく",
+                vec!["日本語入力", "日本5入力", "日本ご入力"],
+                vec!["日本語入力", "日本ご入力", "日本5入力"],
+            ),
+            (
+                "いちにちじゅう",
+                vec!["一日中", "一日10", "1日中"],
+                vec!["一日中", "1日中", "一日10"],
+            ),
+        ] {
+            let cands = cands.into_iter().map(String::from).collect();
+            assert_eq!(numbers_for_kana_last(reading, cands), listed, "{reading}");
+        }
+        for (reading, cands) in [
+            ("いっかい", vec!["一回", "1回", "一階"]),
+            ("にわりびき", vec!["に割引", "2割引", "二割引"]),
+            ("もんだいに", vec!["問題2", "問題に", "もんだい2"]),
+            ("もんだい2に", vec!["問題2に", "問題22", "問題2二"]),
+            ("きゅうまいめ", vec!["球枚目", "9枚目"]),
+        ] {
+            let cands: Vec<String> = cands.into_iter().map(String::from).collect();
+            assert_eq!(
+                numbers_for_kana_last(reading, cands.clone()),
+                cands,
+                "{reading}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_number_standing_for_the_particle_after_a_count_is_dropped() {
+        for (reading, cands, kept) in [
+            ("3がつ5にちに", vec!["3月5日に", "3月5日2", "3月5日二"], 1),
+            ("10じに", vec!["10時に", "10時2"], 1),
+            ("さんがつに、", vec!["三月に、", "3月2、", "三月二、"], 1),
+            ("いちばんにする", vec!["1番にする", "1番2する"], 1),
+            ("さんがつふつか", vec!["3月2日", "三月二日"], 2),
+            ("みっかふたつ", vec!["3日2つ", "三日二つ"], 2),
+            ("もんだいに", vec!["問題に", "問題2", "問題二"], 3),
+            ("いったいに", vec!["1対2", "一対二"], 2),
+            ("いちにちに、さんかい", vec!["1日2、3回", "一日二、三回"], 2),
+        ] {
+            assert_eq!(misread(reading, &cands), cands[..kept], "{reading}");
+        }
     }
 
     #[test]

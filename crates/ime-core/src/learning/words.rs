@@ -32,7 +32,7 @@ pub(super) struct Word {
 /// Reading chars of context kept on each side of a word.
 const CONTEXT: usize = 2;
 
-use crate::reading_align::{align, is_free};
+use crate::reading_align::{align, is_free, is_kanji};
 
 /// The longest pair of texts diffed (chars of one times chars of the
 /// other): longer ones learn no words.
@@ -116,6 +116,95 @@ pub(super) fn derive(reading: &str, chosen: &str, rejected: &str) -> Vec<Word> {
     out
 }
 
+pub(super) fn opposite(w: &Word) -> Word {
+    Word {
+        chosen: w.rejected.clone(),
+        rejected: w.chosen.clone(),
+        ..w.clone()
+    }
+}
+
+pub(super) fn narrower(w: &Word, lexicon: &crate::lexicon::Lexicon) -> Option<Word> {
+    narrower_by_chosen(w, lexicon)
+        .or_else(|| narrower_by_chosen(&opposite(w), lexicon).map(|w| opposite(&w)))
+}
+
+fn narrower_by_chosen(w: &Word, lexicon: &crate::lexicon::Lexicon) -> Option<Word> {
+    let chosen: Vec<char> = w.chosen.chars().collect();
+    let rejected: Vec<char> = w.rejected.chars().collect();
+    let span: Vec<char> = w.span.chars().collect();
+    let n = chosen.len();
+    let changed = hunks(&chosen, &rejected);
+    let (from, to) = (changed.first()?.0, changed.last()?.1);
+    if n < 3 || !chosen.iter().all(|&c| is_kanji(c)) {
+        return None;
+    }
+    let mut starts = lexicon
+        .split_reading(&w.chosen, &w.span)
+        .or_else(|| lexicon.split_words(&w.chosen, &w.span))?;
+    starts.push(span.len());
+    let unit = |i: usize| i == 0 || starts[i] > starts[i - 1];
+    let (i, k) = (2..n)
+        .flat_map(|len| (0..=n - len).map(move |i| (i, i + len)))
+        .filter(|&(i, k)| i <= from && to <= k && unit(i) && unit(k))
+        .filter(|&(i, k)| {
+            k - i == 2
+                || rejected[i..rejected.len() - (n - k)]
+                    .iter()
+                    .any(|c| chosen[i..k].contains(c))
+        })
+        .find(|&(i, k)| {
+            let word: String = chosen[i..k].iter().collect();
+            let read: String = span[starts[i]..starts[k]].iter().collect();
+            lexicon.get(&word).iter().any(|e| e.reading == read)
+        })?;
+    let around = |s: &str, kana: &[char], before: bool| -> String {
+        let other: Vec<char> = s.chars().collect();
+        if before {
+            let all: Vec<char> = other.into_iter().chain(kana.iter().copied()).collect();
+            all[all.len().saturating_sub(CONTEXT)..].iter().collect()
+        } else {
+            kana.iter().copied().chain(other).take(CONTEXT).collect()
+        }
+    };
+    Some(Word {
+        span: span[starts[i]..starts[k]].iter().collect(),
+        chosen: chosen[i..k].iter().collect(),
+        rejected: rejected[i..rejected.len() - (n - k)].iter().collect(),
+        left: around(&w.left, &span[..starts[i]], true),
+        right: around(&w.right, &span[starts[k]..], false),
+    })
+}
+
+pub(super) fn writes_only(shown: &str, other: &str, chosen: &[&str]) -> bool {
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    hunks(&a, &b).into_iter().all(|(_, _, b0, b1)| {
+        b[b0..b1]
+            .iter()
+            .filter(|&&c| is_kanji(c))
+            .all(|&c| chosen.iter().any(|s| s.contains(c)))
+    })
+}
+
+pub(super) fn counts_for_kana(shown: &str, other: &str) -> bool {
+    const SOUNDS: [&[char]; 5] = [&['に'], &['し'], &['ご'], &['く'], &['さ', 'ん']];
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    let numeral = |c: Option<&char>| c.is_some_and(|&c| crate::postprocess::numeral(c));
+    hunks(&a, &b).into_iter().any(|(a0, a1, b0, b1)| {
+        SOUNDS.iter().any(|sound| {
+            let starts = a[a0..a1].starts_with(sound)
+                && numeral(b[b0..b1].first())
+                && !numeral(b.get(b0 + 1));
+            let ends = a[a0..a1].ends_with(sound)
+                && numeral(b[b0..b1].last())
+                && !numeral((b1 - b0 > 1).then(|| &b[b1 - 2]));
+            starts || ends
+        })
+    })
+}
+
 /// A span of this many reading chars or more applies with no context: a
 /// reading that long is one word or compound wherever it recurs (第三正規形
 /// for だいさんせいきけい, chosen before では, is the one before にする too).
@@ -133,9 +222,15 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
     }
     let left: Vec<char> = w.left.chars().collect();
     let right: Vec<char> = w.right.chars().collect();
+    let mut chosen = w.chosen.chars();
+    let stem = chosen.next().is_some_and(is_kanji) && chosen.next().is_none();
+    let whole = |kept: usize, from: usize| kept == CONTEXT || from + kept == reading.len();
     (0..=reading.len() - n)
         .filter(|&p| {
             if reading[p..p + n] != span[..] {
+                return false;
+            }
+            if stem && !(reading[p + n..].starts_with(&right) && whole(right.len(), p + n)) {
                 return false;
             }
             let left = !left.is_empty() && reading[..p].ends_with(&left);
@@ -143,6 +238,31 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
             n >= CONTEXT_FREE || (n >= 2 && (left || right)) || (left && right)
         })
         .collect()
+}
+
+pub(super) fn both_sides(w: &Word, reading: &[char], p: usize) -> bool {
+    let left: Vec<char> = w.left.chars().collect();
+    let right: Vec<char> = w.right.chars().collect();
+    let after = &reading[p + w.span.chars().count()..];
+    let before = &reading[..p];
+    (if left.is_empty() {
+        before.is_empty()
+    } else {
+        before.ends_with(&left)
+    }) && (if right.is_empty() {
+        after.is_empty()
+    } else {
+        after.starts_with(&right)
+    })
+}
+
+pub(super) fn turns_to_a_numeral(shown: &str, other: &str) -> bool {
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    let numeral = |c: &char| crate::postprocess::numeral(*c);
+    hunks(&a, &b)
+        .into_iter()
+        .any(|(a0, a1, b0, b1)| !a[a0..a1].iter().any(numeral) && b[b0..b1].iter().any(numeral))
 }
 
 /// The chars of `surface` (aligned to the reading as `ranges`) that write

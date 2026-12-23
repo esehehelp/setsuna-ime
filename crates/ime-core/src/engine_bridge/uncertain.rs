@@ -231,7 +231,7 @@ impl EngineBridge {
             scores: &self.comp.list_scores,
             corrected: self.comp.corrected_reading.as_deref(),
             words: words.as_deref(),
-            lexicon: self.lexicon.as_deref(),
+            lexicon: self.lexicon.as_ref().and_then(|l| l.get()),
         })
     }
 

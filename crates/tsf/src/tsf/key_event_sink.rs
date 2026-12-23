@@ -146,6 +146,10 @@ impl SetsunaTextService_Impl {
             return Ok(BOOL::from(outcome.consumed));
         }
 
+        if pic.is_some() && !self.inner.borrow().enabled {
+            self.note_typed_while_off(vk);
+        }
+
         if ctrl_down() || alt_down() || win_down() {
             return Ok(FALSE);
         }
@@ -178,7 +182,8 @@ impl SetsunaTextService_Impl {
         }
 
         let mut mode_changed = None;
-        let outcome = {
+        let cleared = self.inner.borrow_mut().engine.cancel_translate();
+        let mut outcome = {
             let mut inner = self.inner.borrow_mut();
             match kind {
                 KeyKind::Char(c) if c.is_ascii_uppercase() => {
@@ -201,6 +206,7 @@ impl SetsunaTextService_Impl {
                 KeyKind::Down => inner.engine.handle_down(),
                 KeyKind::PageUp => inner.engine.handle_page_up(),
                 KeyKind::PageDown => inner.engine.handle_page_down(),
+                KeyKind::Convert => inner.engine.handle_convert(),
                 KeyKind::Delete => inner.engine.handle_delete(),
                 KeyKind::Home => inner.engine.handle_home_end(false),
                 KeyKind::End => inner.engine.handle_home_end(true),
@@ -226,9 +232,16 @@ impl SetsunaTextService_Impl {
         }
 
         if !outcome.consumed {
+            if let (Some(context), Some(a)) = (pic, cleared) {
+                apply_actions(self, context, vec![a])?;
+            }
             setsuna_core::diagnostics::log("OnKeyDown not consumed");
             self.note_passthrough(vk);
             return Ok(FALSE);
+        }
+
+        if let Some(a) = cleared {
+            outcome.actions.insert(0, a);
         }
 
         if let Some(context) = pic {
@@ -282,7 +295,7 @@ impl SetsunaTextService_Impl {
         };
         // a composition would start: not in a password field, as `key_down`
         // decides by the same field
-        !(starts && pic.is_some_and(|c| field_at_caret(c, client_id).secret))
+        !(starts && pic.is_some_and(|c| takes_no_text(c) || field_at_caret(c, client_id).secret))
     }
 
     /// What `vk`, held with the modifiers down now, does to the mode, if it
@@ -356,6 +369,21 @@ impl SetsunaTextService_Impl {
         }
     }
 
+    fn note_typed_while_off(&self, vk: u32) {
+        let held = ctrl_down() || alt_down() || win_down();
+        let typed = match vk {
+            _ if held => None,
+            0x08 => Some('\u{8}'),
+            _ => crate::keymap::layout_char(vk, shift_down()).filter(|c| !c.is_control()),
+        };
+        if typed.is_none() && !breaks_context(vk, held) {
+            return;
+        }
+        if let Ok(mut inner) = self.inner.try_borrow_mut() {
+            inner.engine.typed_while_off(typed);
+        }
+    }
+
     /// `kind` starts a composition: take the left context from the app's
     /// text before the caret (kept as it is when the app does not expose
     /// its text), and the kind of field. True when the field never takes
@@ -368,6 +396,10 @@ impl SetsunaTextService_Impl {
             }
             inner.client_id
         };
+        if takes_no_text(context) {
+            setsuna_core::diagnostics::log("the field takes no text");
+            return true;
+        }
         let (text, field) = text_before_caret(context, client_id);
         setsuna_core::diagnostics::log(match &text {
             Some(t) => format!("app context len={} field={field:?}", t.chars().count()),
@@ -473,17 +505,18 @@ impl SetsunaTextService_Impl {
     /// reached it), show the mode on the taskbar and by the caret (not for
     /// the IME's own change at a field's start).
     pub(crate) fn set_mode(&self, on: bool, pic: Option<&ITfContext>) {
-        let (actions, changed, quiet, converts, client_id) = {
+        let (actions, changed, quiet, converts, client_id, mode) = {
             let mut inner = self.inner.borrow_mut();
+            let mode = inner.engine.input_mode();
             let quiet = std::mem::take(&mut inner.quiet_mode_change);
             let converts = inner.engine.has_client();
             if inner.enabled == on {
-                (Vec::new(), false, quiet, converts, inner.client_id)
+                (Vec::new(), false, quiet, converts, inner.client_id, mode)
             } else {
                 let flush = inner.engine.handle_enter();
                 inner.enabled = on;
-                inner.engine.forget_context();
-                (flush.actions, true, quiet, converts, inner.client_id)
+                inner.engine.switched();
+                (flush.actions, true, quiet, converts, inner.client_id, mode)
             }
         };
         tracing::info!("IME mode: enabled={on}");
@@ -508,7 +541,7 @@ impl SetsunaTextService_Impl {
             // then put back unless a new one took its place meanwhile
             let popup = self.inner.borrow_mut().mode_popup.take();
             if let Some(mut popup) = popup {
-                popup.show(on, converts, at);
+                popup.show(on, mode, converts, at);
                 let mut inner = self.inner.borrow_mut();
                 if inner.mode_popup.is_none() {
                     inner.mode_popup = Some(popup);
@@ -649,10 +682,7 @@ pub(crate) fn apply_actions(
             inner.engine.pinned_indices(),
         )
     };
-    let preedit_key = |text: &str| match caret {
-        Some(c) => format!("{text}\u{1}{c}"),
-        None => text.to_string(),
-    };
+    let preedit_key = |text: &str| preedit_key(text, caret);
     let mut edit_actions: Vec<Action> = Vec::with_capacity(actions.len());
     let mut window_actions: Vec<Action> = Vec::new();
     {
@@ -700,56 +730,27 @@ pub(crate) fn apply_actions(
         }
     }
 
-    let (
-        composition_snapshot,
-        preedit_attrs_snapshot,
-        client_id,
-        atom_input,
-        atom_converted,
-        atom_uncertain,
-        candidate_window,
-    ) = {
+    let (client_id, candidate_window) = {
         let inner = service.inner.borrow();
-        (
-            inner.composition.clone(),
-            inner.preedit_attrs,
-            inner.client_id,
-            inner.atom_input,
-            inner.atom_converted,
-            inner.atom_uncertain,
-            inner.candidate_window.clone(),
-        )
+        (inner.client_id, inner.candidate_window.clone())
     };
-    let composition_cell = Rc::new(RefCell::new(composition_snapshot));
-    let preedit_attrs = Rc::new(std::cell::Cell::new(preedit_attrs_snapshot));
-    let composition_sink: ITfCompositionSink = service.cast_interface()?;
-
-    let session_actions_snapshot: Vec<Action> = edit_actions.clone();
-    let mut panicked = false;
+    let edit_actions = after_late(service.take_late(context), edit_actions);
+    let drawing = Drawing::new(service, context, edit_actions, caret)?;
     // whether the session ran: a preedit it never drew is no reason to skip
     // the same one next time
     let mut rendered = true;
-    if !edit_actions.is_empty() {
-        let session = ActionEditSession::new(
-            context.clone(),
-            edit_actions,
-            composition_cell.clone(),
-            composition_sink,
-            (atom_input, atom_converted, atom_uncertain),
-            caret,
-            preedit_attrs.clone(),
-        );
-        let failed = session.panicked.clone();
-        let edit_session: ITfEditSession = session.into();
+    let mut refused = false;
+    if !drawing.actions.is_empty() {
         let started = std::time::Instant::now();
         unsafe {
             let hr = context.RequestEditSession(
                 client_id,
-                &edit_session,
+                &drawing.session,
                 TF_ES_SYNC | TF_ES_READWRITE,
             )?;
             if hr.is_err() {
                 rendered = false;
+                refused = hr == TF_E_SYNCHRONOUS;
                 tracing::warn!("RequestEditSession failed: {:?}", hr);
                 setsuna_core::diagnostics::log(format!("RequestEditSession failed: {hr:?}"));
             } else {
@@ -759,34 +760,16 @@ pub(crate) fn apply_actions(
                 ));
             }
         }
-        panicked = failed.get();
     }
-
-    {
-        let mut inner = service.inner.borrow_mut();
-        inner.composition = composition_cell.borrow().clone();
-        inner.preedit_attrs = preedit_attrs.get() && inner.composition.is_some();
-        // Track the last-rendered preedit so the next apply_actions call
-        // can dedup no-op SetText. Walk session_actions in order so the
-        // latest UpdatePreedit / Commit wins.
-        if !rendered {
-            inner.last_preedit.clear();
-        }
-        for a in session_actions_snapshot.iter().filter(|_| rendered) {
-            match a {
-                Action::UpdatePreedit { text } => inner.last_preedit = preedit_key(text),
-                Action::UpdateSegments { segments, focus } => {
-                    inner.last_preedit = segments_key(segments, *focus)
-                }
-                Action::Commit { .. } | Action::EndComposition => inner.last_preedit.clear(),
-                _ => {}
-            }
-        }
-    }
-    if panicked {
+    drawing.keep(service, rendered);
+    if drawing.panicked.get() {
         // the session ended the composition; the engine drops it too
         service.recover(Some(context));
         return Err(E_FAIL.into());
+    }
+    let composition_cell = drawing.composition.clone();
+    if refused {
+        draw_late(service, context, client_id, drawing.actions);
     }
 
     let (active, typing) = {
@@ -817,12 +800,19 @@ pub(crate) fn apply_actions(
             .iter()
             .any(|a| matches!(a, Action::ShowCandidates { .. } | Action::HideCandidates))
     {
-        let list = service.inner.borrow().engine.suggestions();
+        let (list, coming) = {
+            let inner = service.inner.borrow();
+            (
+                inner.engine.suggestions(),
+                inner.engine.suggestions_coming(),
+            )
+        };
         if !list.is_empty() {
             window_actions.push(Action::ShowSuggestions { list });
-        } else if candidate_window
-            .as_ref()
-            .is_some_and(|cw| cw.borrow().is_suggesting())
+        } else if !coming
+            && candidate_window
+                .as_ref()
+                .is_some_and(|cw| cw.borrow().is_suggesting())
         {
             window_actions.push(Action::HideCandidates);
         }
@@ -865,6 +855,188 @@ pub(crate) fn apply_actions(
     }
 
     Ok(())
+}
+
+struct Drawing {
+    actions: Vec<Action>,
+    caret: Option<usize>,
+    composition: Rc<RefCell<Option<ITfComposition>>>,
+    preedit_attrs: Rc<Cell<bool>>,
+    panicked: Rc<Cell<bool>>,
+    session: ITfEditSession,
+}
+
+impl Drawing {
+    fn new(
+        service: &SetsunaTextService_Impl,
+        context: &ITfContext,
+        actions: Vec<Action>,
+        caret: Option<usize>,
+    ) -> Result<Self> {
+        let sink: ITfCompositionSink = service.cast_interface()?;
+        let inner = service.inner.borrow();
+        let composition = Rc::new(RefCell::new(inner.composition.clone()));
+        let preedit_attrs = Rc::new(Cell::new(inner.preedit_attrs));
+        let session = ActionEditSession::new(
+            context.clone(),
+            actions.clone(),
+            composition.clone(),
+            sink,
+            (inner.atom_input, inner.atom_converted, inner.atom_uncertain),
+            caret,
+            preedit_attrs.clone(),
+        );
+        Ok(Self {
+            actions,
+            caret,
+            composition,
+            preedit_attrs,
+            panicked: session.panicked.clone(),
+            session: session.into(),
+        })
+    }
+
+    fn keep(&self, service: &SetsunaTextService_Impl, rendered: bool) {
+        let mut inner = service.inner.borrow_mut();
+        inner.composition = self.composition.borrow().clone();
+        inner.preedit_attrs = self.preedit_attrs.get() && inner.composition.is_some();
+        if !rendered {
+            inner.last_preedit.clear();
+            return;
+        }
+        for a in &self.actions {
+            match a {
+                Action::UpdatePreedit { text } => {
+                    inner.last_preedit = preedit_key(text, self.caret)
+                }
+                Action::UpdateSegments { segments, focus } => {
+                    inner.last_preedit = segments_key(segments, *focus)
+                }
+                Action::Commit { .. } | Action::EndComposition => inner.last_preedit.clear(),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn after_late(late: Vec<Action>, actions: Vec<Action>) -> Vec<Action> {
+    if late.is_empty() {
+        return actions;
+    }
+    let mut all = late;
+    all.extend(actions);
+    let last = all.iter().rposition(|a| {
+        matches!(
+            a,
+            Action::UpdatePreedit { .. }
+                | Action::UpdateSegments { .. }
+                | Action::Commit { .. }
+                | Action::EndComposition
+        )
+    });
+    let mut i = 0;
+    all.retain(|a| {
+        let overdrawn = last.is_some_and(|last| i < last)
+            && matches!(
+                a,
+                Action::UpdatePreedit { .. }
+                    | Action::UpdateSegments { .. }
+                    | Action::MarkUncertain { .. }
+            );
+        i += 1;
+        !overdrawn
+    });
+    all
+}
+
+#[implement(ITfEditSession)]
+struct LateSession {
+    service: *const SetsunaTextService_Impl,
+    _held: IUnknown,
+    context: ITfContext,
+}
+
+impl ITfEditSession_Impl for LateSession_Impl {
+    fn DoEditSession(&self, ec: u32) -> Result<()> {
+        let service = unsafe { &*self.service };
+        service.guarded("late edit", Some(&self.context), Err(E_FAIL.into()), || {
+            let actions = service.take_late(&self.context);
+            if actions.is_empty() {
+                return Ok(());
+            }
+            let caret = service.inner.borrow().engine.caret();
+            let drawing = Drawing::new(service, &self.context, actions, caret)?;
+            let done = unsafe { drawing.session.DoEditSession(ec) };
+            drawing.keep(service, done.is_ok());
+            setsuna_core::diagnostics::log(format!("late edit: {done:?}"));
+            if drawing.panicked.get() {
+                service.recover(Some(&self.context));
+            }
+            done
+        })
+    }
+}
+
+fn draw_late(
+    service: &SetsunaTextService_Impl,
+    context: &ITfContext,
+    client_id: u32,
+    actions: Vec<Action>,
+) {
+    let Ok(held) = service.cast_interface::<IUnknown>() else {
+        return;
+    };
+    service.inner.borrow_mut().late = Some((context.clone(), actions));
+    let session: ITfEditSession = LateSession {
+        service,
+        _held: held,
+        context: context.clone(),
+    }
+    .into();
+    let asked =
+        unsafe { context.RequestEditSession(client_id, &session, TF_ES_ASYNC | TF_ES_READWRITE) };
+    setsuna_core::diagnostics::log(format!("late edit asked for: {asked:?}"));
+}
+
+impl SetsunaTextService_Impl {
+    fn take_late(&self, context: &ITfContext) -> Vec<Action> {
+        let Ok(mut inner) = self.inner.try_borrow_mut() else {
+            return Vec::new();
+        };
+        match inner.late.take() {
+            Some((c, actions)) if c == *context => actions,
+            other => {
+                inner.late = other;
+                Vec::new()
+            }
+        }
+    }
+}
+
+pub(crate) fn takes_no_text(context: &ITfContext) -> bool {
+    let read_only = unsafe { context.GetStatus() }
+        .is_ok_and(|status| status.dwDynamicFlags & TF_SD_READONLY != 0);
+    read_only
+        || context
+            .cast::<ITfCompartmentMgr>()
+            .is_ok_and(|compartments| {
+                [
+                    GUID_COMPARTMENT_KEYBOARD_DISABLED,
+                    GUID_COMPARTMENT_EMPTYCONTEXT,
+                ]
+                .iter()
+                .any(|guid| {
+                    unsafe { compartments.GetCompartment(guid) }
+                        .is_ok_and(|c| crate::tsf::mode::read_open(&c) == Some(true))
+                })
+            })
+}
+
+fn preedit_key(text: &str, caret: Option<usize>) -> String {
+    match caret {
+        Some(c) => format!("{text}\u{1}{c}"),
+        None => text.to_string(),
+    }
 }
 
 /// The `last_preedit` key of a segmented preedit: its text and focus, so a

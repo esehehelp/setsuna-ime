@@ -87,7 +87,7 @@ impl Files {
 /// The reply to a user dictionary message: its entries, and a status.
 fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> Value {
     let Some(path) = files.dictionary.clone() else {
-        return json!({"type": "dict", "entries": [], "status": "設定ディレクトリが見つかりません。"});
+        return json!({"type": "dict", "status": "設定ディレクトリが見つかりません。"});
     };
     let as_json = |entries: &[Entry]| -> Vec<Value> {
         entries
@@ -98,20 +98,21 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
     match action {
         "dict_save" if elevated => json!({
             "type": "dict",
-            "entries": as_json(&user_dict::load(&path)),
             "status": "管理者として実行中は辞書を保存できません。",
         }),
         "dict_save" if !message["entries"].is_array() => json!({
             "type": "dict",
-            "entries": as_json(&user_dict::load(&path)),
             "status": "辞書を保存できませんでした: 単語の一覧がありません。",
         }),
         "dict_save" => {
             let mut entries = Vec::new();
-            let mut bad = 0;
+            let mut left: Vec<Value> = Vec::new();
             for v in message["entries"].as_array().into_iter().flatten() {
                 let s = |k: &str| v[k].as_str().unwrap_or_default().trim().to_string();
                 let (word, pos) = (s("word"), s("pos"));
+                if word.is_empty() && s("reading").is_empty() {
+                    continue;
+                }
                 let reading = match user_dict::normalize_reading(&s("reading")) {
                     Some(r) => r,
                     None if s("reading").is_empty()
@@ -120,12 +121,12 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                         String::new()
                     }
                     None => {
-                        bad += 1;
+                        left.push(v.clone());
                         continue;
                     }
                 };
                 if word.is_empty() {
-                    bad += 1;
+                    left.push(v.clone());
                     continue;
                 }
                 let pos = if pos.is_empty() {
@@ -140,18 +141,27 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                     comment: s("comment"),
                 });
             }
-            let status = match user_dict::save(&path, &entries) {
-                Ok(()) if bad > 0 => format!(
-                    "{} 件の単語を保存しました（読みまたは単語が不正な {bad} 件は除外しました）。",
-                    entries.len()
-                ),
-                Ok(()) => format!(
+            if let Err(e) = user_dict::save(&path, &entries) {
+                return json!({"type": "dict", "status": format!("辞書の保存に失敗しました: {e}")});
+            }
+            let status = if left.is_empty() {
+                format!(
                     "{} 件の単語を保存しました。変換にすぐ反映されます。",
                     entries.len()
-                ),
-                Err(e) => format!("辞書の保存に失敗しました: {e}"),
+                )
+            } else {
+                format!(
+                    "{} 件の単語を保存しました。読みまたは単語が不正な {} 件は保存していません（先頭に残しています）。",
+                    entries.len(),
+                    left.len()
+                )
             };
-            json!({"type": "dict", "entries": as_json(&user_dict::load(&path)), "status": status})
+            json!({
+                "type": "dict",
+                "entries": as_json(&user_dict::load(&path)),
+                "left": left,
+                "status": status,
+            })
         }
         "dict_import" => {
             let text = message["text"].as_str().unwrap_or_default();
@@ -166,7 +176,7 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                 )
             } else {
                 format!(
-                    "{} 件の単語を読み込みました（{} 行はスキップ: {}）。",
+                    "{} 件の単語を読み込みました（{} 行はスキップ: {}）。「辞書を保存」を押すと反映されます。",
                     entries.len(),
                     skipped.len(),
                     skipped
@@ -202,6 +212,36 @@ fn symbol_keys() -> Value {
             }))
         })
         .collect()
+}
+
+fn with_changes(shown: &Config, sent: &Config, now: &Config) -> serde_json::Result<Config> {
+    fn change(shown: &Value, sent: &Value, now: &mut Value) {
+        if sent == shown {
+            return;
+        }
+        let (Some(was), Some(new), true) = (shown.as_object(), sent.as_object(), now.is_object())
+        else {
+            *now = sent.clone();
+            return;
+        };
+        for (key, value) in new {
+            match was.get(key) {
+                Some(before) if before == value => {}
+                Some(before) => change(before, value, &mut now[key.as_str()]),
+                None => now[key.as_str()] = value.clone(),
+            }
+        }
+        if let Some(now) = now.as_object_mut() {
+            now.retain(|key, _| new.contains_key(key) || !was.contains_key(key));
+        }
+    }
+    let mut out = serde_json::to_value(now)?;
+    change(
+        &serde_json::to_value(shown)?,
+        &serde_json::to_value(sent)?,
+        &mut out,
+    );
+    serde_json::from_value(out)
 }
 
 struct Settings {
@@ -246,6 +286,13 @@ impl Settings {
             .learning
             .clone()
             .map(|p| Learning::at(p, &self.cfg.learning).len())
+    }
+
+    fn has_history(&self) -> bool {
+        [&self.files.learning, &self.files.prediction]
+            .into_iter()
+            .flatten()
+            .any(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
     }
 
     /// The candidates hidden with Ctrl+Delete, as `[reading, surface]`.
@@ -403,6 +450,7 @@ impl Settings {
             "load_error": self.load_error,
             "config": self.cfg,
             "learned": self.learned(),
+            "history": self.has_history(),
             "hidden": self.hidden(),
             "pinned": self.pinned(),
             "symbol_keys": symbol_keys(),
@@ -419,12 +467,19 @@ impl Settings {
         let Some(path) = self.path.clone() else {
             return Err("設定ファイルの保存先が見つかりません。".into());
         };
-        let mut cfg: Config = serde_json::from_value(config.clone())
+        let sent: Config = serde_json::from_value(config.clone())
+            .map_err(|e| format!("設定の保存に失敗しました: {e}"))?;
+        let now = if path.exists() {
+            Config::load_from_path(&path).map_err(|e| format!("設定の保存に失敗しました: {e:#}"))?
+        } else {
+            self.cfg.clone()
+        };
+        let mut cfg = with_changes(&self.cfg, &sent, &now)
             .map_err(|e| format!("設定の保存に失敗しました: {e}"))?;
         // the programs the IME runs are not the page's to name: they stay
         // as the file has them, whatever a page (or a script in it) sends
-        cfg.engine.engine_exe = self.cfg.engine.engine_exe.clone();
-        cfg.rewriter.exe = self.cfg.rewriter.exe.clone();
+        cfg.engine.engine_exe = now.engine.engine_exe.clone();
+        cfg.rewriter.exe = now.rewriter.exe.clone();
         // AppContainers may read the new file before it takes the old one's
         // place, so that none finds it unreadable in between
         cfg.save_to_path_then(&path, setsuna_core::config::grant_app_containers)
@@ -547,6 +602,54 @@ mod tests {
     }
 
     #[test]
+    fn saving_keeps_what_changed_in_the_file_since_the_page_opened() {
+        let dir = scratch("since");
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[frontend]\nlive_conversion = true\nprediction = true\n[frontend.symbols]\nslash = \"・\"\n",
+        )
+        .unwrap();
+        let mut s = settings_in(&dir, false);
+        let mut sent = s.handle("init", &json!({}))["config"].clone();
+        std::fs::write(
+            &path,
+            "[engine]\nengine_exe = \"C:/ime/new.exe\"\n[frontend]\nlive_conversion = false\nprediction = false\n[frontend.symbols]\nslash = \"/\"\n[[apps]]\nprocess = \"a.exe\"\n",
+        )
+        .unwrap();
+        sent["frontend"]["prediction"] = json!(true);
+        sent["frontend"]["mark_uncertain"] = json!(false);
+        sent["frontend"]["symbols"]["tilde"] = json!("〜");
+        let reply = s.handle("save", &json!({"config": sent}));
+        assert_eq!(reply["ok"], true, "{reply}");
+        let back = Config::load_from_path(&path).unwrap();
+        assert_eq!(back.frontend.live_conversion, Some(false));
+        assert!(!back.frontend.prediction);
+        assert!(!back.frontend.mark_uncertain);
+        assert_eq!(back.frontend.symbols["slash"], "/");
+        assert_eq!(back.frontend.symbols["tilde"], "〜");
+        assert_eq!(back.apps.len(), 1);
+        assert_eq!(
+            back.engine.engine_exe,
+            Some(PathBuf::from("C:/ime/new.exe"))
+        );
+        assert_eq!(reply["config"]["frontend"]["live_conversion"], false);
+        assert_eq!(reply["config"]["apps"][0]["process"], "a.exe");
+        let mut again = reply["config"].clone();
+        again["frontend"]["live_conversion"] = json!(true);
+        again["apps"] = json!([]);
+        assert_eq!(s.handle("save", &json!({"config": again}))["ok"], true);
+        let back = Config::load_from_path(&path).unwrap();
+        assert_eq!(back.frontend.live_conversion, Some(true));
+        assert!(back.apps.is_empty());
+        std::fs::write(&path, "not = [valid").unwrap();
+        let err = s.save(&again).unwrap_err();
+        assert!(err.starts_with("設定の保存に失敗しました: "), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not = [valid");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn saving_is_refused_without_a_readable_file_or_a_place_for_it() {
         let dir = scratch("refuse");
         let path = dir.join("config.toml");
@@ -629,6 +732,9 @@ mod tests {
             reply["status"],
             "管理者として実行中は辞書を保存できません。"
         );
+        assert!(reply.get("entries").is_none());
+        let reply = dictionary(&s.files, true, "dict_load", &json!({}));
+        assert_eq!(reply["entries"].as_array().unwrap().len(), 1);
         assert_eq!(reply["entries"][0]["word"], "今日");
         let reply = s.lookup(&json!({"reading": "きょう"}));
         assert_eq!(
@@ -648,10 +754,23 @@ mod tests {
             .hide("かさ", "笠")
             .unwrap();
         let mut s = settings_in(&dir, false);
+        assert_eq!(s.handle("init", &json!({}))["history"], false);
+        std::fs::write(
+            dir.join("prediction.jsonl"),
+            "{\"r\":\"きょう\",\"s\":\"今日\"}\n",
+        )
+        .unwrap();
+        let reply = s.handle("init", &json!({}));
+        assert_eq!(
+            (&reply["learned"], &reply["history"]),
+            (&json!(0), &json!(true))
+        );
+        assert!(include_str!("../web/index.html").contains("disabled: !hasHistory"));
         assert_eq!(
             s.clear_learning().unwrap(),
             "学習履歴（予測変換の履歴を含む）を消去しました。"
         );
+        assert_eq!(s.handle("init", &json!({}))["history"], false);
         assert!(!dir.join("learning.jsonl").exists());
         assert!(!dir.join("prediction.jsonl").exists());
         assert!(dir.join("hidden.jsonl").exists());
@@ -791,11 +910,16 @@ mod tests {
                 {"reading": "きょう", "word": "今日", "pos": "", "comment": "c"},
                 {"reading": "漢字", "word": "単語"},
                 {"reading": "かな", "word": "  "},
+                {"reading": "", "word": " ", "pos": "名詞", "comment": ""},
             ]}))
             .unwrap();
         assert_eq!(
             reply["status"],
-            "1 件の単語を保存しました（読みまたは単語が不正な 2 件は除外しました）。"
+            "1 件の単語を保存しました。読みまたは単語が不正な 2 件は保存していません（先頭に残しています）。"
+        );
+        assert_eq!(
+            reply["left"],
+            json!([{"reading": "漢字", "word": "単語"}, {"reading": "かな", "word": "  "}])
         );
         assert_eq!(
             reply["entries"],
@@ -811,7 +935,7 @@ mod tests {
                 reply["status"],
                 "辞書を保存できませんでした: 単語の一覧がありません。"
             );
-            assert_eq!(reply["entries"][0]["word"], "今日");
+            assert!(reply.get("entries").is_none());
         }
         assert_eq!(
             std::fs::read(dir.join("user_dictionary.txt")).unwrap(),
@@ -832,6 +956,31 @@ mod tests {
         };
         let reply = nowhere.handle(&json!({"type": "dict_load"})).unwrap();
         assert_eq!(reply["status"], "設定ディレクトリが見つかりません。");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dictionary_that_cannot_be_saved_leaves_the_page_its_words() {
+        let dir = scratch("dict-unsaved");
+        let files = Files {
+            dictionary: Some(dir.join("a-file").join("user_dictionary.txt")),
+            ..Files::default()
+        };
+        std::fs::write(dir.join("a-file"), "").unwrap();
+        let words =
+            json!({"type": "dict_save", "entries": [{"reading": "きょう", "word": "今日"}]});
+        for (elevated, status) in [(false, "辞書の保存に失敗しました"), (true, "管理者")]
+        {
+            let mut page = Page {
+                settings: Settings::load_from(files.clone(), elevated),
+            };
+            let reply = page.handle(&words).unwrap();
+            assert!(
+                reply["status"].as_str().unwrap().contains(status),
+                "{reply}"
+            );
+            assert!(reply.get("entries").is_none());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -888,6 +1037,33 @@ mod tests {
     }
 
     /// The page sends `null` for an unset optional key.
+    #[test]
+    fn live_conversion_has_a_switch_that_is_on_while_unset() {
+        let page = include_str!("../web/index.html");
+        assert!(page.contains(r#"data-switch="frontend.live_conversion" data-unset="on""#));
+        assert!(serde_json::to_value(Config::default()).unwrap()["frontend"]
+            .get("live_conversion")
+            .is_none());
+        let mut sent = serde_json::to_value(Config::default()).unwrap();
+        for on in [false, true] {
+            sent["frontend"]["live_conversion"] = json!(on);
+            let cfg: Config = serde_json::from_value(sent.clone()).unwrap();
+            assert_eq!(cfg.frontend.live_conversion, Some(on));
+        }
+    }
+
+    #[test]
+    fn every_on_off_setting_of_typing_has_a_switch() {
+        let page = include_str!("../web/index.html");
+        let cfg = serde_json::to_value(Config::default()).unwrap();
+        for (name, value) in cfg["frontend"].as_object().unwrap() {
+            if value.is_boolean() {
+                let switch = format!(r#"data-switch="frontend.{name}""#);
+                assert!(page.contains(&switch), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn nulls_from_the_page_are_unset_keys() {
         let mut json = serde_json::to_value(Config::default()).unwrap();

@@ -36,7 +36,7 @@ use crate::tsf::mode_popup::ModePopup;
 use crate::ui::gdi_window::GdiCandidateUi;
 use setsuna_core::child_daemon;
 use setsuna_core::config::{AppCfg, Config};
-use setsuna_core::engine_bridge::EngineBridge;
+use setsuna_core::engine_bridge::{Action, EngineBridge};
 use setsuna_core::engine_client::{EngineClient, Notify};
 use setsuna_core::rewrite_client::{self, RewriteClient};
 
@@ -103,6 +103,7 @@ pub(crate) struct Inner {
     /// repaint the composition on every SetText even when the content is
     /// identical, which shows up as visible flicker.
     pub(crate) last_preedit: String,
+    pub(crate) late: Option<(ITfContext, Vec<Action>)>,
     /// Floating candidate window. None until ActivateEx creates one.
     pub(crate) candidate_window: Option<Rc<RefCell<GdiCandidateUi>>>,
     /// Configurable symbol outputs keyed by names such as `slash` or
@@ -125,6 +126,7 @@ pub(crate) struct Inner {
     pub(crate) cfg: Config,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) config_stamp: Option<ConfigStamp>,
+    pub(crate) config_seen: setsuna_core::file_tail::Later<Option<ConfigStamp>>,
     /// When the file was last looked at from the key path.
     pub(crate) config_checked: Option<Instant>,
     /// What the engine client and the candidate window were
@@ -210,6 +212,7 @@ impl SetsunaTextService {
                 atom_converted: 0,
                 atom_uncertain: 0,
                 last_preedit: String::new(),
+                late: None,
                 candidate_window: None,
                 symbols: setsuna_core::config::default_symbol_map(),
                 on_off_keys: OnOffKeys::default(),
@@ -220,6 +223,7 @@ impl SetsunaTextService {
                 cfg: Config::default(),
                 config_path: None,
                 config_stamp: None,
+                config_seen: Default::default(),
                 config_checked: None,
                 engine_started: None,
                 window_made: None,
@@ -399,12 +403,12 @@ fn on_candidate_click(svc: &SetsunaTextService_Impl, index: usize) {
         let Ok(mut inner) = svc.inner.try_borrow_mut() else {
             return;
         };
-        let picked = inner.engine.handle_select(index);
-        if !picked.consumed {
+        let mut actions: Vec<_> = inner.engine.cancel_translate().into_iter().collect();
+        let picked = inner.engine.handle_pick(index);
+        if !picked.consumed && actions.is_empty() {
             return;
         }
-        let mut actions = picked.actions;
-        actions.extend(inner.engine.handle_enter().actions);
+        actions.extend(picked.actions);
         actions
     };
     if let Some(context) = focused_context(svc) {
@@ -680,6 +684,7 @@ impl SetsunaTextService_Impl {
                     inner.config_stamp = None;
                 }
                 inner.last_preedit.clear();
+                inner.late = None;
                 (inner.composition.take(), inner.candidate_window.clone())
             };
             if let Some(cw) = window {
@@ -756,7 +761,14 @@ impl SetsunaTextService_Impl {
             state.converts.set(alive);
             state.set(state.on.get());
         }
-        let new_stamp = config_stamp(path.as_deref());
+        let seen = {
+            let path = path.clone();
+            let mut inner = self.inner.borrow_mut();
+            inner
+                .config_seen
+                .answer(move || config_stamp(path.as_deref()))
+        };
+        let new_stamp = seen.unwrap_or(stamp);
         let changed = new_stamp != stamp;
         if !changed && !retry_engine {
             return;
@@ -864,10 +876,12 @@ impl SetsunaTextService_Impl {
                 // a client that goes (no shared engine to reach) is
                 // started again no sooner than this
                 inner.engine_retry_at = Some(Instant::now() + ENGINE_RETRY);
+                let mode = inner.engine.input_mode();
                 gone.0 = Some(std::mem::replace(
                     &mut inner.engine,
                     EngineBridge::with_frontend(client, &cfg.frontend),
                 ));
+                let _ = inner.engine.set_input_mode(mode);
             } else {
                 inner.engine.reset_preserving_client(&cfg.frontend);
             }
@@ -1216,6 +1230,7 @@ impl SetsunaTextService_Impl {
         let (thread_mgr, client_id, advised, preserved, window) = {
             let mut inner = self.inner.borrow_mut();
             inner.composition = None;
+            inner.late = None;
             let window = inner.candidate_window.take();
             inner.window_made = None;
             let advised = inner.keystroke_advised;

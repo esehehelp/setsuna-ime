@@ -479,6 +479,32 @@ impl Tables {
         )
     }
 
+    pub(crate) fn most_used(&self, prefix: &str, among: usize) -> Option<(String, bool)> {
+        let w = self.words;
+        let p = prefix.as_bytes();
+        let from = self.partition_point(0, w.n, |x| x < p);
+        let last = (from + among).min(w.n);
+        if last < w.n && self.word_at(last).starts_with(p) {
+            return None;
+        }
+        let count = |at: usize, i: usize| u64::from(u32_at(&self.bytes, at + 4 * i));
+        let mut best: Option<(u64, usize)> = None;
+        let mut all = 0;
+        for i in (from..last).take_while(|&i| self.word_at(i).starts_with(p)) {
+            if !self.word_at(i).iter().all(u8::is_ascii_alphabetic) {
+                continue;
+            }
+            let times = count(w.ja, i) + count(w.en, i);
+            all += times;
+            if best.is_none_or(|(most, _)| times > most) {
+                best = Some((times, i));
+            }
+        }
+        let (times, i) = best?;
+        let word = std::str::from_utf8(self.word_at(i)).ok()?;
+        Some((word.to_owned(), times * 2 >= all))
+    }
+
     pub(crate) fn n_words(&self) -> usize {
         self.words.n
     }

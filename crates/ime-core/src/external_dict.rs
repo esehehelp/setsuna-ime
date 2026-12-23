@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::config::ExternalDictCfg;
+use crate::file_tail::Later;
 
 pub const MAX_FILES: usize = 32;
 pub const MAX_ENTRIES: usize = 200_000;
@@ -97,11 +98,13 @@ impl ExternalDicts {
 
 type Stamp = Option<(SystemTime, u64)>;
 
+#[derive(Clone)]
 struct Loaded {
     stamp: Stamp,
     entries: Arc<Vec<(String, String)>>,
 }
 
+#[derive(Clone)]
 struct Cache {
     cfg: Vec<ExternalDictCfg>,
     files: HashMap<String, Loaded>,
@@ -110,6 +113,7 @@ struct Cache {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+static READING: Mutex<Later<Cache>> = Mutex::new(Later::new());
 
 fn stamp(path: &str) -> Stamp {
     std::fs::metadata(path)
@@ -130,23 +134,42 @@ pub fn read(path: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub fn shared(cfg: &[ExternalDictCfg]) -> Option<Arc<ExternalDicts>> {
-    let active: Vec<&ExternalDictCfg> = cfg
-        .iter()
-        .filter(|c| c.enabled && !c.path.trim().is_empty())
-        .take(MAX_FILES)
-        .collect();
-    if active.is_empty() {
+    if active(cfg).is_empty() {
         return None;
     }
     let mut cache = CACHE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(c) = cache.as_ref() {
-        if c.cfg == cfg && c.checked.elapsed() < CHECK_EVERY {
-            return Some(c.built.clone());
+    let mut reading = READING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(new) = reading.arrived() {
+        *cache = Some(new);
+    }
+    let known = cache.as_ref().filter(|c| c.cfg == cfg);
+    let due = known.is_none_or(|c| c.checked.elapsed() >= CHECK_EVERY);
+    if due && !reading.is_out() {
+        let (cfg, before) = (cfg.to_vec(), cache.clone());
+        if let Some(new) = reading.ask(known.is_none(), move || read_again(cfg, before)) {
+            *cache = Some(new);
         }
     }
-    let (mut files, mut changed, old_built) = match cache.take() {
+    cache
+        .as_ref()
+        .filter(|c| c.cfg == cfg)
+        .map(|c| c.built.clone())
+}
+
+fn active(cfg: &[ExternalDictCfg]) -> Vec<&ExternalDictCfg> {
+    cfg.iter()
+        .filter(|c| c.enabled && !c.path.trim().is_empty())
+        .take(MAX_FILES)
+        .collect()
+}
+
+fn read_again(cfg: Vec<ExternalDictCfg>, before: Option<Cache>) -> Cache {
+    let active = active(&cfg);
+    let (mut files, mut changed, old_built) = match before {
         Some(c) => {
             let same = c.cfg == cfg;
             (c.files, !same, Some(c.built))
@@ -197,13 +220,12 @@ pub fn shared(cfg: &[ExternalDictCfg]) -> Option<Arc<ExternalDicts>> {
                 .map(|f| (f.entries.as_slice(), c.prefix))
         }))),
     };
-    *cache = Some(Cache {
-        cfg: cfg.to_vec(),
+    Cache {
         files,
-        built: built.clone(),
+        built,
         checked: Instant::now(),
-    });
-    Some(built)
+        cfg,
+    }
 }
 
 #[cfg(test)]

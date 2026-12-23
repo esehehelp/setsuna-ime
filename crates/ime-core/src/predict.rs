@@ -22,11 +22,11 @@
 //! the whole of an earlier input back.
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::file_tail::{News, Tail};
 
 /// One line of `prediction.jsonl`: a commit, or (`d`) that the commits of
 /// `s` for `r` are forgotten (Ctrl+Delete on the prediction).
@@ -64,7 +64,7 @@ struct Stat {
 
 /// Whether a commit holds what looks like a number, a key or an address.
 fn sensitive(reading: &str, surface: &str) -> bool {
-    crate::privacy::is_sensitive(reading) || crate::privacy::is_sensitive(surface)
+    crate::privacy::holds_secret(reading) || crate::privacy::holds_secret(surface)
 }
 
 /// A prediction: the surface and the reading it was committed for.
@@ -76,18 +76,13 @@ pub struct Prediction {
 
 pub struct Predictor {
     path: PathBuf,
-    /// Bytes of the file applied, its time of change then, its first bytes
-    /// (up to `HEAD`) and its lines.
-    offset: u64,
-    stamp: Option<std::time::SystemTime>,
-    head: Vec<u8>,
+    tail: Tail,
     lines: usize,
     seq: u64,
     stats: HashMap<(String, String), Stat>,
+    appends: crate::private_file::Appender,
 }
 
-/// Bytes of the file's start kept to tell a file replaced (compacted).
-const HEAD: usize = 256;
 /// Commits before a surface kept for it, the most frequent.
 const AFTER_CAP: usize = 16;
 /// Lines from which a log may be compacted (when most are no longer in
@@ -127,23 +122,24 @@ impl Predictor {
         crate::config::Config::prediction_path().map(Self::at)
     }
 
+    pub fn open_again(before: Option<Self>) -> Option<Self> {
+        let new = Self::open()?;
+        Some(before.filter(|b| b.path == new.path).unwrap_or(new))
+    }
+
     /// The predictions stored at `path` (which need not exist yet).
     pub fn at(path: PathBuf) -> Self {
         Self {
+            tail: Tail::of(path.clone()),
             path,
-            offset: 0,
-            stamp: None,
-            head: Vec::new(),
             lines: 0,
             seq: 0,
             stats: HashMap::new(),
+            appends: Default::default(),
         }
     }
 
     fn reset(&mut self) {
-        self.offset = 0;
-        self.stamp = None;
-        self.head.clear();
         self.lines = 0;
         self.seq = 0;
         self.stats.clear();
@@ -157,55 +153,35 @@ impl Predictor {
     /// went away was cleared, and one that starts otherwise than it did was
     /// compacted (by another process): start over.
     fn sync(&mut self) {
-        let (len, stamp) = match std::fs::metadata(&self.path) {
-            Ok(m) => (m.len(), m.modified().ok()),
-            Err(_) => {
-                self.reset();
-                return;
-            }
+        if self.appends.settle() {
+            self.tail.soon();
+        }
+        let news = self.tail.news();
+        self.take(news);
+    }
+
+    fn sync_whole(&mut self) {
+        self.appends.settle();
+        let news = self.tail.all_news();
+        self.take(news);
+    }
+
+    fn take(&mut self, news: Option<News>) {
+        let Some(news) = news else {
+            return;
         };
-        if len < self.offset {
+        if news.anew {
             self.reset();
         }
-        if len == self.offset && stamp == self.stamp {
-            return;
-        }
-        let Ok(mut f) = File::open(&self.path) else {
-            return;
-        };
-        if self.offset > 0 {
-            let mut head = vec![0; self.head.len()];
-            if f.read_exact(&mut head).is_err() || head != self.head {
-                self.reset();
-            }
-        }
-        self.stamp = stamp;
-        let mut buf = Vec::new();
-        let read = f
-            .seek(SeekFrom::Start(self.offset))
-            .and_then(|_| f.read_to_end(&mut buf));
-        if read.is_err() {
-            return;
-        }
-        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else {
-            return;
-        };
-        if self.offset == 0 {
-            self.head = buf[..(end + 1).min(HEAD)].to_vec();
-        }
-        for line in buf[..end].split(|&b| b == b'\n') {
-            if line.is_empty() {
-                continue;
-            }
+        for line in news.lines() {
             self.lines += 1;
             if let Ok(r) = serde_json::from_slice::<Record>(line) {
                 if r.d {
                     self.stats.remove(&(r.r, r.s));
                     continue;
                 }
-                // nor one recorded before such commits were kept out
                 let n = r.n.unwrap_or(1);
-                if n == 0 || sensitive(&r.r, &r.s) {
+                if n == 0 {
                     continue;
                 }
                 self.seq += 1;
@@ -220,7 +196,6 @@ impl Predictor {
                 }
             }
         }
-        self.offset += end as u64 + 1;
         if self.stats.len() > CAP {
             let mut lasts: Vec<u64> = self.stats.values().map(|s| s.last).collect();
             lasts.sort_unstable();
@@ -250,7 +225,7 @@ impl Predictor {
         }
         // the commit before as a whole is judged, not the end kept of it
         // (`Password: the value is hunter2` ends in no announcing word)
-        let prev: String = if crate::privacy::is_sensitive(prev) {
+        let prev: String = if crate::privacy::holds_secret(prev) {
             String::new()
         } else {
             prev.chars()
@@ -261,19 +236,43 @@ impl Predictor {
                 .rev()
                 .collect()
         };
-        self.append(&Record {
+        let line = Self::line_of(&Record {
             r: reading.to_string(),
             s: surface.to_string(),
             p: prev,
             ..Record::default()
-        })
+        })?;
+        self.appends.send(&self.path, line);
+        #[cfg(test)]
+        self.appends.settle_all();
+        self.compact_when_due();
+        Ok(())
+    }
+
+    fn line_of(record: &Record) -> std::io::Result<Vec<u8>> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        Ok(line)
+    }
+
+    fn compact_when_due(&mut self) {
+        if self.lines < COMPACT_LINES {
+            return;
+        }
+        self.appends.settle_all();
+        self.sync_whole();
+        if self.lines > COMPACT_LINES && self.lines > 2 * self.stats.len() + 1 {
+            // a failure leaves the log as it was
+            let _ = self.compact();
+        }
     }
 
     /// Forget the commits of `surface` for `reading`: it is no longer
     /// predicted (here and in every process, which read the line appended).
     /// False when there was none.
     pub fn forget(&mut self, reading: &str, surface: &str) -> std::io::Result<bool> {
-        self.sync();
+        self.appends.settle_all();
+        self.sync_whole();
         if !self
             .stats
             .contains_key(&(reading.to_string(), surface.to_string()))
@@ -293,14 +292,9 @@ impl Predictor {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
-        crate::private_file::append_locked(&self.path, &line)?;
-        self.sync();
-        if self.lines > COMPACT_LINES && self.lines > 2 * self.stats.len() + 1 {
-            // a failure leaves the log as it was
-            let _ = self.compact();
-        }
+        crate::private_file::append_locked(&self.path, &Self::line_of(record)?)?;
+        self.sync_whole();
+        self.compact_when_due();
         Ok(())
     }
 
@@ -313,7 +307,11 @@ impl Predictor {
             .map_or(0, |d| d.as_nanos());
         let mut out = serde_json::to_vec(&Compacted { compacted: now })?;
         out.push(b'\n');
-        let mut entries: Vec<(&(String, String), &Stat)> = self.stats.iter().collect();
+        let mut entries: Vec<(&(String, String), &Stat)> = self
+            .stats
+            .iter()
+            .filter(|((r, s), _)| !sensitive(r, s))
+            .collect();
         entries.sort_unstable_by_key(|&(_, s)| s.last);
         for ((r, s), stat) in entries {
             serde_json::to_writer(
@@ -328,7 +326,7 @@ impl Predictor {
             )?;
             out.push(b'\n');
         }
-        let (offset, path) = (self.offset, self.path.clone());
+        let (offset, path) = (self.tail.offset(), self.path.clone());
         let moved = crate::private_file::try_locked(&self.path, || {
             if std::fs::metadata(&path)?.len() != offset {
                 return Ok(false);
@@ -337,7 +335,8 @@ impl Predictor {
         })?;
         if moved == Some(true) {
             self.reset();
-            self.sync();
+            self.tail.restart();
+            self.sync_whole();
             return Ok(true);
         }
         Ok(false)
@@ -387,7 +386,7 @@ impl Predictor {
         scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
         let mut out: Vec<Prediction> = Vec::new();
         for (_, (r, s)) in scored {
-            if out.iter().any(|p| &p.surface == s) {
+            if out.iter().any(|p| &p.surface == s) || sensitive(r, s) {
                 continue;
             }
             out.push(Prediction {
@@ -425,6 +424,7 @@ mod tests {
         std::fs::write(&path, line.repeat(COMPACT_LINES)).unwrap();
         let mut other = Predictor::at(path.clone());
         let mut p = Predictor::at(path.clone());
+        p.sync();
         p.record("よろこび", "喜び", "").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.starts_with("{\"compacted\":"), "{text}");
@@ -442,8 +442,35 @@ mod tests {
         for i in 0..AFTER_CAP + 4 {
             p.record("よろしく", "宜しく", &format!("前{i}")).unwrap();
         }
+        p.sync();
         assert_eq!(p.stats[&key].after.len(), AFTER_CAP);
         assert!(p.stats[&key].after.contains_key("では"));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
+    }
+
+    #[test]
+    fn a_number_recorded_before_is_not_offered_and_goes_with_the_next_compaction() {
+        let path = temp("recorded-before");
+        std::fs::write(
+            &path,
+            "{\"r\":\"ばんごうは\",\"s\":\"番号は090-1234-5678\"}\n\
+             {\"r\":\"ばんごうを\",\"s\":\"番号を\"}\n",
+        )
+        .unwrap();
+        let mut p = Predictor::at(path.clone());
+        let offered: Vec<String> = p
+            .complete("ばんご", "", 5)
+            .into_iter()
+            .map(|p| p.surface)
+            .collect();
+        assert_eq!(offered, ["番号を"]);
+        assert!(p.compact().unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("番号を") && !text.contains("090-1234"),
+            "{text}"
+        );
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("jsonl.lock"));
     }

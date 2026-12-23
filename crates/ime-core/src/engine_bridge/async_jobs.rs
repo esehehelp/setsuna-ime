@@ -33,8 +33,10 @@ impl EngineBridge {
         };
         let (source, live) = (job.source.clone(), job.live);
         self.comp.translate = None;
-        if self.translate_source().as_deref() != Some(source.as_str()) {
-            return Vec::new();
+        match self.translate_source() {
+            Some(now) if now == source => {}
+            Some(_) => return self.handle_translate_async().actions,
+            None => return self.cancel_translate().into_iter().collect(),
         }
         match result {
             Some(text) => self.apply_translation(text, live),
@@ -141,7 +143,12 @@ impl EngineBridge {
             }
             let top = result.candidates.first().cloned().unwrap_or_default();
             if top.is_empty() {
-                return Vec::new();
+                if self.cfg.live_conversion {
+                    return Vec::new();
+                }
+                return vec![Action::UpdatePreedit {
+                    text: self.live_preedit(),
+                }];
             }
             if let Phase::Composing { candidates } = &mut self.phase {
                 *candidates = result.candidates.clone();
@@ -168,6 +175,8 @@ impl EngineBridge {
             let n_read = whole && self.composing.n_pending();
             if !n_read {
                 self.cache_conversion(&result.reading, &result.candidates);
+            } else if self.comp.done_due.is_none() && self.comp.done_shown.is_none() {
+                self.comp.done_due = Some(Instant::now());
             }
             self.comp.last_applied_reading = current_hira;
             return vec![Action::UpdatePreedit {
@@ -340,7 +349,7 @@ impl EngineBridge {
             return Vec::new();
         }
         // an F6–F10 form shown stays: the list is there again when it is left
-        if self.form_shown().is_some() {
+        if self.form_shown().is_some() || self.comp.prediction.is_some() || self.comp.covers_typed {
             return Vec::new();
         }
         let shown = match &self.phase {
@@ -514,7 +523,7 @@ impl EngineBridge {
             return;
         }
         let reading = self.composing.live_reading();
-        if reading.chars().count() < self.cfg.live_min_chars {
+        if self.too_short(&reading) {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;
@@ -533,6 +542,11 @@ impl EngineBridge {
             // what it shows is committed next: its actions go
             let _ = self.apply_engine_result();
         }
+    }
+
+    pub(super) fn too_short(&self, reading: &str) -> bool {
+        let counted = usize::from(crate::postprocess::is_a_short_count(reading));
+        reading.chars().count() + counted < self.cfg.live_min_chars
     }
 
     pub fn live_settle(&self) -> Duration {
@@ -594,6 +608,10 @@ impl EngineBridge {
         let revealed = self.reveal_end();
         if !revealed.is_empty() {
             return revealed;
+        }
+        let done = self.show_done();
+        if !done.is_empty() {
+            return done;
         }
         self.uncertain_marks()
     }

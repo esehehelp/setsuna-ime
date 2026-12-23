@@ -320,7 +320,7 @@ pub struct ComposingText {
     mixed: Option<MixedInput>,
     /// The reading lexicon the mixed model reads words spelled wholly in
     /// kana by (`MixedModel::segment_with`).
-    lexicon: Option<Arc<crate::lexicon::Lexicon>>,
+    lexicon: Option<crate::lexicon::Shared>,
     /// ず and づ put as the mixed model's kana model reads them
     /// (`typo::voicing`): つずく reads つづく.
     voicing: bool,
@@ -420,6 +420,10 @@ impl ComposingText {
         &self.typed_raw
     }
 
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
+    }
+
     /// Switch the input mode while preserving any uncommitted buffer and
     /// re-rendering it according to `mode`.
     pub fn set_mode(&mut self, mode: InputMode) {
@@ -484,16 +488,27 @@ impl ComposingText {
 
     fn sync_ascii_mode(&mut self) {
         let want = self.mode.is_alnum() || self.is_auto_ascii();
+        let after: String = self.raw.chars().skip(self.cursor).collect();
         if !self.ascii_mode_active && want {
             self.ascii_mode_active = true;
             if !self.typed_raw.is_empty() {
                 self.raw = self.typed_raw.clone();
-                self.cursor = self.raw.chars().count();
+                let after = crate::char_forms::romaji_of(&after);
+                self.cursor = self
+                    .raw
+                    .chars()
+                    .count()
+                    .saturating_sub(after.chars().count());
             }
         } else if self.ascii_mode_active && !want {
             self.ascii_mode_active = false;
             self.raw = self.raw_for_kana_mode(&self.typed_raw, self.auto_ascii_suppressed);
-            self.cursor = self.raw.chars().count();
+            let after = self.raw_for_kana_mode(&after, self.auto_ascii_suppressed);
+            self.cursor = self
+                .raw
+                .chars()
+                .count()
+                .saturating_sub(after.chars().count());
         }
     }
 
@@ -568,7 +583,7 @@ impl ComposingText {
     }
 
     /// The reading lexicon for the mixed model (`None`: none).
-    pub fn set_lexicon(&mut self, lexicon: Option<Arc<crate::lexicon::Lexicon>>) {
+    pub fn set_lexicon(&mut self, lexicon: Option<crate::lexicon::Shared>) {
         self.lexicon = lexicon;
         self.clear_mixed_cache();
         if self.mixed.is_some() {
@@ -598,6 +613,14 @@ impl ComposingText {
             return (sure.as_ref() != Some(&voiced)).then_some(typed);
         }
         crate::typo::voicing(&typed, &mixed.model, crate::typo::VOICING_OFFER)
+    }
+
+    pub fn typo_alt(&self) -> Option<String> {
+        let model = self.mixed_model();
+        if crate::romaji_table::active().is_some() {
+            return crate::typo::correct(&self.romaji(), model.as_deref());
+        }
+        crate::typo::correct_parts(&self.romaji(), model.as_deref(), |part| self.as_kana(part))
     }
 
     /// The reading with the capitals a Shift released a key late left read
@@ -664,6 +687,10 @@ impl ComposingText {
         } else {
             &self.raw
         };
+        self.as_kana(source)
+    }
+
+    fn as_kana(&self, source: &str) -> String {
         let Some(mixed) = &self.mixed else {
             let converted = convert_raw(source, true);
             return converted.text + &converted.pending;
@@ -689,12 +716,52 @@ impl ComposingText {
     /// Whether the composition ends in an English word.
     pub fn ends_in_english(&self) -> bool {
         let len = self.raw.chars().count();
-        self.with_cased_mixed(&self.raw, true, |_, spans| {
+        self.with_cased_mixed(&self.raw, true, |chars, spans| {
+            let english = |s: &Span| s.lang == Lang::En;
+            let phrase_colon = match spans {
+                [.., a, b, mark] => {
+                    english(a) && english(b) && b.end == mark.start && chars[mark.start..] == [':']
+                }
+                _ => false,
+            };
             spans
                 .last()
-                .is_some_and(|span| span.lang == Lang::En && span.end == len)
+                .is_some_and(|span| (english(span) || phrase_colon) && span.end == len)
         })
         .unwrap_or(false)
+    }
+
+    pub fn english_word_forms(&self) -> Option<(String, Vec<String>)> {
+        let (word, ends) = self.with_cased_mixed(&self.raw, true, |chars, spans| {
+            let mut english = spans.iter().filter(|s| s.lang == Lang::En);
+            let span = english.next().filter(|_| english.next().is_none())?;
+            let word = &chars[span.start..span.end];
+            word.iter()
+                .all(char::is_ascii_alphabetic)
+                .then(|| (word.iter().collect::<String>(), span.end == chars.len()))
+        })??;
+        let lower = word.to_ascii_lowercase();
+        let capitalized = lower[..1].to_ascii_uppercase() + &lower[1..];
+        let mut forms = vec![word.to_ascii_uppercase(), capitalized, lower];
+        if ends {
+            let done = self.full_reading();
+            let typing = self.convert(&self.raw, false);
+            let typing = typing.text + &typing.pending;
+            forms.extend(
+                done.strip_suffix(word.as_str())
+                    .and_then(|before| typing.strip_prefix(before))
+                    .filter(|t| t.contains(|c: char| c.is_ascii_alphabetic()))
+                    .filter(|t| t.contains(crate::reading_align::is_kana))
+                    .map(str::to_string),
+            );
+        }
+        let mut seen = vec![word.clone()];
+        forms.retain(|f| {
+            let new = !seen.contains(f);
+            seen.push(f.clone());
+            new
+        });
+        Some((word, forms))
     }
 
     /// Whether the composition ends in a lone `i`, which the word after it
@@ -733,8 +800,10 @@ impl ComposingText {
         // Mixed input keeps the case: Shift marks English; so does a table
         // with capitals (kana input: Shift+E is ぃ).
         let table = crate::romaji_table::active();
-        let kana = table.is_some() && ('ぁ'..='ゖ').contains(&orig_c);
-        if !orig_c.is_ascii() && !kana {
+        let of_the_table = table
+            .as_ref()
+            .is_some_and(|t| t.uses(orig_c) || ('ぁ'..='ゖ').contains(&orig_c));
+        if !orig_c.is_ascii() && !of_the_table {
             return;
         }
         if self.ascii_mode_active {
@@ -987,18 +1056,32 @@ impl ComposingText {
     /// offset `at` of `raw` falls inside of; `None` at a word's edge or
     /// outside any.
     fn english_word_around(&self, at: usize) -> Option<(usize, usize)> {
-        let mixed = self.mixed.as_ref()?;
-        let (_, spans) = mixed.model.cased_with(
-            &self.raw,
-            Some(&mixed.before),
-            false,
-            mixed.casing,
-            self.lexicon.as_deref(),
-        );
-        spans
-            .iter()
-            .find(|s| s.lang == Lang::En && s.start < at && at < s.end)
-            .map(|s| (s.start, s.end))
+        let (start, end) = self.with_cased_mixed(&self.raw, false, |_, spans| {
+            spans
+                .iter()
+                .find(|s| s.lang == Lang::En && s.start < at && at < s.end)
+                .map(|s| (s.start, s.end))
+        })??;
+        let kept = self.mode == InputMode::Hiragana
+            || self
+                .raw
+                .chars()
+                .take(end)
+                .skip(start)
+                .any(|c| c.is_ascii_uppercase());
+        kept.then_some((start, end))
+    }
+
+    fn word_at_cursor(&self) -> (usize, String, usize) {
+        let Some((start, end)) = self.english_word_around(self.cursor) else {
+            return (self.cursor, String::new(), self.cursor);
+        };
+        let word = self
+            .with_cased_mixed(&self.raw, false, |chars, _| {
+                chars[start..end].iter().collect()
+            })
+            .unwrap_or_default();
+        (start, word, end)
     }
 
     /// Preedit text = converted raw text plus its pending romaji tail.
@@ -1013,16 +1096,21 @@ impl ComposingText {
         if self.cursor == self.raw.chars().count() {
             return format!("{}{}", self.format_for_mode(&self.hiragana), self.pending);
         }
-        let byte_pos = byte_pos_for_char(&self.raw, self.cursor_cut());
-        let left = self.convert(&self.raw[..byte_pos], false);
-        let right = self.convert(&self.raw[byte_pos..], false);
+        let (start, word, end) = self.word_at_cursor();
+        let left = self.convert(&self.raw[..byte_pos_for_char(&self.raw, start)], false);
+        let right = self.convert(&self.raw[byte_pos_for_char(&self.raw, end)..], false);
         let left_text = self.format_for_mode(&left.text);
         let right_text = self.format_for_mode(&right.text);
         let mut out = String::with_capacity(
-            left_text.len() + left.pending.len() + right_text.len() + right.pending.len(),
+            left_text.len()
+                + left.pending.len()
+                + word.len()
+                + right_text.len()
+                + right.pending.len(),
         );
         out.push_str(&left_text);
         out.push_str(&left.pending);
+        out.push_str(&word);
         out.push_str(&right_text);
         out.push_str(&right.pending);
         out
@@ -1041,6 +1129,13 @@ impl ComposingText {
             c.text + pending
         };
         read(self.convert(&self.raw, true)) != read(self.convert(&self.raw, false))
+    }
+
+    pub(crate) fn ends_in_a_shifted_word(&self) -> bool {
+        let word = self.raw.trim_end_matches(|c: char| c.is_ascii_lowercase());
+        self.mixed.is_some()
+            && word.ends_with(|c: char| c.is_ascii_uppercase())
+            && (1..=4).contains(&(self.raw.len() - word.len()))
     }
 
     /// Commit flushes a pending raw `n` as ん, appends any other pending
@@ -1122,6 +1217,25 @@ impl ComposingText {
     }
 
     fn flush_romaji_and_insert_inner(&mut self, kana: &str) {
+        if self.cursor < self.raw.chars().count() {
+            self.freeze_to_preedit();
+            let inside_word = self.english_word_around(self.cursor).is_some();
+            let right = self
+                .raw
+                .split_off(byte_pos_for_char(&self.raw, self.cursor));
+            if !inside_word {
+                let left = self.convert(&self.raw, false);
+                self.raw = left.text;
+                if left.pending == "n" {
+                    self.raw.push('ん');
+                }
+            }
+            self.raw.push_str(kana);
+            self.cursor = self.raw.chars().count();
+            self.raw.push_str(&right);
+            self.recompute(false);
+            return;
+        }
         let converted = self.convert(&self.raw, false);
         let mut raw = converted.text;
         if converted.pending == "n" {
@@ -1174,12 +1288,13 @@ impl ComposingText {
                 return Some(f(chars, spans));
             }
         }
+        let lexicon = self.lexicon.as_ref().filter(|_| !raw.is_empty());
         let (chars, spans) = mixed.model.cased_with(
             raw,
             Some(&mixed.before),
             fin,
             mixed.casing,
-            self.lexicon.as_deref(),
+            lexicon.and_then(|l| l.get()),
         );
         let out = f(&chars, &spans);
         let mut cache = mixed.cache.borrow_mut();
@@ -1442,88 +1557,109 @@ pub(crate) enum UnitKind {
 /// `chars` read as romaji, left to right (letters in either case). A final
 /// `n` is ん when `flush_final_n`, else pending.
 pub(crate) fn romaji_units(chars: &[char], flush_final_n: bool) -> Vec<RomajiUnit> {
-    // another table (`[frontend] romaji_table`)
-    if let Some(table) = crate::romaji_table::active() {
-        return table.units(chars, flush_final_n);
-    }
-    let chars: Vec<char> = chars.iter().map(|c| c.to_ascii_lowercase()).collect();
+    let romaji = Romaji::new(chars, flush_final_n);
     let mut units = Vec::new();
-    let mut push = |start: usize, len: usize, kind: UnitKind| {
-        units.push(RomajiUnit {
-            start,
-            end: start + len,
-            kind,
-        })
-    };
     let mut i = 0usize;
     while i < chars.len() {
-        let c = chars[i];
-        if c == '-' {
-            push(i, 1, UnitKind::Kana(Cow::Borrowed("ー")));
-            i += 1;
-            continue;
-        }
-        if !c.is_ascii_alphabetic() {
-            push(i, 1, UnitKind::Char(c));
-            i += 1;
-            continue;
-        }
-
-        if c == 'n' {
-            if i + 1 >= chars.len() {
-                if flush_final_n {
-                    push(i, 1, UnitKind::Kana(Cow::Borrowed("ん")));
-                } else {
-                    push(i, 1, UnitKind::Pending);
-                }
-                i += 1;
-                continue;
-            }
-            let next = chars[i + 1];
-            if next == 'n' || next == '\'' {
-                push(i, 2, UnitKind::Kana(Cow::Borrowed("ん")));
-                i += 2;
-                continue;
-            }
-            if !matches!(next, 'a' | 'i' | 'u' | 'e' | 'o' | 'y') {
-                push(i, 1, UnitKind::Kana(Cow::Borrowed("ん")));
-                i += 1;
-                continue;
-            }
-        }
-
-        if i + 1 < chars.len()
-            && chars[i] == chars[i + 1]
-            && !matches!(c, 'a' | 'i' | 'u' | 'e' | 'o' | 'n')
-        {
-            push(i, 1, UnitKind::Kana(Cow::Borrowed("っ")));
-            i += 1;
-            continue;
-        }
-
-        if let Some((romaji, kana)) = ROMAJI_TABLE
-            .iter()
-            .find(|(romaji, _)| matches_at(&chars, i, romaji))
-            .copied()
-        {
-            let len = romaji.chars().count();
-            push(i, len, UnitKind::Kana(Cow::Borrowed(kana)));
-            i += len;
-            continue;
-        }
-
-        let rest = chars[i..].iter().collect::<String>();
-        if rest.chars().all(|ch| ch.is_ascii_alphabetic())
-            && ROMAJI_TABLE.iter().any(|(r, _)| r.starts_with(&rest))
-        {
-            push(i, chars.len() - i, UnitKind::Pending);
-            break;
-        }
-
-        push(i, 1, UnitKind::Char(c));
-        i += 1;
+        let unit = romaji.unit_at(i);
+        i = unit.end;
+        units.push(unit);
     }
     units
+}
+
+pub(crate) struct Romaji {
+    chars: Vec<char>,
+    flush: bool,
+    table: Option<Arc<crate::romaji_table::RomajiTable>>,
+}
+
+impl Romaji {
+    pub(crate) fn new(chars: &[char], flush: bool) -> Self {
+        let table = crate::romaji_table::active();
+        let chars = match &table {
+            Some(table) => table.folded(chars),
+            None => chars.iter().map(|c| c.to_ascii_lowercase()).collect(),
+        };
+        Self {
+            chars,
+            flush,
+            table,
+        }
+    }
+
+    pub(crate) fn unit_at(&self, i: usize) -> RomajiUnit {
+        match &self.table {
+            Some(table) => table.unit_at(&self.chars, i, self.flush),
+            None => romaji_unit_at(&self.chars, i, self.flush),
+        }
+    }
+}
+
+type RomajiEntry = (&'static str, &'static str);
+
+fn romaji_starting_with(c: char) -> &'static [RomajiEntry] {
+    static BY_LETTER: std::sync::OnceLock<Vec<Vec<RomajiEntry>>> = std::sync::OnceLock::new();
+    let by_letter = BY_LETTER.get_or_init(|| {
+        ('a'..='z')
+            .map(|c| {
+                ROMAJI_TABLE
+                    .iter()
+                    .filter(|(romaji, _)| romaji.starts_with(c))
+                    .copied()
+                    .collect()
+            })
+            .collect()
+    });
+    (c as usize)
+        .checked_sub('a' as usize)
+        .and_then(|i| by_letter.get(i))
+        .map_or(&[], Vec::as_slice)
+}
+
+fn romaji_unit_at(chars: &[char], i: usize, flush_final_n: bool) -> RomajiUnit {
+    let unit = |len: usize, kind: UnitKind| RomajiUnit {
+        start: i,
+        end: i + len,
+        kind,
+    };
+    let kana = |len: usize, kana: &'static str| unit(len, UnitKind::Kana(Cow::Borrowed(kana)));
+    let c = chars[i];
+    if c == '-' {
+        return kana(1, "ー");
+    }
+    if !c.is_ascii_alphabetic() {
+        return unit(1, UnitKind::Char(c));
+    }
+    let next = chars.get(i + 1).copied();
+    if c == 'n' {
+        match next {
+            None if flush_final_n => return kana(1, "ん"),
+            None => return unit(1, UnitKind::Pending),
+            Some('n' | '\'') => return kana(2, "ん"),
+            Some('a' | 'i' | 'u' | 'e' | 'o' | 'y') => {}
+            Some(_) => return kana(1, "ん"),
+        }
+    }
+    if next == Some(c) && !matches!(c, 'a' | 'i' | 'u' | 'e' | 'o' | 'n') {
+        return kana(1, "っ");
+    }
+    let entries = romaji_starting_with(c);
+    if let Some((romaji, k)) = entries
+        .iter()
+        .find(|(romaji, _)| matches_at(chars, i, romaji))
+    {
+        return kana(romaji.len(), k);
+    }
+    let rest = &chars[i..];
+    let starts_one = |romaji: &str| {
+        let mut letters = romaji.chars();
+        rest.iter().all(|&r| letters.next() == Some(r))
+    };
+    if entries.iter().any(|(romaji, _)| starts_one(romaji)) {
+        return unit(rest.len(), UnitKind::Pending);
+    }
+    unit(1, UnitKind::Char(c))
 }
 
 /// Whether the letter `c` typed after the pending romaji `pending` still
@@ -1537,14 +1673,8 @@ pub fn continues_romaji(pending: &str, c: char) -> bool {
 }
 
 fn matches_at(chars: &[char], start: usize, key: &str) -> bool {
-    let key_len = key.chars().count();
-    if start + key_len > chars.len() {
-        return false;
-    }
-    chars[start..start + key_len]
-        .iter()
-        .copied()
-        .eq(key.chars())
+    let mut typed = chars[start..].iter();
+    key.chars().all(|c| typed.next() == Some(&c))
 }
 
 fn byte_pos_for_char(s: &str, char_pos: usize) -> usize {
@@ -2069,6 +2199,39 @@ mod tests {
     }
 
     #[test]
+    fn an_english_words_forms_are_its_cases_and_what_typing_it_showed() {
+        let model = Arc::new(crate::mixed::tests::model());
+        let forms = |typed: &str| {
+            let mut c = ComposingText::new();
+            c.set_mixed(
+                Some(model.clone()),
+                &crate::config::default_symbol_map(),
+                crate::mixed::Casing::default(),
+            );
+            for ch in typed.chars() {
+                c.input_char(ch);
+            }
+            c.english_word_forms()
+        };
+        let of = |word: &str, forms: &[&str]| {
+            Some((
+                word.to_string(),
+                forms.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        assert_eq!(forms("google"), of("google", &["GOOGLE", "Google"]));
+        assert_eq!(
+            forms("GitHub"),
+            of("GitHub", &["GITHUB", "Github", "github"])
+        );
+        assert_eq!(forms("googlewo"), of("google", &["GOOGLE", "Google"]));
+        assert_eq!(forms("made"), None);
+        assert_eq!(forms("hello google"), None);
+        assert_eq!(forms("example.com"), None);
+        assert_eq!(forms("how"), of("how", &["HOW", "How", "ほw"]));
+    }
+
+    #[test]
     fn cursor_moves_inside_an_english_word_and_leaves_it_whole() {
         let mut c = ComposingText::new();
         c.set_mixed(
@@ -2181,6 +2344,86 @@ mod tests {
         assert_eq!(c.preedit(), "Ｔｏｋｙｏ");
         c.set_mode(InputMode::HalfAlnum);
         assert_eq!(c.preedit(), "Tokyo");
+    }
+
+    #[test]
+    fn a_word_the_caret_is_in_shows_as_the_whole_text_reads_it() {
+        let model = Arc::new(crate::mixed::tests::model());
+        let typed = |keys: &str| {
+            let mut c = ComposingText::new();
+            c.set_mixed(
+                Some(model.clone()),
+                &crate::config::default_symbol_map(),
+                crate::mixed::Casing::default(),
+            );
+            keys.chars().for_each(|ch| c.input_char(ch));
+            c
+        };
+        for keys in ["kyouhagoogledesu", "moderukwlshorid", "ikikhitshirab"] {
+            let mut c = typed(keys);
+            for _ in 0..keys.len() {
+                c.move_cursor(-1);
+                let shown = c.preedit();
+                assert!(c.caret() <= shown.chars().count(), "{} {shown}", c.caret());
+                c.move_cursor(1);
+                c.move_cursor(-1);
+                assert_eq!(c.preedit(), shown, "{keys}");
+            }
+        }
+        let mut c = typed("kyouhagoogledesu");
+        (0..5).for_each(|_| c.move_cursor(-1));
+        assert_eq!((c.preedit().as_str(), c.caret()), ("きょうはgoogleです", 7));
+    }
+
+    #[test]
+    fn the_caret_in_kana_modes_is_after_what_was_typed() {
+        let mut c = ComposingText::new();
+        c.set_mixed(
+            Some(Arc::new(crate::mixed::tests::model())),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing::default(),
+        );
+        c.set_mode(InputMode::HalfKatakana);
+        for ch in "nan".chars() {
+            c.input_char(ch);
+        }
+        c.move_cursor(-1);
+        for ch in "ommomouch".chars() {
+            c.input_char(ch);
+            assert!(
+                c.caret() < c.preedit().chars().count(),
+                "{} in {}",
+                c.caret(),
+                c.preedit()
+            );
+        }
+        assert_eq!((c.preedit().as_str(), c.caret()), ("ﾅｵｯﾓﾓｳchn", 8));
+    }
+
+    #[test]
+    fn letters_going_ascii_around_the_caret_leave_it_where_it_was() {
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        c.input_punctuation("ー", Some('-'));
+        c.input_char('n');
+        c.move_cursor(-1);
+        assert_eq!((c.preedit().as_str(), c.caret()), ("ーn", 1));
+        c.input_punctuation("ー", Some('-'));
+        assert_eq!(c.caret(), 2, "{}", c.preedit());
+        c.input_char('a');
+        assert_eq!((c.preedit().as_str(), c.caret()), ("--an", 3));
+
+        let mut c = ComposingText::new();
+        c.set_auto_ascii(true);
+        for ch in "Tokyo".chars() {
+            c.input_char(ch);
+        }
+        assert_eq!(c.preedit(), "Tokyo");
+        for _ in 0..4 {
+            c.move_cursor(-1);
+        }
+        c.delete_left();
+        assert_eq!(c.caret(), 0, "{}", c.preedit());
     }
 
     #[test]

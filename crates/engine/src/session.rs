@@ -378,7 +378,7 @@ impl EngineSession {
     /// first (`pipeline::correct`), and their candidates merged, every
     /// candidate's reading positions on the reading requested.
     pub fn convert(&mut self, request: ConversionRequest<'_>) -> Result<CandidateSet> {
-        if self.corrector.is_none() {
+        if self.corrector.is_none() || !correct::reads(request.reading) {
             return self.convert_reading(request);
         }
         let correction = self.correction(request.context, request.reading)?;

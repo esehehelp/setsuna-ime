@@ -165,6 +165,7 @@ pub enum KeyKind {
     Down,
     PageUp,
     PageDown,
+    Convert,
     /// Delete / Home / End: edit or move the caret in the composition;
     /// Home / End pick the first / last candidate while converting.
     Delete,
@@ -208,7 +209,7 @@ pub struct EngineBridge {
     /// The rewriter; `None` when rewriting is off.
     rewriter: Option<Box<dyn RewriteClient>>,
     /// The reading lexicon (`[lexicon]`): off without a file.
-    lexicon: Option<Arc<crate::lexicon::Lexicon>>,
+    lexicon: Option<crate::lexicon::Shared>,
     /// `None`: `[frontend] symbol_dictionary = false`.
     symbol_dict: Option<Arc<crate::symbol_dict::SymbolDict>>,
     /// The user dictionary.
@@ -458,6 +459,25 @@ impl EngineBridge {
         }
     }
 
+    pub fn suggestions_coming(&self) -> bool {
+        if self.cfg.live_conversion
+            || self.input_mode != InputMode::Hiragana
+            || self.composing.is_ascii_mode()
+            || !matches!(self.phase, Phase::Composing { .. })
+            || !self.composing.cursor_at_end()
+        {
+            return false;
+        }
+        let reading = self.composing.live_reading();
+        let asked = self
+            .comp
+            .live_out
+            .as_ref()
+            .is_some_and(|(_, out)| *out == reading)
+            && self.client.as_ref().is_some_and(|c| c.is_alive());
+        asked || !self.composing.pending_romaji().is_empty() && self.comp.list_reading == reading
+    }
+
     /// Whether a conversion is on screen (the candidate window or an F6–F10
     /// form), as opposed to typing.
     pub fn is_converting(&self) -> bool {
@@ -594,7 +614,7 @@ impl EngineBridge {
             text,
             given.as_deref(),
             words.as_deref(),
-            self.lexicon.as_deref(),
+            self.lexicon.as_ref().and_then(|l| l.get()),
         )
     }
 
@@ -639,7 +659,7 @@ impl EngineBridge {
             .file
             .as_deref()
             .filter(|p| !p.is_empty())
-            .and_then(crate::lexicon::shared);
+            .map(crate::lexicon::Shared::open_ahead);
         self.composing.set_lexicon(self.lexicon.clone());
     }
 
@@ -743,7 +763,18 @@ impl EngineBridge {
         self.ctx.passing = false;
         self.ctx.raw_context.clear();
         self.ctx.context.clear();
+        self.ctx.typed_off = Default::default();
         self.composing.set_before(&self.ctx.context);
+    }
+
+    pub fn switched(&mut self) {
+        let typed = std::mem::take(&mut self.ctx.typed_off);
+        self.forget_context();
+        self.ctx.typed_off = typed;
+    }
+
+    pub fn typed_while_off(&mut self, c: Option<char>) {
+        self.ctx.typed_off.key(c);
     }
 
     /// The text before the caret as the app holds it, read as a composition
@@ -754,6 +785,16 @@ impl EngineBridge {
     pub fn set_app_context(&mut self, text: Option<&str>) {
         if self.ctx.private_field {
             self.forget_context();
+            return;
+        }
+        let typed = std::mem::take(&mut self.ctx.typed_off);
+        if let (true, true, Some(number)) = (
+            text.is_none_or(str::is_empty),
+            self.ctx.raw_context.is_empty(),
+            typed.number(),
+        ) {
+            self.append_context(number);
+            self.ctx.at_word_start = Some(false);
             return;
         }
         let Some(text) = text else {
@@ -784,6 +825,17 @@ impl EngineBridge {
     #[cfg(test)]
     pub(crate) fn context(&self) -> &str {
         &self.ctx.context
+    }
+
+    fn commit_before(&self) -> &str {
+        let last = self.ctx.last_commit.as_str();
+        let from = last.char_indices().rev().nth(19).map_or(0, |(i, _)| i);
+        let text = &self.ctx.raw_context;
+        if text.is_empty() || text.ends_with(&last[from..]) {
+            last
+        } else {
+            ""
+        }
     }
 
     fn append_context(&mut self, text: &str) {
@@ -833,7 +885,8 @@ impl EngineBridge {
             | KeyKind::Up
             | KeyKind::Down
             | KeyKind::PageUp
-            | KeyKind::PageDown => self.is_active(),
+            | KeyKind::PageDown
+            | KeyKind::Convert => self.is_active(),
             KeyKind::ForgetCandidate => self.is_converting(),
         }
     }
@@ -850,7 +903,7 @@ impl EngineBridge {
         let reading = self.composing.live_reading();
         let mut out = self.predictor.as_ref().map_or_else(Vec::new, |p| {
             p.borrow_mut()
-                .complete(&reading, &self.ctx.last_commit, PREDICTIONS)
+                .complete(&reading, self.commit_before(), PREDICTIONS)
         });
         if let Some(d) = self.external_dict() {
             for (reading, surface) in d.completions(&reading, PREDICTIONS) {
@@ -885,12 +938,21 @@ impl EngineBridge {
         }
         [
             self.end_reveal_for(),
+            self.done_for(),
             self.uncertain_for(),
             self.translate_ahead_for(),
         ]
         .into_iter()
         .flatten()
         .min()
+    }
+
+    pub(crate) fn take_history(&mut self) -> (Option<Learning>, Option<crate::predict::Predictor>) {
+        let predictor = self.predictor.take();
+        (
+            self.learning.take(),
+            predictor.map(std::cell::RefCell::into_inner),
+        )
     }
 
     /// Predict from `predictor` (`None`: no prediction).

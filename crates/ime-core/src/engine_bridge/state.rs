@@ -203,6 +203,9 @@ pub(super) struct CompositionState {
     /// made when wanted (`finish_list_now`).
     pub(super) unfinished: Option<crate::engine_client::EngineResult>,
     pub(super) end_reveal: Option<(String, String, Instant)>,
+    pub(super) live_pick: Option<LivePick>,
+    pub(super) done_due: Option<Instant>,
+    pub(super) done_shown: Option<(String, String)>,
     /// The request and the reading of the last live conversion asked for
     /// (`dispatch_live`), while it is on its way: what `settle_live` waits
     /// for and Space does not ask for again. Gone once a result of it or of
@@ -233,6 +236,7 @@ impl CompositionState {
         self.cached_prefix_reading.clear();
         self.cached_prefix_kanji.clear();
         self.cached_shortcut = None;
+        self.live_pick = None;
     }
 }
 
@@ -256,7 +260,52 @@ pub(super) struct ContextState {
     /// marked private): its text is no context, nothing is rewritten and
     /// nothing learned (learned choices still apply).
     pub(super) private_field: bool,
+    pub(super) typed_off: TypedOff,
 }
+
+#[derive(Default)]
+pub(super) struct TypedOff {
+    run: String,
+    at: Option<Instant>,
+}
+
+const TYPED_OFF_RUN: usize = 32;
+const TYPED_OFF_DIGITS: usize = 4;
+const TYPED_OFF_FOR: Duration = Duration::from_secs(10);
+
+impl TypedOff {
+    pub(super) fn key(&mut self, c: Option<char>) {
+        self.at = Some(Instant::now());
+        match c {
+            Some('\u{8}') => {
+                self.run.pop();
+            }
+            Some(c) if c.is_alphanumeric() && self.run.len() < TYPED_OFF_RUN => {
+                self.run.push(if c.is_ascii_digit() { c } else { 'x' });
+            }
+            _ => self.run.clear(),
+        }
+    }
+
+    pub(super) fn number(&self) -> Option<&str> {
+        let fresh = self.at.is_some_and(|at| at.elapsed() <= TYPED_OFF_FOR);
+        let number = (1..=TYPED_OFF_DIGITS).contains(&self.run.len())
+            && self.run.bytes().all(|b| b.is_ascii_digit());
+        (fresh && number).then_some(self.run.as_str())
+    }
+}
+
+pub(super) struct LivePick {
+    pub(super) reading: String,
+    pub(super) text: String,
+    pub(super) held: bool,
+}
+
+pub(super) const STEADY_WITHIN: f32 = 1.5;
+
+pub(super) const N_DONE_AFTER: Duration = Duration::from_millis(300);
+
+pub(super) const WORD_DONE_AFTER: Duration = Duration::from_millis(600);
 
 pub(super) const END_HOLD_MAX_MS: u64 = 500;
 
@@ -303,6 +352,7 @@ pub(super) struct BridgeConfig {
     pub(super) mark_uncertain: bool,
     pub(super) translate_ahead: Option<Duration>,
     pub(super) end_hold: Duration,
+    pub(super) start_hold: Duration,
     pub(super) live_min_chars: usize,
     pub(super) live_settle: Duration,
     pub(super) uncertain_idle: Duration,
@@ -342,6 +392,7 @@ impl BridgeConfig {
                 && !frontend.translate_keys.is_empty())
             .then(|| Duration::from_millis(frontend.translate_ahead_ms)),
             end_hold: Duration::from_millis(frontend.end_hold_ms.min(END_HOLD_MAX_MS)),
+            start_hold: Duration::from_millis(frontend.start_hold_ms.min(END_HOLD_MAX_MS)),
             live_min_chars: frontend.live_min_dispatch_chars.max(1),
             live_settle: Duration::from_millis(frontend.live_settle_ms.min(LIVE_SETTLE_MAX_MS)),
             uncertain_idle: Duration::from_millis(frontend.uncertain_idle_ms),
@@ -373,6 +424,17 @@ pub(super) fn consumed(actions: Vec<Action>) -> KeyOutcome {
         consumed: true,
         actions,
     }
+}
+
+pub(super) fn hide_candidates(actions: &mut Vec<Action>) {
+    if actions.iter().any(|a| matches!(a, Action::HideCandidates)) {
+        return;
+    }
+    let at = actions
+        .iter()
+        .position(|a| matches!(a, Action::Status { .. }))
+        .unwrap_or(actions.len());
+    actions.insert(at, Action::HideCandidates);
 }
 
 pub(super) fn not_consumed() -> KeyOutcome {

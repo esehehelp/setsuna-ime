@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, Phase};
+use super::state::{consumed, LivePick, Phase, N_DONE_AFTER, STEADY_WITHIN, WORD_DONE_AFTER};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -25,6 +25,17 @@ impl EngineBridge {
     fn dispatch_live_inner(&mut self, force: bool) -> Vec<String> {
         // the input changed or is converted: the kana Escape showed go
         self.comp.kana_shown = false;
+        self.comp.done_shown = None;
+        let unsure =
+            !self.composing.pending_romaji().is_empty() || self.composing.ends_in_a_shifted_word();
+        self.comp.done_due = (!force && unsure).then(|| {
+            Instant::now()
+                + if self.composing.n_pending() {
+                    N_DONE_AFTER
+                } else {
+                    WORD_DONE_AFTER
+                }
+        });
         if self.composing.is_ascii_mode()
             || (!force && self.input_mode != super::InputMode::Hiragana)
         {
@@ -41,7 +52,12 @@ impl EngineBridge {
         if self.comp.kept.as_ref().is_some_and(|(r, _, _)| *r != hira) {
             self.comp.kept = None;
         }
-        let hold = self.cfg.end_hold;
+        let steadied = self.comp.live_pick.as_ref().is_some_and(|p| p.held);
+        let hold = if steadied {
+            self.cfg.end_hold.max(self.cfg.start_hold)
+        } else {
+            self.cfg.end_hold
+        };
         if let Some((_, _, at)) = self.comp.end_reveal.as_mut() {
             *at = Instant::now() + hold;
         }
@@ -54,7 +70,7 @@ impl EngineBridge {
         // Skip OOD partial-input conversions during live typing.
         // Clear the cache so `live_preedit` falls through to raw hira;
         // we'll resume dispatching once the reading grows past the gate.
-        if !force && hira.chars().count() < self.cfg.live_min_chars {
+        if !force && self.too_short(&hira) {
             self.comp.last_applied_reading.clear();
             // a conversion of this very reading stays (what Backspace left
             // of one, 東 of 東京, again after its list)
@@ -131,6 +147,9 @@ impl EngineBridge {
             || self.composing.is_ascii_mode()
         {
             return self.composing.preedit();
+        }
+        if let Some(done) = self.done_shown() {
+            return done.to_string();
         }
         let hira = self.composing.hiragana();
         let pending = self.composing.pending_romaji();
@@ -211,8 +230,18 @@ impl EngineBridge {
         let shortcut = |c: &String| dict.as_ref().is_some_and(|d| d.is_shortcut(reading, c));
         let top = list.first().cloned().unwrap_or_default();
         let shown = self.live_preedit();
+        let steady = self
+            .steady_pick(reading, list, &top)
+            .filter(|c| !shortcut(c));
+        let held = steady.is_some();
+        let pick = steady.unwrap_or_else(|| top.clone());
         self.comp.cached_prefix_reading = reading.to_string();
         self.comp.end_reveal = None;
+        self.comp.live_pick = (!shortcut(&top)).then(|| LivePick {
+            reading: reading.to_string(),
+            text: pick.clone(),
+            held,
+        });
         if shortcut(&top) {
             self.comp.cached_prefix_kanji = list
                 .iter()
@@ -221,7 +250,7 @@ impl EngineBridge {
                 .unwrap_or_else(|| reading.to_string());
             self.comp.cached_shortcut = Some(top);
         } else if let Some((held, starts)) = (!self.cfg.end_hold.is_zero())
-            .then(|| self.held_end(reading, &top, &shown))
+            .then(|| self.held_end(reading, &pick, &shown))
             .flatten()
         {
             if self.comp.list_reading == reading {
@@ -232,9 +261,57 @@ impl EngineBridge {
             self.comp.end_reveal =
                 Some((reading.to_string(), top, Instant::now() + self.cfg.end_hold));
         } else {
-            self.comp.cached_prefix_kanji = top;
+            self.comp.cached_prefix_kanji = pick;
             self.comp.cached_shortcut = None;
+            if held {
+                self.comp.end_reveal = Some((
+                    reading.to_string(),
+                    top,
+                    Instant::now() + self.cfg.start_hold,
+                ));
+            }
         }
+    }
+
+    fn steady_pick(&self, reading: &str, list: &[String], top: &str) -> Option<String> {
+        let before = self.comp.live_pick.as_ref()?;
+        if self.cfg.start_hold.is_zero()
+            || before.held
+            || before.reading == reading
+            || !reading.starts_with(&before.reading)
+            || self.comp.list_reading != reading
+        {
+            return None;
+        }
+        let settled = before.text.chars().count().saturating_sub(1);
+        let keeps = |text: &str| {
+            before
+                .text
+                .chars()
+                .zip(text.chars())
+                .take(settled)
+                .take_while(|(a, b)| a == b)
+                .count()
+                == settled
+        };
+        if keeps(top) {
+            return None;
+        }
+        let kanji = |text: &str| {
+            text.chars()
+                .filter(|c| crate::reading_align::is_kanji(*c))
+                .count()
+        };
+        let converted = kanji(top);
+        let scores = &self.comp.list_scores;
+        let best = *scores.get(top)?;
+        list.iter()
+            .find(|c| {
+                scores.get(*c).is_some_and(|s| best - s <= STEADY_WITHIN)
+                    && keeps(c.as_str())
+                    && kanji(c.as_str()) >= converted
+            })
+            .cloned()
     }
 
     fn held_end(&self, reading: &str, top: &str, shown: &str) -> Option<(String, Vec<usize>)> {
@@ -305,6 +382,11 @@ impl EngineBridge {
         {
             return Vec::new();
         }
+        self.comp.live_pick = Some(LivePick {
+            reading,
+            text: top.clone(),
+            held: false,
+        });
         self.comp.cached_prefix_kanji = top;
         vec![Action::UpdatePreedit {
             text: self.live_preedit(),
@@ -316,6 +398,132 @@ impl EngineBridge {
             .end_reveal
             .as_ref()
             .map(|(_, _, at)| at.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn steady_shown(&self) -> Option<String> {
+        self.comp
+            .live_pick
+            .as_ref()
+            .filter(|p| {
+                p.held
+                    && self.comp.end_reveal.is_some()
+                    && p.reading == self.composing.live_reading()
+                    && p.reading == self.comp.cached_prefix_reading
+                    && p.text == self.comp.cached_prefix_kanji
+            })
+            .map(|p| p.text.clone())
+    }
+
+    fn done_shown(&self) -> Option<&str> {
+        self.comp
+            .done_shown
+            .as_ref()
+            .filter(|(typed, _)| !self.comp.kana_shown && typed == self.composing.raw())
+            .map(|(_, text)| text.as_str())
+    }
+
+    pub(super) fn done_for(&self) -> Option<Duration> {
+        self.comp
+            .done_due
+            .map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn show_done(&mut self) -> Vec<Action> {
+        if self.comp.done_due.is_none_or(|at| Instant::now() < at) {
+            return Vec::new();
+        }
+        self.comp.done_due = None;
+        let Phase::Composing { candidates } = &self.phase else {
+            return Vec::new();
+        };
+        if !self.cfg.live_conversion
+            || self.input_mode != super::InputMode::Hiragana
+            || self.composing.is_ascii_mode()
+            || !self.composing.cursor_at_end()
+            || self.comp.kana_shown
+        {
+            return Vec::new();
+        }
+        let done = if self.composing.reads_otherwise_when_done() {
+            Some(self.composing.clone().commit())
+                .filter(|t| !t.chars().any(crate::reading_align::is_kana))
+                .or_else(|| self.letter_and_its_particle())
+        } else if self.composing.n_pending()
+            && self.comp.list_reading == self.composing.live_reading()
+        {
+            candidates.first().filter(|_| self.n_ends_a_word()).cloned()
+        } else {
+            None
+        };
+        let Some(done) = done.filter(|t| !t.is_empty() && *t != self.live_preedit()) else {
+            return Vec::new();
+        };
+        self.comp.done_shown = Some((self.composing.raw().to_string(), done.clone()));
+        vec![Action::UpdatePreedit { text: done }]
+    }
+
+    fn letter_and_its_particle(&self) -> Option<String> {
+        let typed = self.composing.live_reading();
+        let done = self.composing.clone().commit();
+        let same = typed
+            .chars()
+            .zip(done.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum::<usize>();
+        let letter = typed[..same].ends_with(|c: char| c.is_ascii_uppercase());
+        let particle =
+            !done[same..].is_empty() && done[same..].chars().all(|c| matches!(c, 'ぁ'..='ん'));
+        let shown = self.live_preedit();
+        let left = shown.strip_suffix(&typed[same..])?;
+        (letter && particle).then(|| format!("{left}{}", &done[same..]))
+    }
+
+    pub(super) fn letters_of_the_particle_shown(&self) -> usize {
+        let kana = |t: &str| t.ends_with(|c| matches!(c, 'ぁ'..='ん'));
+        let typed = self.composing.live_reading();
+        if !self.done_shown().is_some_and(kana) || kana(&typed) {
+            return 0;
+        }
+        let vowel = |c: &char| "aiueo".contains(*c);
+        let consonants = typed.chars().rev().skip(1);
+        1 + consonants
+            .take_while(|c| c.is_ascii_lowercase() && !vowel(c))
+            .count()
+    }
+
+    fn n_ends_a_word(&self) -> bool {
+        let Some(lexicon) = self.lexicon.as_ref().and_then(|l| l.get()) else {
+            return true;
+        };
+        let cost = |reading: &str| lexicon.convert(reading, 1).first().map(|(_, c)| *c);
+        match (
+            cost(&self.composing.live_reading()),
+            cost(self.composing.hiragana()),
+        ) {
+            (Some(with), Some(without)) => with <= without + N_ENDS_A_WORD,
+            (with, _) => with.is_some(),
+        }
+    }
+
+    pub(super) fn take_done(&mut self) {
+        let shown = self.done_shown().is_some() && self.composing.n_pending();
+        self.comp.done_shown = None;
+        if !shown || self.composing.reads_otherwise_when_done() {
+            return;
+        }
+        let Phase::Composing { candidates } = &self.phase else {
+            return;
+        };
+        let Some(top) = candidates.first().cloned() else {
+            return;
+        };
+        let reading = self.composing.commit_reading();
+        self.comp.cached_prefix_reading = reading;
+        self.comp.cached_prefix_kanji = top;
+        self.comp.cached_shortcut = None;
+        self.comp.live_pick = None;
+        self.comp.end_reveal = None;
     }
 
     /// A provisional whole reading, never a stale candidate for a different
@@ -443,6 +651,7 @@ impl EngineBridge {
         self.comp.cached_prefix_reading = left;
         self.comp.cached_prefix_kanji = rest;
         self.comp.cached_shortcut = None;
+        self.comp.live_pick = None;
         self.phase = Phase::Composing { candidates };
         Some(consumed(vec![Action::UpdatePreedit {
             text: self.live_preedit(),
@@ -537,8 +746,10 @@ impl EngineBridge {
     }
 }
 
+const N_ENDS_A_WORD: f32 = 2.5;
+
 const CLOSING: [&str; 3] = ["助詞", "助動詞", "補助記号"];
 
-fn is_converted(c: char) -> bool {
+pub(super) fn is_converted(c: char) -> bool {
     crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ヺ')
 }

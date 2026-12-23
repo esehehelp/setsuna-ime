@@ -4,7 +4,9 @@ use chrono::Local;
 
 use crate::char_forms::{self, Form};
 
-use super::state::{consumed, not_consumed, translating, FormShown, Phase, TranslateJob};
+use super::state::{
+    consumed, hide_candidates, not_consumed, translating, FormShown, Phase, TranslateJob,
+};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -278,16 +280,7 @@ impl EngineBridge {
         self.finish_list_now(true);
         let clear_status = self.cancel_translate();
         let mut actions = self.commit_converting();
-        if !actions.iter().any(|a| matches!(a, Action::HideCandidates)) {
-            if let Some(pos) = actions
-                .iter()
-                .position(|a| matches!(a, Action::Status { .. }))
-            {
-                actions.insert(pos, Action::HideCandidates);
-            } else {
-                actions.push(Action::HideCandidates);
-            }
-        }
+        hide_candidates(&mut actions);
         if let Some(a) = clear_status {
             if !actions
                 .iter()
@@ -331,7 +324,9 @@ impl EngineBridge {
             return not_consumed();
         }
         // kana input: Shift+letter is a kana key (Shift+E: ぃ)
-        if crate::romaji_table::active().is_some_and(|t| t.kana_keys) {
+        if crate::romaji_table::active()
+            .is_some_and(|t| t.kana_keys || (t.case_sensitive() && t.uses(c)))
+        {
             return self.handle_char(c);
         }
         if self.input_mode.is_alnum() {
@@ -507,6 +502,13 @@ impl EngineBridge {
                 }
             }
             Phase::Composing { .. } => {
+                let letters = self.letters_of_the_particle_shown();
+                self.take_done();
+                for _ in 1..letters {
+                    if self.backspace_shown().is_none() {
+                        self.composing.delete_left();
+                    }
+                }
                 if let Some(out) = self.backspace_shown() {
                     return out;
                 }
@@ -532,11 +534,23 @@ impl EngineBridge {
     }
 
     pub fn handle_space(&mut self) -> KeyOutcome {
+        self.convert_by_key(true)
+    }
+
+    pub fn handle_convert(&mut self) -> KeyOutcome {
+        match self.phase {
+            Phase::Empty => not_consumed(),
+            Phase::Alphabet { .. } => consumed(Vec::new()),
+            _ => self.convert_by_key(false),
+        }
+    }
+
+    fn convert_by_key(&mut self, space: bool) -> KeyOutcome {
         let composing = matches!(self.phase, Phase::Composing { .. });
         let last = composing
             && self.cfg.space_last_segment
             && self.composing.live_reading() != super::commands::READING;
-        let out = self.convert_typed(true, last);
+        let out = self.convert_typed(space, last);
         if last {
             return self.on_last_segment(out);
         }
@@ -784,7 +798,11 @@ impl EngineBridge {
         if dict.words(&key).is_empty() {
             return None;
         }
-        let mut list = dict.apply(&key, vec![typed], self.lexicon.as_deref());
+        let mut list = dict.apply(
+            &key,
+            vec![typed],
+            self.lexicon.as_ref().and_then(|l| l.get()),
+        );
         if let Some(learning) = self.learning.as_mut() {
             list = learning.rerank(&key, list);
         }
@@ -851,9 +869,15 @@ impl EngineBridge {
             self.composing.commit_reading();
             self.dispatch_live();
         }
+        let converted = self.steady_shown().is_some()
+            || self
+                .live_preedit()
+                .chars()
+                .any(super::live_cache::is_converted);
         if wait && !non_hiragana {
             self.await_live_conversion(convert_done);
         }
+        let steady = self.steady_shown().filter(|_| converted);
         self.invalidate_engine_results();
         match &self.phase {
             Phase::Empty => not_consumed(),
@@ -874,7 +898,7 @@ impl EngineBridge {
             }
             Phase::Converting { .. } => {
                 let mut actions = self.commit_converting();
-                actions.push(Action::HideCandidates);
+                hide_candidates(&mut actions);
                 self.phase = Phase::Empty;
                 KeyOutcome {
                     consumed: true,
@@ -906,14 +930,16 @@ impl EngineBridge {
                 // the commit; so it is when mixed input reads the whole
                 // otherwise than what was typed so far and has no kana to
                 // convert (`ok`: OK, not お and k)
-                let done_otherwise = done_otherwise && !convert_done;
+                let done_otherwise = done_otherwise
+                    && !convert_done
+                    && (wait || self.comp.cached_prefix_kanji.is_empty());
                 // after Escape the kana shown is what goes
                 let kana = std::mem::take(&mut self.comp.kana_shown);
                 let reading = self.composing.full_reading();
                 // a reading too short to convert while typing shows its kana
                 // unless a conversion of it is shown: so it is committed (its
                 // list, back from the candidate window, committed the first)
-                let short = self.composing.live_reading().chars().count() < self.cfg.live_min_chars
+                let short = self.too_short(&self.composing.live_reading())
                     && self.comp.cached_prefix_kanji.is_empty();
                 let cand_top = candidates
                     .first()
@@ -925,7 +951,7 @@ impl EngineBridge {
                             && !kana
                             && !short
                     })
-                    .cloned();
+                    .map(|top| steady.unwrap_or_else(|| top.clone()));
                 let text = match cand_top {
                     _ if done_otherwise || kana => self.composing.commit(),
                     Some(t) if !t.is_empty() => format!("{t}{}", self.composing.commit_live_tail()),
@@ -1011,6 +1037,9 @@ impl EngineBridge {
         // the last one first, as Space on it (`on_last_segment`); the
         // conversion stays, where moving the caret into it brought the kana
         // typed back
+        if delta < 0 {
+            self.take_done();
+        }
         if delta < 0 && self.shows_whole_conversion() {
             self.comp.end_reveal = None;
             let out = self.convert_typed(false, true);
@@ -1253,7 +1282,9 @@ impl EngineBridge {
         // the longer one Backspace took from): none of this one, then, nor
         // segments cut from it (← converted that one), nor a commit
         // recorded against it
-        let list = if self.comp.list_reading == self.composing.live_reading() {
+        let predicted =
+            self.comp.prediction.take().is_some() | std::mem::take(&mut self.comp.covers_typed);
+        let list = if !predicted && self.comp.list_reading == self.composing.live_reading() {
             list
         } else {
             self.comp.list_reading.clear();
@@ -1537,11 +1568,19 @@ impl EngineBridge {
         (n > 0).then_some((selected, n))
     }
 
+    fn kept_from_the_app(&self) -> KeyOutcome {
+        if self.is_active() {
+            consumed(Vec::new())
+        } else {
+            not_consumed()
+        }
+    }
+
     /// PageUp / PageDown: the same slot on the previous / next page,
     /// wrapping around (past a segment's last page: its continuation).
     fn move_page(&mut self, dir: i32) -> KeyOutcome {
         let Some((selected, n)) = self.selection() else {
-            return not_consumed();
+            return self.kept_from_the_app();
         };
         let ps = self.cfg.page_size;
         let pages = n.div_ceil(ps) as i32;
@@ -1659,11 +1698,11 @@ impl EngineBridge {
             ..
         } = &mut self.phase
         else {
-            return not_consumed();
+            return self.kept_from_the_app();
         };
         let n = candidates.len();
         if n == 0 {
-            return not_consumed();
+            return self.kept_from_the_app();
         }
         let cur = *selected as i32;
         let new_sel = ((cur + delta).rem_euclid(n as i32)) as usize;
@@ -1744,7 +1783,10 @@ impl EngineBridge {
             match &self.phase {
                 _ if !self.cfg.sentence_case || self.input_mode.is_alnum() => {}
                 Phase::Alphabet { buffer }
-                    if crate::mixed::english_after(&format!("{}{buffer}", self.ctx.context)) =>
+                    if crate::mixed::english_mark_after(
+                        c,
+                        &format!("{}{buffer}", self.ctx.context),
+                    ) =>
                 {
                     let buf = format!("{buffer}{c}");
                     self.phase = Phase::Alphabet {
@@ -1752,7 +1794,7 @@ impl EngineBridge {
                     };
                     return consumed(vec![Action::UpdatePreedit { text: buf }]);
                 }
-                Phase::Empty if crate::mixed::english_after(&self.ctx.context) => {
+                Phase::Empty if crate::mixed::english_mark_after(c, &self.ctx.context) => {
                     let text = c.to_string();
                     self.append_context(&text);
                     return consumed(vec![Action::Commit { text }]);
@@ -1855,7 +1897,7 @@ impl EngineBridge {
             return;
         }
         if let Some(p) = self.predictor.as_ref() {
-            if let Err(e) = p.borrow_mut().record(reading, text, &self.ctx.last_commit) {
+            if let Err(e) = p.borrow_mut().record(reading, text, self.commit_before()) {
                 tracing::warn!("prediction record failed: {e}");
             }
         }
@@ -1953,9 +1995,15 @@ impl EngineBridge {
                 && prediction.is_none()
                 && !external
                 && !crate::date_time::writes_generated(reading, &text)
+                && !crate::char_forms::has_a_width_of_its_own(reading, &text)
         });
         if let (Some((reading, rejected)), Some(learning)) = (learn, self.learning.as_mut()) {
-            if let Err(e) = learning.record(&reading, &text, &rejected) {
+            if let Err(e) = learning.record_with(
+                &reading,
+                &text,
+                &rejected,
+                self.lexicon.as_ref().and_then(|l| l.get()),
+            ) {
                 tracing::warn!("learning record failed: {e}");
             }
         }

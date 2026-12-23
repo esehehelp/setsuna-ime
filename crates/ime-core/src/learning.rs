@@ -69,13 +69,12 @@
 //! going back to it loses the counts (each choice is as if made once).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::config::LearningCfg;
+use crate::file_tail::{News, Tail};
 
 mod words;
 
@@ -155,13 +154,11 @@ struct Record {
 
 /// A file of fewer lines is not compacted.
 const COMPACT_FLOOR: usize = 500;
-/// The first bytes of the file kept to tell a compacted file from the one
-/// read before (`sync`).
-const HEAD: usize = 64;
 
 struct Entry {
     /// Times this choice was made; 0 once the opposite choice cancelled it.
     count: u32,
+    last: usize,
     /// The reading and the chosen sentence as they are, for a list of the
     /// same reading that lacks it (`with_learned_forms`).
     reading_text: String,
@@ -179,6 +176,8 @@ struct WordEntry {
     word: words::Word,
 }
 
+const SAME_READING: usize = 5;
+
 /// A learned choice, by index.
 enum Learned {
     Sentence(usize),
@@ -191,21 +190,17 @@ pub struct Learning {
     threshold: f32,
     /// Whether word-level choices apply (`LearningCfg::words`).
     use_words: bool,
-    /// Bytes of the file already applied.
-    offset: u64,
-    /// Its time of change when last read: a compaction by another process
-    /// may leave it as long as it was.
-    stamp: Option<std::time::SystemTime>,
-    /// Its first bytes (up to `HEAD`) and lines, as read.
-    head: Vec<u8>,
+    tail: Tail,
     lines: usize,
     entries: Vec<Entry>,
     by_key: HashMap<(String, String, String), usize>,
+    choices: usize,
     /// Reading bigram -> entries whose reading has it.
     postings: HashMap<u64, Vec<usize>>,
     words: Vec<WordEntry>,
     word_key: HashMap<words::Word, usize>,
     loaded: bool,
+    appends: crate::private_file::Appender,
 }
 
 impl Learning {
@@ -221,22 +216,35 @@ impl Learning {
     /// The learning stored at `path` (which need not exist yet), the file
     /// compacted when it is due (the module docs).
     pub fn at(path: PathBuf, cfg: &LearningCfg) -> Self {
+        let tail = Tail::of(path.clone());
         Self {
             path,
             strength: cfg.strength,
             threshold: cfg.similarity_threshold,
             use_words: cfg.words,
-            offset: 0,
-            stamp: None,
-            head: Vec::new(),
+            tail,
             lines: 0,
             entries: Vec::new(),
             by_key: HashMap::new(),
+            choices: 0,
             postings: HashMap::new(),
             words: Vec::new(),
             word_key: HashMap::new(),
             loaded: false,
+            appends: Default::default(),
         }
+    }
+
+    pub fn open_again(before: Option<Self>, cfg: &LearningCfg) -> Option<Self> {
+        let new = Self::open(cfg)?;
+        Some(before.filter(|b| b.reads_as(&new)).unwrap_or(new))
+    }
+
+    fn reads_as(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.strength == other.strength
+            && self.threshold == other.threshold
+            && self.use_words == other.use_words
     }
 
     pub fn path(&self) -> &Path {
@@ -245,7 +253,7 @@ impl Learning {
 
     /// Number of choices in effect.
     pub fn len(&mut self) -> usize {
-        self.sync();
+        self.sync_whole();
         self.entries.iter().filter(|e| e.count > 0).count()
     }
 
@@ -254,9 +262,6 @@ impl Learning {
     }
 
     fn reset(&mut self) {
-        self.offset = 0;
-        self.stamp = None;
-        self.head.clear();
         self.lines = 0;
         self.entries.clear();
         self.by_key.clear();
@@ -269,8 +274,22 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
-        self.read_log();
-        if !self.loaded {
+        if self.appends.settle() {
+            self.tail.soon();
+        }
+        let news = self.tail.news();
+        self.take(news);
+    }
+
+    fn sync_whole(&mut self) {
+        self.appends.settle();
+        let news = self.tail.all_news();
+        self.take(news);
+    }
+
+    fn take(&mut self, news: Option<News>) {
+        self.apply_news(news);
+        if !self.loaded && self.tail.known() {
             self.loaded = true;
             let live = self.entries.iter().filter(|e| e.count > 0).count()
                 + self.words.iter().filter(|w| w.count > 0).count()
@@ -285,65 +304,30 @@ impl Learning {
     fn load(path: PathBuf, cfg: &LearningCfg) -> Self {
         let mut l = Self::at(path, cfg);
         l.loaded = true;
-        l.read_log();
+        l.sync_whole();
         l
     }
 
-    fn read_log(&mut self) {
-        let (len, stamp) = match std::fs::metadata(&self.path) {
-            Ok(m) => (m.len(), m.modified().ok()),
-            Err(_) => {
-                self.reset();
-                return;
-            }
+    fn apply_news(&mut self, news: Option<News>) {
+        let Some(news) = news else {
+            return;
         };
-        if len < self.offset {
+        if news.anew {
             self.reset();
         }
-        if len == self.offset && stamp == self.stamp {
-            return;
-        }
-        let Ok(mut f) = File::open(&self.path) else {
-            return;
-        };
-        if self.offset > 0 {
-            let mut head = vec![0; self.head.len()];
-            if f.read_exact(&mut head).is_err() || head != self.head {
-                self.reset();
-            }
-        }
-        self.stamp = stamp;
-        let mut buf = Vec::new();
-        let read = f
-            .seek(SeekFrom::Start(self.offset))
-            .and_then(|_| f.read_to_end(&mut buf));
-        if read.is_err() {
-            return;
-        }
-        // Only whole lines: another process may be mid-append.
-        let Some(end) = buf.iter().rposition(|&b| b == b'\n') else {
-            return;
-        };
-        if self.offset == 0 {
-            self.head = buf[..(end + 1).min(HEAD)].to_vec();
-        }
-        for line in buf[..end].split(|&b| b == b'\n') {
-            if line.is_empty() {
-                continue;
-            }
+        for line in news.lines() {
             self.lines += 1;
             if let Ok(rec) = serde_json::from_slice::<Record>(line) {
                 self.apply(rec);
             }
         }
-        self.offset += end as u64 + 1;
     }
 
     /// Write what is in effect as a compacted file (the module docs) and
     /// move it over the log; false when the log changed meanwhile (another
     /// process appended a line) and was left as it is.
     fn compact(&mut self) -> std::io::Result<bool> {
-        if std::fs::metadata(&self.path)?.len() != self.offset {
+        if std::fs::metadata(&self.path)?.len() != self.tail.offset() {
             // a line being appended
             return Ok(false);
         }
@@ -362,7 +346,7 @@ impl Learning {
         })?;
         let mut keys: Vec<(&(String, String, String), usize)> =
             self.by_key.iter().map(|(k, &i)| (k, i)).collect();
-        keys.sort_unstable_by_key(|&(_, i)| i);
+        keys.sort_unstable_by_key(|&(_, i)| self.entries[i].last);
         let count = |n: u32| (n > 1).then_some(n);
         for ((reading, chosen, rejected), i) in keys {
             let n = self.entries[i].count;
@@ -388,7 +372,7 @@ impl Learning {
         // after the file is replaced, or before the check that finds it
         // (and is compacted another time); with the lock held elsewhere,
         // another time too
-        let offset = self.offset;
+        let offset = self.tail.offset();
         let path = self.path.clone();
         let moved = crate::private_file::try_locked(&self.path, || {
             if std::fs::metadata(&path)?.len() != offset {
@@ -398,7 +382,8 @@ impl Learning {
         })?;
         if moved == Some(true) {
             self.reset();
-            self.sync();
+            self.tail.restart();
+            self.sync_whole();
             return Ok(true);
         }
         Ok(false)
@@ -441,12 +426,7 @@ impl Learning {
 
     /// Apply a word choice made `n` times.
     fn apply_word(&mut self, w: words::Word, n: u32) {
-        let opposite = words::Word {
-            chosen: w.rejected.clone(),
-            rejected: w.chosen.clone(),
-            ..w.clone()
-        };
-        if let Some(&i) = self.word_key.get(&opposite) {
+        if let Some(&i) = self.word_key.get(&words::opposite(&w)) {
             self.words[i].count = 0;
         }
         if let Some(&i) = self.word_key.get(&w) {
@@ -467,8 +447,10 @@ impl Learning {
         let key = (r.reading, r.chosen, r.rejected);
         if let Some(&i) = self.by_key.get(&key) {
             self.entries[i].count = self.entries[i].count.saturating_add(n);
+            self.entries[i].last = self.next_choice();
             return;
         }
+        let last = self.next_choice();
         let reading = bigrams(&key.0);
         let chosen = bigrams(&key.1);
         let rejected = bigrams(&key.2);
@@ -479,6 +461,7 @@ impl Learning {
         }
         self.entries.push(Entry {
             count: n,
+            last,
             reading_text: key.0.clone(),
             chosen_text: key.1.clone(),
             reading,
@@ -487,6 +470,11 @@ impl Learning {
             span,
         });
         self.by_key.insert(key, id);
+    }
+
+    fn next_choice(&mut self) -> usize {
+        self.choices += 1;
+        self.choices
     }
 
     /// The choices in effect that put `surface` up for `reading`: the
@@ -535,7 +523,8 @@ impl Learning {
     /// Forget what was learned to put `surface` up for `reading`; false
     /// when nothing was.
     pub fn forget(&mut self, reading: &str, surface: &str) -> std::io::Result<bool> {
-        self.sync();
+        self.appends.settle_all();
+        self.sync_whole();
         if reading.is_empty() || surface.is_empty() || self.learned(reading, surface).is_empty() {
             return Ok(false);
         }
@@ -553,33 +542,62 @@ impl Learning {
     /// was shown first; not a choice of what looks like a number, a key or
     /// an address to keep from the log (`privacy`).
     pub fn record(&mut self, reading: &str, chosen: &str, rejected: &str) -> std::io::Result<()> {
+        self.record_with(reading, chosen, rejected, None)
+    }
+
+    pub fn record_with(
+        &mut self,
+        reading: &str,
+        chosen: &str,
+        rejected: &str,
+        lexicon: Option<&crate::lexicon::Lexicon>,
+    ) -> std::io::Result<()> {
         if reading.is_empty() || chosen.is_empty() || chosen == rejected {
             return Ok(());
         }
         if [reading, chosen, rejected]
             .iter()
-            .any(|t| crate::privacy::is_sensitive(t))
+            .any(|t| crate::privacy::holds_secret(t))
         {
             return Ok(());
         }
-        self.append(&Record {
+        let mut lines = Self::line_of(&Record {
             reading: reading.to_string(),
             chosen: chosen.to_string(),
             rejected: rejected.to_string(),
             ..Record::default()
-        })
+        })?;
+        if let Some(lexicon) = lexicon {
+            for w in words::derive(reading, chosen, rejected) {
+                if let Some(word) = words::narrower(&w, lexicon) {
+                    lines.extend(Self::line_of(&Record {
+                        word: Some(word),
+                        ..Record::default()
+                    })?);
+                }
+            }
+        }
+        self.appends.send(&self.path, lines);
+        #[cfg(test)]
+        self.appends.settle_all();
+        Ok(())
+    }
+
+    fn line_of(record: &Record) -> std::io::Result<Vec<u8>> {
+        let mut line = serde_json::to_vec(record)?;
+        line.push(b'\n');
+        Ok(line)
     }
 
     fn append(&mut self, record: &Record) -> std::io::Result<()> {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut line = serde_json::to_vec(record)?;
-        line.push(b'\n');
+        let line = Self::line_of(record)?;
         // One append-mode write per line keeps lines from different
         // processes whole; the lock keeps them out of a compaction's way.
         crate::private_file::append_locked(&self.path, &line)?;
-        self.sync();
+        self.sync_whole();
         Ok(())
     }
 
@@ -607,12 +625,26 @@ impl Learning {
             return candidates;
         }
         let reading_chars: Vec<char> = reading.chars().collect();
+        let top: Vec<char> = candidates[0].chars().collect();
+        let top_ranges = crate::reading_align::align(&top, &reading_chars);
+        let in_question = |w: &words::Word, p: usize| {
+            let Some(ranges) = top_ranges.as_deref() else {
+                return true;
+            };
+            let e = p + w.span.chars().count();
+            words::both_sides(w, &reading_chars, p)
+                || match words::form_at(&top, ranges, p, e) {
+                    Some(f) => f == w.chosen || f != w.span,
+                    None => words::writes(&top, Some(ranges), p, e, &w.rejected),
+                }
+        };
         let word_hits: Vec<(&WordEntry, Vec<usize>)> = self
             .words
             .iter()
             .filter(|w| self.use_words && w.count > 0)
             .filter_map(|w| {
-                let places = words::places(&w.word, &reading_chars);
+                let mut places = words::places(&w.word, &reading_chars);
+                places.retain(|&p| in_question(&w.word, p));
                 (!places.is_empty()).then_some((w, places))
             })
             .collect();
@@ -639,7 +671,21 @@ impl Learning {
             .filter(|e| e.reading_text == reading)
             .map(|e| e.chosen_text.as_str())
             .collect();
-        let candidates = with_learned_forms(&reading_chars, candidates, &exact, &word_hits, fits);
+        let latest = hits
+            .iter()
+            .map(|&(i, _)| &self.entries[i])
+            .filter(|e| e.reading_text == reading)
+            .max_by_key(|e| e.last)
+            .filter(|_| self.strength > 0.0)
+            .filter(|_| reading_chars.len() >= SAME_READING || reading.is_ascii())
+            .map(|e| e.chosen_text.as_str());
+        let mut candidates =
+            with_learned_forms(&reading_chars, candidates, &exact, &word_hits, fits);
+        if let Some(at) = latest.and_then(|l| candidates.iter().position(|c| c == l)) {
+            let chosen = candidates.remove(at);
+            candidates.insert(0, chosen);
+            return candidates;
+        }
         let word_bonus = word_bonuses(&reading_chars, &candidates, &word_hits);
         let n = candidates.len() as f32;
         let learned: Vec<f32> = candidates
@@ -659,12 +705,29 @@ impl Learning {
             })
             .collect();
         let score = |rank: usize| -(rank as f32) / n + self.strength * SCALE * learned[rank];
+        let counted = |s: &str| s.chars().any(crate::postprocess::numeral);
+        let numerals_chosen = word_hits.iter().any(|(w, _)| counted(&w.word.chosen))
+            || hits
+                .iter()
+                .any(|&(i, _)| counted(&self.entries[i].chosen_text));
         // First index of the highest score: ties keep the engine's order. Only
         // a candidate the choices favour moves: the rejected form's penalty
         // alone is no reason to put up what lies below it (赤い神を刻む over
         // 赤い髪を刻む once 紙 was chosen over 髪).
+        let chosen: Vec<&str> = hits
+            .iter()
+            .map(|&(i, _)| self.entries[i].chosen_text.as_str())
+            .chain(word_hits.iter().map(|(w, _)| w.word.chosen.as_str()))
+            .collect();
         let best = (1..learned.len())
             .filter(|&i| learned[i] > 0.0)
+            .filter(|&i| words::writes_only(&candidates[0], &candidates[i], &chosen))
+            .filter(|&i| {
+                exact.contains(&candidates[i].as_str())
+                    || !words::counts_for_kana(&candidates[0], &candidates[i])
+                        && (numerals_chosen
+                            || !words::turns_to_a_numeral(&candidates[0], &candidates[i]))
+            })
             .fold(0, |b, i| if score(i) > score(b) { i } else { b });
         let mut candidates = candidates;
         if best > 0 {
@@ -717,7 +780,9 @@ fn with_learned_forms(
                     places
                         .iter()
                         .filter(move |&&p| {
-                            words::form_at(s, ranges, p, p + n).is_some_and(|f| f != w.word.chosen)
+                            words::form_at(s, ranges, p, p + n).is_some_and(|f| {
+                                f != w.word.chosen && !words::counts_for_kana(&f, &w.word.chosen)
+                            })
                         })
                         .map(move |&p| (p, p + n, w.word.chosen.as_str()))
                 })
@@ -840,6 +905,28 @@ mod tests {
     }
 
     #[test]
+    fn opened_again_as_it_was_it_is_not_read_again() {
+        let cfg = LearningCfg::default();
+        let Some(mut read) = Learning::open(&cfg) else {
+            return;
+        };
+        read.lines = 7;
+        let kept = Learning::open_again(Some(read), &cfg).unwrap();
+        assert_eq!(kept.lines, 7);
+        let stronger = LearningCfg {
+            strength: 2.0,
+            ..cfg.clone()
+        };
+        let new = Learning::open_again(Some(kept), &stronger).unwrap();
+        assert_eq!((new.lines, new.strength), (0, 2.0));
+        let off = LearningCfg {
+            enabled: false,
+            ..cfg
+        };
+        assert!(Learning::open_again(Some(new), &off).is_none());
+    }
+
+    #[test]
     fn cosine_of_bigrams() {
         let a = bigrams("きしゃにれんらく");
         assert!((cosine(&a, &a) - 1.0).abs() < 1e-5);
@@ -909,6 +996,17 @@ mod tests {
     }
 
     #[test]
+    fn a_similar_choice_brings_in_no_kanji_it_did_not_choose() {
+        let t = TempFile::new("no-other-kanji");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("はなに", "はなに", "は何に").unwrap();
+        let cands = list(&["は何をする？", "葉なにをする？"]);
+        assert_eq!(l.rerank("はなにをする？", cands.clone()), cands);
+        l.record("はなに", "葉なに", "は何に").unwrap();
+        assert_eq!(l.rerank("はなにをする？", cands)[0], "葉なにをする？");
+    }
+
+    #[test]
     fn similar_reading_gets_the_choice_unrelated_does_not() {
         let t = TempFile::new("similar");
         let mut l = Learning::at(t.0.clone(), &cfg());
@@ -921,6 +1019,41 @@ mod tests {
         assert_eq!(got[0], "貴社に連絡します");
         let other = list(&["天気", "転機"]);
         assert_eq!(l.rerank("てんき", other.clone()), other);
+    }
+
+    #[test]
+    fn a_number_chosen_for_one_reading_is_no_particle_of_another() {
+        let t = TempFile::new("ni");
+        let strong = LearningCfg {
+            strength: 0.9,
+            similarity_threshold: 0.65,
+            ..cfg()
+        };
+        let mut l = Learning::at(t.0.clone(), &strong);
+        for _ in 0..3 {
+            l.record("もんだいのに", "問題の2", "問題の二").unwrap();
+            l.record("かいぎはにじから", "会議は2時から", "会議は二時から")
+                .unwrap();
+        }
+        for kept in [
+            list(&["問題に", "問題2", "もんだいに", "モンダイニ", "門第に"]),
+            list(&["問題に", "問題二", "問題2", "もんだいに", "モンダイニ"]),
+        ] {
+            assert_eq!(l.rerank("もんだいに", kept.clone()), kept);
+        }
+        let moved = list(&["問題に行く", "問題2いく", "問題2行く"]);
+        assert_eq!(l.rerank("もんだいにいく", moved.clone()), moved);
+        assert_eq!(
+            l.rerank("もんだいのに", list(&["問題の二", "問題のに", "問題の2"]))[0],
+            "問題の2"
+        );
+        assert_eq!(
+            l.rerank(
+                "かいぎはにじからです",
+                list(&["会議は二時からです", "会議は2時からです"])
+            )[0],
+            "会議は2時からです"
+        );
     }
 
     #[test]
@@ -983,6 +1116,127 @@ mod tests {
     }
 
     #[test]
+    fn a_word_shown_in_kana_takes_a_kanji_between_the_same_kana_only() {
+        let t = TempFile::new("kana-shown");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("せっしょんないの", "セッション内の", "セッションないの")
+            .unwrap();
+        let kept = list(&[
+            "最低限しかないので",
+            "最低限しか無いので",
+            "サイテイゲンシカナイノデ",
+        ]);
+        assert_eq!(l.rerank("さいていげんしかないので", kept.clone()), kept);
+        let kept = list(&["まだできてない能力", "まだ出来てない能力"]);
+        assert_eq!(l.rerank("まだできてないのうりょく", kept.clone()), kept);
+        let got = l.rerank(
+            "せっしょんないの",
+            list(&["セッションないの", "セッション無いの", "せっしょんないの"]),
+        );
+        assert_eq!(got[0], "セッション内の");
+
+        l.record(
+            "べつにやってももんだいない",
+            "別にヤッても問題ない",
+            "別にやっても問題ない",
+        )
+        .unwrap();
+        let kept = list(&["どうやっても無理", "同やっても無理", "どうヤッても無理"]);
+        assert_eq!(l.rerank("どうやってもむり", kept.clone()), kept);
+
+        l.record("ように", "様に", "用に").unwrap();
+        let kept = list(&["動くようにする", "動く用にする", "動く様にする"]);
+        assert_eq!(l.rerank("うごくようにする", kept.clone()), kept);
+    }
+
+    #[test]
+    fn a_word_inside_a_compound_is_learned_as_a_word_of_its_own() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "形式\tけいしき\t9.0\tnoun\n型式\tけいしき\t11.0\tnoun\n証明\tしょうめい\t9.0\tnoun\n\
+             形\tけい\t12.0\tnoun\n型\tけい\t12.0\tnoun\n式\tしき\t12.0\tnoun\n\
+             証\tしょう\t12.0\tnoun\n明\tめい\t12.0\tnoun\n\
+             耐\tたい\t12.0\tnoun\n障\tしょう\t12.0\tnoun\n害\tがい\t12.0\tnoun\n性\tせい\t12.0\tnoun\n\
+             耐障害\tたいしょうがい\t12.0\tnoun\n入\tい\t12.0\tnoun\n",
+        );
+        let t = TempFile::new("inside");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let later = "ならけいしきしょうひん";
+        let shown = list(&["なら型式商品", "なら形式商品"]);
+        l.record(
+            "けいしきしょうめいいれるか",
+            "形式証明入れるか",
+            "型式証明入れるか",
+        )
+        .unwrap();
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+        l.record_with(
+            "けいしきしょうめいいれるか",
+            "形式証明入れるか",
+            "型式証明入れるか",
+            Some(&lex),
+        )
+        .unwrap();
+        assert_eq!(l.rerank(later, shown.clone())[0], "なら形式商品");
+        let mut again = Learning::at(t.0.clone(), &cfg());
+        assert_eq!(again.rerank(later, shown.clone())[0], "なら形式商品");
+        assert!(l.forget(later, "なら形式商品").unwrap());
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+
+        let choose = |l: &mut Learning, chosen: &str, rejected: &str| {
+            l.record_with("けいしきしょうめい", chosen, rejected, Some(&lex))
+                .unwrap()
+        };
+        choose(&mut l, "形式証明", "型式証明");
+        assert_eq!(l.rerank(later, shown.clone())[0], "なら形式商品");
+        choose(&mut l, "型式証明", "形式証明");
+        assert_eq!(l.rerank(later, shown.clone()), shown);
+
+        l.record_with(
+            "たいしょうがいせいしかない",
+            "耐障害性しかない",
+            "対象外性しかない",
+            Some(&lex),
+        )
+        .unwrap();
+        let shown = list(&["完全に対象外", "完全に耐障害"]);
+        assert_eq!(l.rerank("かんぜんにたいしょうがい", shown.clone()), shown);
+    }
+
+    #[test]
+    fn a_verb_stem_is_written_before_its_own_ending_only() {
+        let t = TempFile::new("stem");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("におくれるように", "に送れるように", "に遅れるように")
+            .unwrap();
+        l.record("がかえる", "が帰る", "が変える").unwrap();
+        for (reading, kept) in [
+            ("におくだけで", list(&["に置くだけで", "に措くだけで"])),
+            (
+                "いれかえるために",
+                list(&["入れ替えるために", "入れ換えるために"]),
+            ),
+            ("かえるとなると", list(&["変えるとなると", "帰るとなると"])),
+        ] {
+            assert_eq!(l.rerank(reading, kept.clone()), kept);
+        }
+        l.record("すすめて", "進めて", "勧めて").unwrap();
+        let got = l.rerank(
+            "をすすめてくれ",
+            list(&["を勧めてくれ", "を進めてくれ", "を薦めてくれ"]),
+        );
+        assert_eq!(got[0], "を進めてくれ");
+    }
+
+    #[test]
+    fn a_kana_is_not_made_a_number_by_a_choice_without_one() {
+        let t = TempFile::new("no-number");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("はなに", "はなに", "は何に").unwrap();
+        let shown = list(&["は何をする", "はなにをする", "はな2をする", "花にをする"]);
+        assert_eq!(l.rerank("はなにをする", shown.clone())[0], "は何をする");
+    }
+
+    #[test]
     fn a_word_chosen_in_kana_does_not_turn_a_sentence_into_kana() {
         // までは over 迄は learns まで over 迄 before は, which recurs in
         // いまでは; the reading itself writes まで there, 今では does not.
@@ -1034,6 +1288,59 @@ mod tests {
             got,
             list(&["紙を切ってから神", "髪を切ってから神", "髪を切ってから紙"])
         );
+    }
+
+    #[test]
+    fn the_latest_choice_for_the_same_reading_comes_first() {
+        let t = TempFile::new("latest");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let reading = "じょうりゅうのこうしん";
+        let shown = list(&[
+            "蒸留の更新",
+            "上流の交信",
+            "じょうりゅうのこうしん",
+            "上流の更新",
+        ]);
+        for _ in 0..3 {
+            l.record(
+                "じょうりゅうはまだしない",
+                "蒸留はまだしない",
+                "上流はまだしない",
+            )
+            .unwrap();
+            l.record("じょうりゅうすると", "蒸留すると", "上流すると")
+                .unwrap();
+        }
+        l.record(reading, "上流の更新", "蒸留の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        l.record(reading, "上流の交信", "上流の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の交信");
+        l.record(reading, "上流の更新", "蒸留の更新").unwrap();
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        assert!(l.compact().unwrap());
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の更新");
+        assert!(l.forget(reading, "上流の更新").unwrap());
+        assert_eq!(l.rerank(reading, shown.clone())[0], "上流の交信");
+
+        let mut off = Learning::at(
+            t.0.clone(),
+            &LearningCfg {
+                strength: 0.0,
+                ..cfg()
+            },
+        );
+        assert_eq!(off.rerank(reading, shown.clone())[0], shown[0]);
+    }
+
+    #[test]
+    fn a_word_in_letters_comes_as_last_written_however_short_or_low() {
+        let t = TempFile::new("letters");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let shown = list(&["api ", "アピ", "api", "亜日", "あぴ", "API", "Api"]);
+        l.record("api", "API", "api ").unwrap();
+        assert_eq!(l.rerank("api", shown.clone())[0], "API");
+        l.record("api", "api", "API").unwrap();
+        assert_eq!(l.rerank("api", shown.clone())[0], "api");
     }
 
     #[test]
@@ -1125,6 +1432,23 @@ mod tests {
         );
         // where it applies, it goes
         assert!(l.forget("かさのしたで", "傘の下で").unwrap());
+    }
+
+    #[test]
+    fn a_choice_still_being_written_is_in_effect_for_the_next_list_and_forgotten_after() {
+        let t = TempFile::new("queued");
+        std::fs::create_dir_all(t.0.parent().unwrap()).unwrap();
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let held = crate::private_file::try_locked(&t.0, || {
+            l.appends
+                .send(&t.0, line("かんじ", "感じ", "漢字").into_bytes());
+            Ok(t.0.exists())
+        });
+        assert_eq!(held.unwrap(), Some(false));
+        let shown = list(&["漢字", "感じ"]);
+        assert_eq!(l.rerank("かんじ", shown.clone())[0], "感じ");
+        assert!(l.forget("かんじ", "感じ").unwrap());
+        assert_eq!(l.rerank("かんじ", shown)[0], "漢字");
     }
 
     #[test]
@@ -1255,8 +1579,8 @@ mod tests {
         let mut l = Learning::at(t.0.clone(), &cfg());
         l.len();
         assert_eq!(in_effect(&l), before);
-        assert!(std::fs::metadata(&t.0).unwrap().len() > short.offset);
-        assert!(std::fs::metadata(&t.0).unwrap().len() < long.offset);
+        assert!(std::fs::metadata(&t.0).unwrap().len() > short.tail.offset());
+        assert!(std::fs::metadata(&t.0).unwrap().len() < long.tail.offset());
         short.sync();
         long.sync();
         assert_eq!(in_effect(&short), before);
