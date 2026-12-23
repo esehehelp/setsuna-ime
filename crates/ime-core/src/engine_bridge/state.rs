@@ -301,7 +301,7 @@ pub(super) struct LivePick {
     pub(super) held: bool,
 }
 
-pub(super) const STEADY_WITHIN: f32 = 3.0;
+pub(super) const STEADY_WITHIN: f32 = 1.5;
 
 pub(super) const N_DONE_AFTER: Duration = Duration::from_millis(300);
 
