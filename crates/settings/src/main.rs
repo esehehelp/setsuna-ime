@@ -143,6 +143,39 @@ fn show_open_window() {
     eprintln!("the settings window is open already");
 }
 
+#[derive(Default)]
+struct Close {
+    unsaved: bool,
+    asking: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Told {
+    Stay,
+    Leave,
+}
+
+impl Close {
+    fn told(&mut self, message: &Value) -> Option<Told> {
+        match message["type"].as_str()? {
+            "unsaved" => {
+                self.unsaved = message["unsaved"] == true;
+                Some(Told::Stay)
+            }
+            "stay" => {
+                self.asking = false;
+                Some(Told::Stay)
+            }
+            "close" => Some(Told::Leave),
+            _ => None,
+        }
+    }
+
+    fn asked(&mut self) -> bool {
+        !self.unsaved || std::mem::replace(&mut self.asking, true)
+    }
+}
+
 fn main() -> wry::Result<()> {
     // held until the process ends: the event loop below never returns
     let Some(instance) = first_instance() else {
@@ -217,23 +250,32 @@ fn main() -> wry::Result<()> {
 
     let mut page = Page::load();
     let mut rewriter = rewriter::Rewriter::new(event_loop.create_proxy());
+    let mut close = Close::default();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let mut leave = false;
         let reply = match event {
             Event::UserEvent(UserEvent::Ipc(message)) => {
                 let message: Value = serde_json::from_str(&message).unwrap_or(Value::Null);
-                match page.handle(&message) {
-                    Some(mut reply) => {
-                        if reply["type"] == "state" {
-                            reply["default_instructions"] =
-                                json!(setsuna_rewrite::DEFAULT_INSTRUCTIONS);
+                match close.told(&message) {
+                    Some(Told::Leave) => {
+                        leave = true;
+                        None
+                    }
+                    Some(Told::Stay) => None,
+                    None => match page.handle(&message) {
+                        Some(mut reply) => {
+                            if reply["type"] == "state" {
+                                reply["default_instructions"] =
+                                    json!(setsuna_rewrite::DEFAULT_INSTRUCTIONS);
+                            }
+                            Some(reply)
                         }
-                        Some(reply)
-                    }
-                    None => {
-                        let action = message["type"].as_str().unwrap_or_default();
-                        rewriter.handle(action, &message)
-                    }
+                        None => {
+                            let action = message["type"].as_str().unwrap_or_default();
+                            rewriter.handle(action, &message)
+                        }
+                    },
                 }
             }
             Event::UserEvent(UserEvent::Reply(reply)) if reply["type"] == "rewriter_refresh" => {
@@ -249,17 +291,46 @@ fn main() -> wry::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                #[cfg(target_os = "linux")]
-                if instance.is_some() {
-                    raise::forget();
-                }
-                *control_flow = ControlFlow::Exit;
-                None
+                leave = close.asked();
+                (!leave).then(|| json!({ "type": "closing" }))
             }
             _ => None,
         };
+        if leave {
+            #[cfg(target_os = "linux")]
+            if instance.is_some() {
+                raise::forget();
+            }
+            *control_flow = ControlFlow::Exit;
+            return;
+        }
         if let Some(reply) = reply {
             let _ = webview.evaluate_script(&format!("setsuna.receive({reply})"));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsaved_edits_are_asked_about_once_before_the_window_closes() {
+        let mut close = Close::default();
+        assert!(close.asked());
+        let unsaved = |yes: bool| json!({ "type": "unsaved", "unsaved": yes });
+        assert_eq!(close.told(&unsaved(true)), Some(Told::Stay));
+        assert!(!close.asked());
+        assert!(close.asked());
+        let mut close = Close::default();
+        close.told(&unsaved(true));
+        assert!(!close.asked());
+        assert_eq!(close.told(&json!({ "type": "stay" })), Some(Told::Stay));
+        assert!(!close.asked());
+        assert_eq!(close.told(&json!({ "type": "close" })), Some(Told::Leave));
+        close.told(&unsaved(false));
+        assert!(close.asked());
+        assert_eq!(close.told(&json!({ "type": "save" })), None);
+        assert_eq!(close.told(&Value::Null), None);
+    }
 }

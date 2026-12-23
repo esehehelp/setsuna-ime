@@ -996,6 +996,18 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
   </div>
 </div>
 
+<div class="modal" id="close_notice" hidden>
+  <div class="box">
+    <h3>保存していない変更があります</h3>
+    <p>このまま閉じると、変更は失われます。</p>
+    <div class="actions">
+      <button id="close_stay">編集に戻る</button>
+      <button id="close_discard">保存せずに閉じる</button>
+      <button class="primary" id="close_save">保存して閉じる</button>
+    </div>
+  </div>
+</div>
+
 <div class="bar">
   <div class="inner">
     <div class="status" id="status"></div>
@@ -1056,6 +1068,8 @@ let hasHistory = false;
 let dict = [];
 let dictEdited = false;
 let awaited = 0;
+let toldUnsaved = false;
+let closing = false;
 const DICT_SHOWN = 300;
 const DICT_POS = ["名詞", "固有名詞", "人名", "地名", "組織", "短縮よみ", "抑制単語"];
 let hidden = [];
@@ -1602,6 +1616,30 @@ function changed() {
   const dirty = configDirty() || keyboardDirty();
   $("save").disabled = !(dirty && canSave || dictEdited);
   $("revert").disabled = !(dirty || dictEdited);
+  if (!ANDROID && toldUnsaved !== unsaved()) {
+    toldUnsaved = unsaved();
+    send({ type: "unsaved", unsaved: toldUnsaved });
+  }
+}
+
+function unsaved() {
+  return cfg !== null && (configDirty() || keyboardDirty() || dictEdited);
+}
+
+function askToClose() {
+  if (!unsaved()) {
+    send({ type: "close" });
+    return;
+  }
+  $("close_save").disabled = $("save").disabled;
+  $("close_notice").hidden = false;
+  $($("close_save").disabled ? "close_stay" : "close_save").focus();
+}
+
+function closeOnceSaved() {
+  if (!closing || awaited > 0) return;
+  closing = false;
+  if (!unsaved()) send({ type: "close" });
 }
 
 $("punctuation").addEventListener("change", (e) => { cfg.frontend.punctuation = e.target.value; changed(); });
@@ -1797,7 +1835,22 @@ $("revert").addEventListener("click", () => {
   render();
   $("status").textContent = "";
 });
+$("close_stay").addEventListener("click", () => {
+  $("close_notice").hidden = true;
+  send({ type: "stay" });
+});
+$("close_discard").addEventListener("click", () => send({ type: "close" }));
+$("close_save").addEventListener("click", () => {
+  $("close_notice").hidden = true;
+  send({ type: "stay" });
+  closing = true;
+  $("save").click();
+});
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("close_notice").hidden) {
+    $("close_stay").click();
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && e.key === "s") {
     e.preventDefault();
     if (!$("save").disabled) $("save").click();
@@ -1839,6 +1892,14 @@ $("app_get_dicts").addEventListener("click", () => startDownload("dictionaries")
 
 window.setsuna = {
   receive(msg) {
+    if (msg.type === "closing") {
+      askToClose();
+      return;
+    }
+    this.take(msg);
+    closeOnceSaved();
+  },
+  take(msg) {
     if (msg.status !== undefined && msg.status !== null) {
       const before = awaited > 0 ? $("status").textContent : "";
       $("status").textContent = before ? `${before} ${msg.status}` : msg.status;
