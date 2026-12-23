@@ -10,6 +10,7 @@ pub mod edit_session;
 pub mod key_event_sink;
 pub mod mode;
 pub mod mode_popup;
+pub(crate) mod paste;
 #[cfg(test)]
 mod store_tests;
 pub mod text_input_processor;

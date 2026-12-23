@@ -33,6 +33,7 @@ use crate::globals::{
 use crate::keymap::{OnOff, OnOffKeys, TranslateKeys};
 use crate::tsf::mode::{self, ModeItem, ModeState};
 use crate::tsf::mode_popup::ModePopup;
+use crate::tsf::paste::TIMER_PASTE;
 use crate::ui::gdi_window::GdiCandidateUi;
 use setsuna_core::child_daemon;
 use setsuna_core::config::{AppCfg, Config};
@@ -320,12 +321,12 @@ unsafe extern "system" fn notify_wnd_proc(
             | WM_APP_CANDIDATE_CLICK
             | WM_APP_CANDIDATE_PIN
             | WM_APP_FIELD
-    ) || (msg == WM_TIMER && wparam.0 == TIMER_DEFERRED);
+    ) || (msg == WM_TIMER && matches!(wparam.0, TIMER_DEFERRED | TIMER_PASTE));
     if !ours {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
     if msg == WM_TIMER {
-        let _ = KillTimer(hwnd, TIMER_DEFERRED);
+        let _ = KillTimer(hwnd, wparam.0);
     }
     let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SetsunaTextService_Impl;
     if ptr.is_null() {
@@ -345,6 +346,7 @@ unsafe extern "system" fn notify_wnd_proc(
             ));
             on_async_done(svc);
         }
+        WM_TIMER if wparam.0 == TIMER_PASTE => crate::tsf::paste::send_waiting(),
         WM_TIMER => on_deferred_deadline(svc),
         WM_APP_TOGGLE => {
             let _ = svc.toggle_enabled(None);

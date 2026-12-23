@@ -146,7 +146,9 @@ impl SetsunaTextService_Impl {
             return Ok(BOOL::from(outcome.consumed));
         }
 
-        self.commit_before_a_paste(pic, vk);
+        if let Some(context) = pic.filter(|_| self.pastes_while_typing(pic, vk)) {
+            return Ok(BOOL::from(self.commit_before_a_paste(context, vk)));
+        }
 
         if pic.is_some() && !self.inner.borrow().enabled {
             self.note_typed_while_off(vk);
@@ -272,7 +274,9 @@ impl SetsunaTextService_Impl {
         if self.ctrl_conversion(vk).is_some() || self.ctrl_forget(vk) {
             return true;
         }
-        self.commit_before_a_paste(pic, vk);
+        if self.pastes_while_typing(pic, vk) {
+            return true;
+        }
         // Ctrl/Alt/Win never consumed — preserves Ctrl+C, Alt+Tab, Win shortcuts.
         if ctrl_down() || alt_down() || win_down() {
             return false;
@@ -301,32 +305,34 @@ impl SetsunaTextService_Impl {
         !(starts && pic.is_some_and(|c| takes_no_text(c) || field_at_caret(c, client_id).secret))
     }
 
-    fn commit_before_a_paste(&self, pic: Option<&ITfContext>, vk: u32) {
-        let mods = Mods {
-            ctrl: ctrl_down(),
-            shift: shift_down(),
-            alt: alt_down(),
-            win: win_down(),
-        };
-        let Some(context) = pic.filter(|_| pastes(vk, mods)) else {
-            return;
-        };
-        let outcome = {
+    fn pastes_while_typing(&self, pic: Option<&ITfContext>, vk: u32) -> bool {
+        pic.is_some()
+            && pastes(vk, mods_down())
+            && self
+                .inner
+                .try_borrow()
+                .is_ok_and(|i| i.enabled && i.engine.is_active())
+    }
+
+    fn commit_before_a_paste(&self, context: &ITfContext, vk: u32) -> bool {
+        let (outcome, hwnd) = {
             let Ok(mut inner) = self.inner.try_borrow_mut() else {
-                return;
+                return false;
             };
-            if !inner.enabled || !inner.engine.is_active() {
-                return;
-            }
             let cleared = inner.engine.cancel_translate();
             let mut outcome = inner.engine.handle_enter();
             outcome.actions.splice(0..0, cleared);
-            outcome
+            (outcome, inner.notify_hwnd)
         };
-        setsuna_core::diagnostics::log("a paste: what is typed is committed first");
         if let Err(e) = apply_actions(self, context, outcome.actions) {
             setsuna_core::diagnostics::log(format!("commit before a paste failed: {e:?}"));
         }
+        let again = crate::tsf::paste::Paste::of_the_focus(vk, mods_down());
+        let waits = again.is_some_and(|p| p.send_later(hwnd));
+        setsuna_core::diagnostics::log(format!(
+            "a paste: what is typed is committed first, the key sent again: {waits}"
+        ));
+        waits
     }
 
     /// What `vk`, held with the modifiers down now, does to the mode, if it
@@ -634,6 +640,15 @@ impl SetsunaTextService_Impl {
 
 fn pastes(vk: u32, mods: Mods) -> bool {
     !mods.alt && !mods.win && (mods.ctrl && vk == 0x56 || mods.shift && !mods.ctrl && vk == 0x2D)
+}
+
+fn mods_down() -> Mods {
+    Mods {
+        ctrl: ctrl_down(),
+        shift: shift_down(),
+        alt: alt_down(),
+        win: win_down(),
+    }
 }
 
 fn shift_down() -> bool {
