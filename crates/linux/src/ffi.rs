@@ -814,7 +814,7 @@ mod tests {
             SetsunaSession::empty(None, Some(cfg_path.clone()), no_wake, std::ptr::null_mut());
         s.sync_config("", true);
         let first_engine_key = s.engine_started.clone().unwrap().0;
-        std::fs::write(&cfg_path, "[engine]\ncorrector_threshold = 2.0\n").unwrap();
+        std::fs::write(&cfg_path, "[engine]\ncorrector_threshold = 2.25\n").unwrap();
         s.sync_config("", true);
         let second_engine_key = s.engine_started.clone().unwrap().0;
         assert_ne!(first_engine_key, second_engine_key);
