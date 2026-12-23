@@ -802,16 +802,19 @@ impl EngineBridge {
                 i += 1;
                 keep
             });
+            let usual = at + words.len();
             arranged.splice(at..at, words);
             // a reading of a kana or two: its one-char words however dear
             // (阿 吾 唖 for あ), after the first page
+            let mut listed: std::collections::HashSet<String> =
+                arranged.iter().map(|c| c.nfkc().collect()).collect();
             let chars: Vec<String> = lex
                 .char_words(reading)
                 .into_iter()
                 .map(|(w, _)| w)
-                .filter(|w| !arranged.iter().any(|c| c.nfkc().eq(w.nfkc())))
+                .filter(|w| listed.insert(w.nfkc().collect()))
                 .collect();
-            let at = crate::lexicon::CHAR_WORDS_AT.min(arranged.len());
+            let at = crate::lexicon::CHAR_WORDS_AT.max(usual).min(arranged.len());
             arranged.splice(at..at, chars);
             arranged = crate::kana_candidates::arrange_short(
                 reading,
@@ -819,6 +822,8 @@ impl EngineBridge {
                 |c| lex.reads_as(c, reading),
                 |c| lex.cost(c, reading).is_some(),
             );
+            let more = lex.more_words(reading).into_iter();
+            arranged.extend(more.filter(|w| listed.insert(w.nfkc().collect())));
         }
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);

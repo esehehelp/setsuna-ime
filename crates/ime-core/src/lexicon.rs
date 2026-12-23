@@ -111,8 +111,10 @@ pub const WORDS_AT: usize = 5;
 /// listed 亜 亞 阿 有 在 合 and its kana, where a dictionary IME lists some
 /// forty kanji.
 pub const CHAR_READING: usize = 2;
-pub const CHAR_WORDS: usize = 50;
+pub const CHAR_WORDS: usize = 120;
 pub const CHAR_WORDS_AT: usize = 9;
+const MORE_WORDS_READING: usize = 3;
+const MORE_WORDS: usize = 60;
 
 const MAGIC: &[u8; 8] = b"LEXICON1";
 const VERSION: usize = 3;
@@ -1042,7 +1044,7 @@ impl Lexicon {
     /// 合 吾 唖 我 阿 for あ, where `word_candidates` keeps those up to
     /// `WORD_MARGIN` over the cheapest). Empty for a longer reading.
     pub fn char_words(&self, reading: &str) -> Vec<(String, f32)> {
-        let m = reading.chars().count();
+        let m = morae(reading);
         if m == 0 || m > CHAR_READING || !reading.chars().all(is_kana) {
             return Vec::new();
         }
@@ -1067,6 +1069,26 @@ impl Lexicon {
             }
         });
         out
+    }
+
+    pub fn more_words(&self, reading: &str) -> Vec<String> {
+        let m = morae(reading);
+        if m == 0 || m > MORE_WORDS_READING || !reading.chars().all(is_kana) {
+            return Vec::new();
+        }
+        let words = self.words(reading, WORDS + CHAR_WORDS + MORE_WORDS);
+        let Some(dearest) = words.first().map(|w| w.1 + WORD_MARGIN) else {
+            return Vec::new();
+        };
+        words
+            .into_iter()
+            .skip(WORDS)
+            .take_while(|w| w.1 <= dearest)
+            .map(|w| w.0)
+            .filter(|w| w.chars().next().is_some_and(crate::reading_align::is_kanji))
+            .filter(|w| w.chars().nth(1).is_some())
+            .take(MORE_WORDS)
+            .collect()
     }
 
     /// Where each char of `text` (a run of kanji the engine placed as one,
@@ -1795,6 +1817,13 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
 }
 
 const DRAWN_OUT_WORDS: usize = 4;
+
+fn morae(reading: &str) -> usize {
+    reading
+        .chars()
+        .filter(|c| !"ぁぃぅぇぉゃゅょァィゥェォャュョ".contains(*c))
+        .count()
+}
 const DRAWN_OUT_OVER: f32 = 6.0;
 const PLAIN_WORD: f32 = 15.0;
 const RARE_ACT: f32 = 15.0;
@@ -2356,6 +2385,33 @@ mod tests {
         assert_eq!(chars("まる"), ["丸", "円"]);
         // three kana are a word's reading, not a char's
         assert!(chars("まるい").is_empty());
+    }
+
+    #[test]
+    fn a_small_kana_does_not_make_a_reading_longer() {
+        let lex = Lexicon::from_table(
+            "賞\tしょう\t10.0\tnoun\n昇\tしょう\t15.3\tpropn\n諸派\tしょは\t15.0\tnoun\n",
+        );
+        let chars =
+            |r: &str| -> Vec<String> { lex.char_words(r).into_iter().map(|(w, _)| w).collect() };
+        assert_eq!(chars("しょう"), ["賞", "昇"]);
+        assert!(chars("しょうり").is_empty());
+    }
+
+    #[test]
+    fn a_short_reading_has_the_words_past_the_first_too() {
+        let mut table = String::new();
+        for i in 0..40u32 {
+            let c = char::from_u32(0x4E00 + i).unwrap();
+            table.push_str(&format!("{c}\tこう\t{}\tnoun\n", 9.0 + i as f32 * 0.1));
+        }
+        table.push_str("請う\tこう\t15.2\tverb\nKOU\tこう\t15.3\tnoun\n");
+        table.push_str("講う\tこう\t29.0\tverb\n");
+        let lex = Lexicon::from_table(&table);
+        assert_eq!(lex.more_words("こう"), ["請う"]);
+        assert!(!lex.word_candidates("こう").iter().any(|w| w.0 == "請う"));
+        assert!(lex.more_words("こうこう").is_empty());
+        assert!(lex.more_words("い").is_empty());
     }
 
     #[test]
