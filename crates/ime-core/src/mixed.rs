@@ -278,6 +278,16 @@ struct LexiconCostCache {
     len: usize,
 }
 
+const FILE_ENGLISH: u32 = 20;
+const NOUN_WITHIN: f32 = 1.5;
+const DOMAINS: &[&str] = &[
+    "com", "org", "jp", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "dev",
+];
+const FILES: &[&str] = &[
+    "txt", "md", "csv", "tsv", "pdf", "docx", "xls", "xlsx", "ppt", "pptx", "png", "jpg", "jpeg",
+    "gif", "svg", "webp", "bmp", "zip", "mp3", "mp4", "mov", "wav", "html", "htm", "css", "js",
+    "json", "xml", "yml", "yaml", "toml", "log", "lnk", "exe", "dll", "psd",
+];
 const ROMAJI_ENGLISH: u32 = 7;
 const ROMAJI_COMPOUND: u32 = 20;
 const ROMAJI_WORD: f32 = 16.0;
@@ -551,10 +561,74 @@ impl MixedModel {
         match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
-                self.japanese_in_romaji(lexicon, typed, before, spans)
+                let spans = self.japanese_in_romaji(lexicon, typed, before, spans);
+                self.file_names(lexicon, typed, spans)
             }
             None => spans,
         }
+    }
+
+    fn file_names(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+        if !typed.contains('.') {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for dot in (1..chars.len()).filter(|&i| chars[i] == '.') {
+            let Some((end, domain)) = name_ending(&chars, dot, &spans) else {
+                continue;
+            };
+            let start = chars[..dot]
+                .iter()
+                .rposition(|c| !c.is_ascii_lowercase() && *c != '-')
+                .map_or(0, |i| i + 1);
+            let start = (start..dot)
+                .rev()
+                .find(|&i| chars[i] == '-' && !chars[i + 1].is_ascii_lowercase())
+                .map_or(start, |i| i + 1);
+            let start = spans
+                .iter()
+                .filter(|s| s.lang == Lang::En && s.end < dot)
+                .map(|s| s.end)
+                .chain(ranges.last().map(|r| r.1))
+                .fold(start, usize::max)
+                .min(dot);
+            let word = &chars[start..dot];
+            if spans
+                .iter()
+                .any(|s| s.lang == Lang::En && s.start <= start && end <= s.end)
+            {
+                continue;
+            }
+            let text: String = word.iter().collect();
+            let english = self
+                .tables
+                .word(&text)
+                .is_some_and(|(_, en)| domain || en >= FILE_ENGLISH);
+            let named = word.is_empty()
+                && (chars[dot - 1].is_ascii_digit() || ranges.last().is_some_and(|r| r.1 == dot));
+            if !english
+                && !named
+                && !whole_kana(word).is_some_and(|kana| names_a_file(lexicon, &kana))
+            {
+                continue;
+            }
+            let from = if english { start } else { dot };
+            let opens = chars[..from]
+                .iter()
+                .rposition(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(*c)))
+                .map_or(0, |i| i + 1)
+                .max(ranges.last().map_or(0, |r| r.1));
+            ranges.extend(
+                (opens..from)
+                    .filter(|&i| {
+                        chars[i] == '_' || chars[i] == '-' && chars[i + 1].is_ascii_digit()
+                    })
+                    .map(|i| (i, i + 1)),
+            );
+            ranges.push((from, end));
+        }
+        protect_ranges(&ranges, spans)
     }
 
     fn japanese_in_romaji(
@@ -585,7 +659,7 @@ impl MixedModel {
                 && !(opens && english_before)
                 && !english(k.checked_sub(1).and_then(|j| spans.get(j)))
                 && !english(spans.get(k + 1))
-                && !s.start.checked_sub(1).is_some_and(joins)
+                && s.start.checked_sub(1).is_none_or(|i| !joins(i))
                 && !joins(s.end)
                 && self.is_japanese_in_romaji(
                     lexicon,
@@ -630,13 +704,9 @@ impl MixedModel {
         if en > ROMAJI_ENGLISH {
             return false;
         }
-        let mut kana = String::new();
-        for u in romaji_units(word, true) {
-            match u.kind {
-                UnitKind::Kana(k) => kana.push_str(&k),
-                _ => return false,
-            }
-        }
+        let Some(kana) = whole_kana(word) else {
+            return false;
+        };
         let n = kana.chars().count();
         if n < 3 {
             return false;
@@ -2194,7 +2264,57 @@ pub fn protected_ranges(chars: &[char]) -> Vec<(usize, usize)> {
 /// `spans` with each protected range (`protected_ranges`) one English span
 /// of its own: never cut, never romaji.
 fn protect(chars: &[char], spans: Vec<Span>) -> Vec<Span> {
-    let ranges = protected_ranges(chars);
+    protect_ranges(&protected_ranges(chars), spans)
+}
+
+fn whole_kana(word: &[char]) -> Option<String> {
+    let mut kana = String::new();
+    for u in romaji_units(word, true) {
+        match u.kind {
+            UnitKind::Kana(k) => kana.push_str(&k),
+            _ => return None,
+        }
+    }
+    (!kana.is_empty()).then_some(kana)
+}
+
+fn names_a_file(lexicon: &Lexicon, kana: &str) -> bool {
+    let hiragana = |c: char| matches!(c, 'ぁ'..='ゖ');
+    let noun = |name: &str| {
+        !name.is_ascii()
+            && (!name.ends_with(hiragana)
+                || name.chars().any(crate::reading_align::is_kanji)
+                    && name.ends_with(|c| "りみせけきちえめれげじびべぎし".contains(c)))
+    };
+    let Some((best, cost)) = lexicon.convert(kana, 1).pop() else {
+        return false;
+    };
+    noun(&best)
+        || lexicon
+            .words(kana, 3)
+            .iter()
+            .any(|(name, c)| noun(name) && *c <= cost + NOUN_WITHIN)
+}
+
+fn name_ending(chars: &[char], dot: usize, spans: &[Span]) -> Option<(usize, bool)> {
+    let after = &chars[dot + 1..];
+    let ends = |name: &str| {
+        let n = name.len();
+        let end = dot + 1 + n;
+        (after.len() >= n
+            && name.chars().eq(after[..n].iter().copied())
+            && (chars.get(end).is_none_or(|c| !c.is_ascii_alphanumeric())
+                || spans.iter().any(|s| s.lang == Lang::Ja && s.start == end)))
+        .then_some(end)
+    };
+    let longest = |names: &[&str]| names.iter().filter_map(|n| ends(n)).max();
+    match (longest(DOMAINS), longest(FILES)) {
+        (Some(end), _) => Some((end, true)),
+        (None, file) => file.map(|end| (end, false)),
+    }
+}
+
+fn protect_ranges(ranges: &[(usize, usize)], spans: Vec<Span>) -> Vec<Span> {
     if ranges.is_empty() {
         return spans;
     }
@@ -2202,7 +2322,7 @@ fn protect(chars: &[char], spans: Vec<Span>) -> Vec<Span> {
     for s in spans {
         // the parts of `s` outside every range
         let mut start = s.start;
-        for &(a, b) in &ranges {
+        for &(a, b) in ranges {
             if b <= start || a >= s.end {
                 continue;
             }
@@ -2223,7 +2343,7 @@ fn protect(chars: &[char], spans: Vec<Span>) -> Vec<Span> {
             });
         }
     }
-    for &(a, b) in &ranges {
+    for &(a, b) in ranges {
         out.push(Span {
             lang: Lang::En,
             start: a,
@@ -2981,6 +3101,42 @@ pub(crate) mod tests {
         let params = "switch_in=1\nswitch_out=5.7\nen_en=8.4\nstart_en=3\nleftover=30.7\n\
                       upper=30.7\nknown=0.95\nja_text=0.99\nsymbol=5.9\ndigit=2.7\ncase_break=11.2\n";
         MixedModel::from_texts(&kana, &format!("{latin}{more}"), Some(params)).unwrap()
+    }
+
+    #[test]
+    fn the_dot_of_a_file_name_or_a_domain_stays_a_dot() {
+        let m = model_with("memo\t409\t22\ntoyota\t229\t71\n");
+        let lexicon = Lexicon::from_table(
+            "会議\tかいぎ\t8.0\tnoun\nメール\tめーる\t8.0\tnoun\nよさん\tよさん\t7.8\tnoun\n\
+             予算\tよさん\t9.1\tnoun\n見積もり\tみつもり\t11.0\tnoun\nはい\tはい\t8.6\tintj\n\
+             肺\tはい\t10.9\tnoun\nそう\tそう\t5.0\tadv\nです\tです\t3.0\taux\n\
+             の\tの\t3.0\tpart\n",
+        );
+        for (typed, want) in [
+            ("kaigi.docx", "かいぎ.docx"),
+            ("kaigi.docxwotsukau", "かいぎ.docxをつかう"),
+            ("kaigi_2026.xlsx", "かいぎ_2026.xlsx"),
+            ("kaigi-2.docx", "かいぎ-2.docx"),
+            ("kaigi_yosan.xlsx", "かいぎ_よさん.xlsx"),
+            ("yosannnokaigi.pdf", "よさんのかいぎ.pdf"),
+            ("kaigi.docx.zip", "かいぎ.docx.zip"),
+            ("kaigi.docxnokaigi.pdf", "かいぎ.docxのかいぎ.pdf"),
+            ("me-ru.txt", "めーる.txt"),
+            ("mitsumori.pdf", "みつもり.pdf"),
+            ("memo.txt", "memo.txt"),
+            ("toyota.co.jp", "toyota.co.jp"),
+            ("kaigi.jp", "かいぎ.jp"),
+            ("soudesu.pdf", "そうです。pdf"),
+            ("hai.pdf", "はい。pdf"),
+            ("kaigi.", "かいぎ。"),
+            ("kaigi.desu", "かいぎ。です"),
+            ("kaigi_desu.", "かいぎ＿です。"),
+        ] {
+            for fin in [true, false] {
+                let spans = m.segment_with(typed, None, fin, Some(&lexicon));
+                assert_eq!(render(typed, &spans, true), want, "{typed} {fin}");
+            }
+        }
     }
 
     #[test]
