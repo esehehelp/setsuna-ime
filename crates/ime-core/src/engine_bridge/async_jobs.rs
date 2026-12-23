@@ -526,7 +526,7 @@ impl EngineBridge {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;
-        while self.comp.list_reading != reading {
+        while self.comp.list_reading != reading && self.asked_for(&reading) {
             let Some(client) = self.client.as_ref() else {
                 return;
             };
@@ -541,6 +541,13 @@ impl EngineBridge {
             // what it shows is committed next: its actions go
             let _ = self.apply_engine_result();
         }
+    }
+
+    fn asked_for(&self, reading: &str) -> bool {
+        self.comp
+            .live_out
+            .as_ref()
+            .is_some_and(|(_, out)| out == reading)
     }
 
     pub(super) fn too_short(&self, reading: &str) -> bool {
@@ -572,14 +579,13 @@ impl EngineBridge {
             return Vec::new();
         }
         let reading = self.composing.live_reading();
-        let out = |b: &Self| b.comp.live_out.as_ref().is_some_and(|(_, r)| *r == reading);
-        if !out(self) {
+        if !self.asked_for(&reading) {
             return Vec::new();
         }
         let deadline = Instant::now() + budget;
         let mut actions = Vec::new();
         // until it is in, or came and was not taken
-        while self.comp.list_reading != reading && out(self) {
+        while self.comp.list_reading != reading && self.asked_for(&reading) {
             let Some(client) = self.client.as_ref() else {
                 break;
             };

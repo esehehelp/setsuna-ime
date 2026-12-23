@@ -23,6 +23,7 @@ struct MockState {
     /// Readings answered as soon as they are dispatched, within the
     /// wait of Enter (`wait_latest`).
     answers: RefCell<HashMap<String, Vec<String>>>,
+    waits: std::cell::Cell<usize>,
 }
 
 /// In-memory `EngineClient` for phase-machine tests. Cloning shares the
@@ -106,6 +107,7 @@ impl EngineClient for MockClient {
         }
     }
     fn wait_latest(&self, _timeout: std::time::Duration) -> bool {
+        self.state.waits.set(self.state.waits.get() + 1);
         !self.state.answers.borrow().is_empty() && self.state.next.borrow().is_some()
     }
     fn dispatch_more(&self, req_id: u64, context: &str, reading: &str, continue_beam: u32) {
@@ -2709,6 +2711,24 @@ fn enter_on_a_reading_typed_again_waits_for_its_conversion() {
             text: "嵩の".into()
         }]
     );
+}
+
+#[test]
+fn enter_waits_for_no_conversion_that_was_not_asked_for() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kasano");
+    mock.answer_last(&["傘の", "笠の"]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "n");
+    mock.answer_last(&["傘のん"]);
+    bridge.apply_async_result();
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("傘の"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["傘の"]);
+    assert_eq!(mock.state.waits.get(), 0);
+    type_str(&mut bridge, "kasano");
+    bridge.handle_enter();
+    assert_eq!(mock.state.waits.get(), 1);
 }
 
 #[test]
