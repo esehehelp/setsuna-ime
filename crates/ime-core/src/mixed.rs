@@ -280,6 +280,7 @@ struct LexiconCostCache {
 
 const LEFTOVER_WORD: u32 = 200;
 const WORD_BEGUN: usize = 3;
+const WORDS_BEGUN: usize = 200;
 const LEFTOVER_LONG_WORD: u32 = 20;
 const INNER_LONG_WORD: u32 = 60;
 const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい"];
@@ -597,7 +598,7 @@ impl MixedModel {
         let spans = match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
-                let spans = self.japanese_in_romaji(lexicon, typed, before, spans);
+                let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 self.file_names(lexicon, typed, spans)
             }
             None => spans,
@@ -922,6 +923,7 @@ impl MixedModel {
         lexicon: &Lexicon,
         typed: &str,
         before: Option<&str>,
+        fin: bool,
         spans: Vec<Span>,
     ) -> Vec<Span> {
         if spans.iter().all(|s| s.lang == Lang::Ja) {
@@ -937,6 +939,32 @@ impl MixedModel {
                     || *c == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric())
             })
         };
+        let begun = |s: Span| {
+            let rest = &chars[s.end..];
+            let growing = rest.iter().all(char::is_ascii_lowercase);
+            let english: String = chars[s.start..s.end].iter().collect();
+            if !rest.is_empty()
+                && english.len() > WORD_BEGUN
+                && self
+                    .tables
+                    .word(&english)
+                    .is_some_and(|(ja, en)| ja + en >= COMMON_WORD)
+            {
+                return false;
+            }
+            if fin || !growing || chars.len() - s.start < 4 {
+                return false;
+            }
+            let word: String = chars[s.start..].iter().collect();
+            let Some((whole, mostly)) = self.tables.most_used(&word, WORDS_BEGUN) else {
+                return false;
+            };
+            let joined = s.start > 0 && chars[s.start - 1].is_ascii_alphabetic();
+            let whole: Vec<char> = whole.chars().collect();
+            mostly
+                && whole.len() > chars.len() - s.start
+                && self.is_japanese_in_romaji(lexicon, &whole, joined)
+        };
         let turned = |k: usize| {
             let s = spans[k];
             let english = |t: Option<&Span>| t.is_some_and(|t| t.lang == Lang::En);
@@ -947,12 +975,12 @@ impl MixedModel {
                 && !english(spans.get(k + 1))
                 && s.start.checked_sub(1).is_none_or(|i| !joins(i))
                 && !joins(s.end)
-                && self.is_japanese_in_romaji(
+                && (self.is_japanese_in_romaji(
                     lexicon,
                     &chars[s.start..s.end],
                     s.start > 0 && chars[s.start - 1].is_ascii_alphabetic()
                         || chars.get(s.end).is_some_and(char::is_ascii_alphabetic),
-                )
+                ) || begun(s))
         };
         let mut out: Vec<Span> = Vec::with_capacity(spans.len());
         let mut after_turned = false;
@@ -3796,6 +3824,18 @@ pub(crate) mod tests {
         assert_eq!(read("takahashi", Some("これは")), "たかはし");
         assert_eq!(read("takahashi", Some("google")), "たかはし");
         assert_eq!(shown(&m, "takahashi", None), "takahashi");
+        for (typed, want) in [
+            ("takahas", "たかはs"),
+            ("takahash", "たかはsh"),
+            ("mottaina", "もったいな"),
+            ("keisuk", "けいすk"),
+            ("minamino", "みなみの"),
+            ("toront", "toront"),
+            ("funhous", "funhous"),
+        ] {
+            let spans = m.segment_with(typed, None, false, Some(&lexicon));
+            assert_eq!(render(typed, &spans, false), want, "{typed}");
+        }
         let no = "sumomomomono";
         let spans = m.segment_with(no, None, true, Some(&lexicon));
         assert_eq!(render(no, &spans, true), "すももももの");
