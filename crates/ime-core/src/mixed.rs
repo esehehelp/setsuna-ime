@@ -278,6 +278,13 @@ struct LexiconCostCache {
     len: usize,
 }
 
+const ROMAJI_ENGLISH: u32 = 7;
+const ROMAJI_COMPOUND: u32 = 20;
+const ROMAJI_WORD: f32 = 16.0;
+const ROMAJI_PHRASE_SEEN: u32 = 20;
+const ROMAJI_PHRASE: f64 = 4.2;
+const ROMAJI_INSIDE: f64 = 5.6;
+
 /// Kana costs `MixedModel::lexicon_costs` keeps before it starts over.
 const LEXICON_COSTS: usize = 4096;
 
@@ -542,9 +549,117 @@ impl MixedModel {
         let (spans, cost) = self.segment_masked(typed, before, fin, None);
         let spans = self.letter_words(typed, before, fin, spans, cost);
         match lexicon {
-            Some(lexicon) => self.kana_words(lexicon, typed, fin, spans),
+            Some(lexicon) => {
+                let spans = self.kana_words(lexicon, typed, fin, spans);
+                self.japanese_in_romaji(lexicon, typed, before, spans)
+            }
             None => spans,
         }
+    }
+
+    fn japanese_in_romaji(
+        &self,
+        lexicon: &Lexicon,
+        typed: &str,
+        before: Option<&str>,
+        spans: Vec<Span>,
+    ) -> Vec<Span> {
+        if spans.iter().all(|s| s.lang == Lang::Ja) {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        let english_before = before
+            .is_some_and(|b| b.ends_with(char::is_whitespace) && context_lang(b) == Some(Lang::En));
+        let joins = |i: usize| {
+            chars.get(i).is_some_and(|c| {
+                c.is_ascii_digit()
+                    || "-_@/:#~\\&+=".contains(*c)
+                    || *c == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_alphanumeric())
+            })
+        };
+        let turned = |k: usize| {
+            let s = spans[k];
+            let english = |t: Option<&Span>| t.is_some_and(|t| t.lang == Lang::En);
+            let opens = chars[..s.start].iter().all(|c| *c == ' ');
+            s.lang == Lang::En
+                && !(opens && english_before)
+                && !english(k.checked_sub(1).and_then(|j| spans.get(j)))
+                && !english(spans.get(k + 1))
+                && !s.start.checked_sub(1).is_some_and(joins)
+                && !joins(s.end)
+                && self.is_japanese_in_romaji(
+                    lexicon,
+                    &chars[s.start..s.end],
+                    s.start > 0 && chars[s.start - 1].is_ascii_alphabetic()
+                        || chars.get(s.end).is_some_and(char::is_ascii_alphabetic),
+                )
+        };
+        let mut out: Vec<Span> = Vec::with_capacity(spans.len());
+        let mut after_turned = false;
+        for (k, &s) in spans.iter().enumerate() {
+            let turns = turned(k);
+            let lang = if turns { Lang::Ja } else { s.lang };
+            match out.last_mut() {
+                Some(last)
+                    if (turns || after_turned)
+                        && last.lang == Lang::Ja
+                        && lang == Lang::Ja
+                        && last.end == s.start =>
+                {
+                    last.end = s.end;
+                }
+                _ => out.push(Span { lang, ..s }),
+            }
+            after_turned = turns;
+        }
+        out
+    }
+
+    fn is_japanese_in_romaji(&self, lexicon: &Lexicon, word: &[char], inside: bool) -> bool {
+        if word.len() < 4
+            || !word
+                .iter()
+                .all(|c| c.is_ascii_lowercase() && !"lxqv".contains(*c))
+        {
+            return false;
+        }
+        let text: String = word.iter().collect();
+        let Some((ja, en)) = self.tables.word(&text) else {
+            return false;
+        };
+        if en > ROMAJI_ENGLISH {
+            return false;
+        }
+        let mut kana = String::new();
+        for u in romaji_units(word, true) {
+            match u.kind {
+                UnitKind::Kana(k) => kana.push_str(&k),
+                _ => return false,
+            }
+        }
+        let n = kana.chars().count();
+        if n < 3 {
+            return false;
+        }
+        if let Some((word, cost)) = lexicon.words(&kana, 1).first() {
+            if word.is_ascii() {
+                return false;
+            }
+            if *cost <= ROMAJI_WORD {
+                return true;
+            }
+        }
+        let each = if inside { ROMAJI_INSIDE } else { ROMAJI_PHRASE };
+        let english = |w: &str| {
+            self.tables
+                .word(w)
+                .is_some_and(|(_, en)| en >= ROMAJI_COMPOUND)
+        };
+        n >= 5
+            && en <= 1
+            && ja < ROMAJI_PHRASE_SEEN
+            && self.lexicon_cost(lexicon, &kana) <= each * n as f64
+            && !(3..text.len() - 2).any(|i| english(&text[..i]) && english(&text[i..]))
     }
 
     /// A Latin word the model knows (as often as `kana_word_floor`) that
@@ -2827,6 +2942,10 @@ pub(crate) mod tests {
     /// A small model: the kana of a few readings, a few Latin words with
     /// their counts in Japanese and English text, tuned-like parameters.
     pub(crate) fn model() -> MixedModel {
+        model_with("")
+    }
+
+    fn model_with(more: &str) -> MixedModel {
         let readings = [
             "きょうはいいてんきですね",
             "あしたまでにきてください",
@@ -2861,7 +2980,54 @@ pub(crate) mod tests {
                      https\t100\t100\ngo\t50\t2000\nk\t300\t300\nmelty\t100\t10\n";
         let params = "switch_in=1\nswitch_out=5.7\nen_en=8.4\nstart_en=3\nleftover=30.7\n\
                       upper=30.7\nknown=0.95\nja_text=0.99\nsymbol=5.9\ndigit=2.7\ncase_break=11.2\n";
-        MixedModel::from_texts(&kana, latin, Some(params)).unwrap()
+        MixedModel::from_texts(&kana, &format!("{latin}{more}"), Some(params)).unwrap()
+    }
+
+    #[test]
+    fn a_japanese_word_the_english_table_has_in_romaji_is_japanese() {
+        let m = model_with(
+            "takahashi\t103\t0\nokumura\t8\t2\nheroku\t289\t0\nsumomomomo\t3\t0\n\
+             hayakukaesitai\t3\t0\ntoronto\t75\t76\nfunhouse\t7\t0\nfun\t30\t90\n\
+             house\t40\t200\ngaruna\t9\t0\n",
+        );
+        let lexicon = Lexicon::from_table(
+            "高橋\tたかはし\t12.3\tname\n奥村\tおくむら\t14.6\tname\nHeroku\tへろく\t15.9\tname\n\
+             すもも\tすもも\t15.0\tnoun\nもも\tもも\t11.0\tnoun\n早く\tはやく\t8.0\tadj\n\
+             返し\tかえし\t8.0\tverb\nたい\tたい\t4.0\taux\nトロント\tとろんと\t13.8\tname\n\
+             分\tふん\t6.0\tnoun\n方\tほう\t5.0\tnoun\nせ\tせ\t5.0\tverb\n\
+             ガルナ\tがるな\t19.0\tname\nの\tの\t3.0\tpart\n",
+        );
+        let read = |typed: &str, before: Option<&str>| {
+            render(
+                typed,
+                &m.segment_with(typed, before, true, Some(&lexicon)),
+                true,
+            )
+        };
+        for (typed, want) in [
+            ("takahashi", "たかはし"),
+            ("okumura", "おくむら"),
+            ("takahashi.", "たかはし。"),
+            ("hayakukaesitai", "はやくかえしたい"),
+            ("sumomomomo", "sumomomomo"),
+            ("heroku", "heroku"),
+            ("toronto", "toronto"),
+            ("funhouse", "funhouse"),
+            ("garuna", "garuna"),
+            ("Takahashi", "Takahashi"),
+            ("hello takahashi", "hello takahashi"),
+            ("takahashi@example.com", "takahashi@example.com"),
+        ] {
+            assert_eq!(read(typed, None), want, "{typed}");
+        }
+        assert_eq!(read("takahashi", Some("hello ")), "takahashi");
+        assert_eq!(read("takahashi", Some("これは")), "たかはし");
+        assert_eq!(read("takahashi", Some("google")), "たかはし");
+        assert_eq!(shown(&m, "takahashi", None), "takahashi");
+        let no = "sumomomomono";
+        let spans = m.segment_with(no, None, true, Some(&lexicon));
+        assert_eq!(render(no, &spans, true), "すももももの");
+        assert_eq!(spans.len(), 1);
     }
 
     fn shown(model: &MixedModel, typed: &str, before: Option<&str>) -> String {
