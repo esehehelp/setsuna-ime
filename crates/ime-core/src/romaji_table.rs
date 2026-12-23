@@ -44,6 +44,13 @@ pub struct RomajiTable {
     pub kana_keys: bool,
 }
 
+fn is_comment(line: &str) -> bool {
+    line.starts_with('#')
+        && !line.strip_prefix("#\t").is_some_and(|kana| {
+            !kana.is_empty() && kana.chars().all(|c| matches!(c, 'ぁ'..='ゖ' | 'ー'))
+        })
+}
+
 impl RomajiTable {
     /// Read a table; the lines it could not read come back as errors.
     pub fn parse(text: &str) -> Result<Self, Vec<String>> {
@@ -59,7 +66,7 @@ impl RomajiTable {
         let mut errors = Vec::new();
         for (n, line) in text.lines().enumerate() {
             let line = line.trim_end_matches('\r');
-            if line.trim().is_empty() || line.starts_with('#') {
+            if line.trim().is_empty() || is_comment(line) {
                 continue;
             }
             let cols: Vec<&str> = line.split('\t').collect();
@@ -310,9 +317,12 @@ mod tests {
         // t か, t@ が, 3 あ, E ぃ
         assert_eq!(read(&t, "t@3", true), "があ");
         assert_eq!(read(&t, "fE", true), "はぃ");
+        assert_eq!(read(&t, "#f", true), "ぁは");
         assert_eq!(read(&t, "f[", true), "ぱ");
         // か may still take a ゛
-        assert_eq!(read(&t, "t", false), "[t]");
+        assert_eq!(read(&t, "t", false), "か");
+        assert_eq!(read(&t, "t@", false), "が");
+        assert_eq!(read(&t, "f[", false), "ぱ");
         assert_eq!(read(&t, "t", true), "か");
     }
 
@@ -326,6 +336,15 @@ mod tests {
         };
         assert_eq!(read(&preset("simplified_azik"), "kzds", true), "かんです");
         assert_eq!(read(&preset("shingetsu"), "kd", true), "ら");
+        for (typed, shown) in [
+            ("a", "は"),
+            ("al", "ば"),
+            ("kr", "ふ"),
+            ("krl", "ぶ"),
+            ("k", "[k]"),
+        ] {
+            assert_eq!(read(&preset("shingetsu"), typed, false), shown, "{typed}");
+        }
         assert_eq!(read(&preset("seoto"), "kka", true), "っか");
         let plus = preset("seoto_plus");
         assert_eq!(read(&plus, "sr", false), "する");
@@ -350,5 +369,7 @@ mod tests {
         assert_eq!(read(&t, "n", false), "[n]");
         assert_eq!(read(&t, "n", true), "ん");
         assert!(RomajiTable::parse("ka\tか\tx\n").is_err());
+        let t = RomajiTable::parse("#\tinput\toutput\n# か\n#\nka\tか\n").unwrap();
+        assert_eq!(read(&t, "#ka", true), "#か");
     }
 }

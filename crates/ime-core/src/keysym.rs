@@ -102,6 +102,7 @@ const EISU_TOGGLE: u32 = 0xff30;
 
 /// X keycode of the JIS ろ key (evdev `KEY_RO` 89 + 8).
 const KEYCODE_RO: u32 = 97;
+const KEYCODE_ZERO: u32 = 19;
 
 /// What a key of `[frontend] toggle_keys` / `on_keys` / `off_keys` does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -311,6 +312,12 @@ pub fn classify(key: &Key, symbols: &BTreeMap<String, String>) -> Option<KeyKind
         return None;
     }
     let shift = key.shift();
+    if shift
+        && (key.code == KEYCODE_ZERO || key.sym == '0' as u32)
+        && crate::romaji_table::active().is_some_and(|t| t.kana_keys)
+    {
+        return Some(KeyKind::Char('を'));
+    }
     match sym {
         BACKSPACE => Some(KeyKind::Backspace),
         DELETE => Some(KeyKind::Delete),

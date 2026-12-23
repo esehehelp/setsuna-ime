@@ -800,8 +800,10 @@ impl ComposingText {
         // Mixed input keeps the case: Shift marks English; so does a table
         // with capitals (kana input: Shift+E is ぃ).
         let table = crate::romaji_table::active();
-        let kana = table.is_some() && ('ぁ'..='ゖ').contains(&orig_c);
-        if !orig_c.is_ascii() && !kana {
+        let of_the_table = table
+            .as_ref()
+            .is_some_and(|t| t.uses(orig_c) || ('ぁ'..='ゖ').contains(&orig_c));
+        if !orig_c.is_ascii() && !of_the_table {
             return;
         }
         if self.ascii_mode_active {

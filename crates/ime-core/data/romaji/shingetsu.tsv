@@ -2,52 +2,52 @@
 -	ー
 .	。
 /	・
-;	き
+;	き		DisplayAmbiguousResult
 [	「
 ]	」
-a	は
-b	さ
-c	に
-e	し
-f	と
-g	た
-h	く
-i	い
-j	う
-l	゛
+a	は		DisplayAmbiguousResult
+b	さ		DisplayAmbiguousResult
+c	に		DisplayAmbiguousResult
+e	し		DisplayAmbiguousResult
+f	と		DisplayAmbiguousResult
+g	た		DisplayAmbiguousResult
+h	く		DisplayAmbiguousResult
+i	い		DisplayAmbiguousResult
+j	う		DisplayAmbiguousResult
+l	゛		DisplayAmbiguousResult
 m	る
 n	っ
 o	の
-p	り
-q	そ
-r	て
-s	か
+p	り		DisplayAmbiguousResult
+q	そ		DisplayAmbiguousResult
+r	て		DisplayAmbiguousResult
+s	か		DisplayAmbiguousResult
 t	ょ
 u	ん
 v	な
-w	こ
-x	け
-y	つ
-z	す
+w	こ		DisplayAmbiguousResult
+x	け		DisplayAmbiguousResult
+y	つ		DisplayAmbiguousResult
+z	す		DisplayAmbiguousResult
 ;k	き	k
 ;l	ぎ
 ;t	きょ
-al	ば
+al	ば		DisplayAmbiguousResult
 bl	ざ
 ck	に	k
 ct	にょ
-d;	ち
+d;	ち		DisplayAmbiguousResult
 dd	ら
 dh	ま
 di	み
-dj	お
+dj	お		DisplayAmbiguousResult
 dk	も
-dl	わ
+dl	わ		DisplayAmbiguousResult
 dm	ろ
 dn	む
-do	や
+do	や		DisplayAmbiguousResult
 dp	ー
-du	え
+du	え		DisplayAmbiguousResult
 dy	ぬ
 ek	し	k
 el	じ
@@ -56,28 +56,28 @@ fl	ど
 gl	だ
 hl	ぐ
 il	ぃ
-jl	ゔ
-ka	あ
+jl	ゔ		DisplayAmbiguousResult
+ka	あ		DisplayAmbiguousResult
 kb	ゃ
-kc	せ
+kc	せ		DisplayAmbiguousResult
 kd	ら
-ke	ほ
+ke	ほ		DisplayAmbiguousResult
 kf	れ
-kg	よ
+kg	よ		DisplayAmbiguousResult
 kk	も
-kq	ゆ
-kr	ふ
+kq	ゆ		DisplayAmbiguousResult
+kr	ふ		DisplayAmbiguousResult
 ks	を
 kt	め
 kv	ゅ
-kw	ひ
-kx	へ
+kw	ひ		DisplayAmbiguousResult
+kx	へ		DisplayAmbiguousResult
 kz	ね
 ll	゜
 pk	り	k
 pt	りょ
 ql	ぞ
-rl	で
+rl	で		DisplayAmbiguousResult
 sl	が
 wl	ご
 xl	げ
@@ -88,7 +88,7 @@ zl	ず
 all	ぱ
 ckb	にゃ
 ckv	にゅ
-d;l	ぢ
+d;l	ぢ		DisplayAmbiguousResult
 djl	ぉ
 dll	ゎ
 dol	ゃ
@@ -98,7 +98,7 @@ ekv	しゅ
 jll	ぅ
 kal	ぁ
 kcl	ぜ
-kel	ぼ
+kel	ぼ		DisplayAmbiguousResult
 kgl	ょ
 kl,	みゃ
 kl/	ちゃ
@@ -119,14 +119,14 @@ klw	びょ
 klx	びゃ
 klz	ぴゃ
 kql	ゅ
-krl	ぶ
+krl	ぶ		DisplayAmbiguousResult
 kwk	ひ	k
-kwl	び
+kwl	び		DisplayAmbiguousResult
 kwt	ひょ
-kxl	べ
+kxl	べ		DisplayAmbiguousResult
 pkb	りゃ
 pkv	りゅ
-rli	でい
+rli	でい		DisplayAmbiguousResult
 rlk	で	k
 rlt	でょ
 d;lk	ぢ	k
