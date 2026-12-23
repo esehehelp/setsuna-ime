@@ -164,8 +164,7 @@ impl EngineBridge {
             self.comp.uncertain_due = (whole && !self.composing.n_pending())
                 .then(|| Instant::now() + self.cfg.uncertain_idle);
             self.comp.translate_due = self
-                .cfg
-                .translate_ahead
+                .ahead_delay()
                 .filter(|_| whole && !self.composing.n_pending())
                 .map(|d| Instant::now() + d);
             // one that reads a pending n as ん is what Enter commits; the

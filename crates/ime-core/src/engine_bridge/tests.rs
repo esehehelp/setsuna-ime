@@ -4336,8 +4336,34 @@ fn the_translate_key_shows_the_conversion_in_english_for_enter_to_commit() {
 }
 
 #[test]
+fn nothing_is_translated_ahead_before_the_translate_key_is_used() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let convert = |bridge: &mut EngineBridge| {
+        type_str(bridge, "kasano");
+        mock.set_result("かさの", &["傘の", "笠の"]);
+        bridge.apply_async_result();
+    };
+    convert(&mut bridge);
+    assert!(bridge.comp.translate_due.is_none());
+    bridge.handle_space();
+    assert_eq!(bridge.translate_ahead_for(), None);
+    bridge.tick();
+    assert!(bridge.comp.conversion_ahead.is_none());
+    bridge.handle_translate();
+    bridge.handle_enter();
+    convert(&mut bridge);
+    assert!(bridge.comp.translate_due.is_some());
+    bridge.handle_enter();
+    bridge.translated_at = Instant::now().checked_sub(Duration::from_secs(601));
+    assert!(bridge.translated_at.is_some());
+    convert(&mut bridge);
+    assert!(bridge.comp.translate_due.is_none());
+}
+
+#[test]
 fn a_pause_has_the_conversion_translated_ahead_for_the_translate_key() {
     let (mut bridge, mock) = bridge_with_mock();
+    bridge.translated_at = Some(Instant::now());
     type_str(&mut bridge, "kasano");
     mock.set_result("かさの", &["傘の", "笠の"]);
     bridge.apply_async_result();
@@ -4363,6 +4389,7 @@ fn a_pause_has_the_conversion_translated_ahead_for_the_translate_key() {
 
     let (mut bridge, mock) = bridge_with_mock();
     bridge.cfg.translate_ahead = None;
+    bridge.translated_at = Some(Instant::now());
     type_str(&mut bridge, "kasano");
     mock.set_result("かさの", &["傘の", "笠の"]);
     bridge.apply_async_result();
@@ -4378,6 +4405,7 @@ fn a_pause_among_the_candidates_has_the_one_chosen_translated_ahead() {
         bridge.tick();
     }
     let (mut bridge, mock) = bridge_with_mock();
+    bridge.translated_at = Some(Instant::now());
     mock.state
         .translations
         .borrow_mut()
@@ -4411,6 +4439,7 @@ fn a_pause_among_the_candidates_has_the_one_chosen_translated_ahead() {
 
     let (mut bridge, mock) = bridge_with_mock();
     bridge.cfg.translate_ahead = None;
+    bridge.translated_at = Some(Instant::now());
     type_str(&mut bridge, "kasano");
     mock.set_result("かさの", &["傘の", "笠の"]);
     bridge.apply_async_result();

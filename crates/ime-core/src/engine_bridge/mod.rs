@@ -228,6 +228,7 @@ pub struct EngineBridge {
     analyses: std::cell::RefCell<
         HashMap<crate::engine_client::AnalyzeRequest, Vec<crate::engine_client::Word>>,
     >,
+    translated_at: Option<std::time::Instant>,
 }
 
 impl EngineBridge {
@@ -251,6 +252,7 @@ impl EngineBridge {
             live_rtt_ms: 0.0,
             client,
             analyses: Default::default(),
+            translated_at: None,
             rewriter: None,
             lexicon: None,
             symbol_dict: frontend

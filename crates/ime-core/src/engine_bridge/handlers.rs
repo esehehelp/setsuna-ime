@@ -9,6 +9,8 @@ use super::state::{
 };
 use super::{Action, EngineBridge, KeyOutcome};
 
+const TRANSLATING: std::time::Duration = std::time::Duration::from_secs(600);
+
 impl EngineBridge {
     /// Ctrl+Delete on the candidate selected (Mozc's
     /// DeleteSelectedCandidate): what was learned to put it up is forgotten;
@@ -1358,6 +1360,13 @@ impl EngineBridge {
         (!source.trim().is_empty()).then_some(source)
     }
 
+    pub(super) fn ahead_delay(&self) -> Option<std::time::Duration> {
+        self.cfg.translate_ahead.filter(|_| {
+            self.translated_at
+                .is_some_and(|t| t.elapsed() < TRANSLATING)
+        })
+    }
+
     pub(super) fn translate_ahead(&mut self) {
         if matches!(self.phase, Phase::Converting { .. }) {
             self.translate_conversion_ahead();
@@ -1382,8 +1391,7 @@ impl EngineBridge {
 
     fn translate_conversion_ahead(&mut self) {
         self.comp.translate_due = None;
-        let (Some(delay), Some(source)) = (self.cfg.translate_ahead, self.translate_source())
-        else {
+        let (Some(delay), Some(source)) = (self.ahead_delay(), self.translate_source()) else {
             return;
         };
         let now = std::time::Instant::now();
@@ -1407,7 +1415,7 @@ impl EngineBridge {
                 .comp
                 .translate_due
                 .map(|d| d.saturating_duration_since(now)),
-            Phase::Converting { .. } if self.cfg.translate_ahead.is_some() => {
+            Phase::Converting { .. } if self.ahead_delay().is_some() => {
                 let source = self.translate_source()?;
                 match &self.comp.conversion_ahead {
                     Some((asked, due)) if *asked == source => {
@@ -1462,6 +1470,7 @@ impl EngineBridge {
         let Some(source) = self.translate_source() else {
             return consumed(Vec::new());
         };
+        self.translated_at = Some(std::time::Instant::now());
         let translation = self
             .client
             .as_ref()
@@ -1488,6 +1497,7 @@ impl EngineBridge {
         let Some(source) = self.translate_source() else {
             return consumed(Vec::new());
         };
+        self.translated_at = Some(std::time::Instant::now());
         if self
             .comp
             .translate
