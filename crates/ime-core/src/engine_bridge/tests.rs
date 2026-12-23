@@ -3315,7 +3315,7 @@ fn discard_drops_the_composition_and_a_late_result() {
 #[test]
 fn select_picks_a_candidate_of_the_open_list() {
     let (mut bridge, _mock) = converting_kisha();
-    let out = bridge.handle_select(4);
+    let out = bridge.handle_select(2);
     assert!(out.consumed);
     assert!(out.actions.contains(&Action::UpdatePreedit {
         text: "記者の汽車".into()
