@@ -847,6 +847,116 @@ pub(crate) fn usually_full(c: char, beside: usize) -> bool {
 /// `symbol_width = "auto"`: every ASCII or full-width ASCII char of `cand`
 /// in the width the text before the caret (`context`) uses.
 ///
+#[derive(PartialEq)]
+enum Numerals {
+    Digits,
+    Kanji,
+}
+
+fn number_said(run: &[char]) -> Option<u64> {
+    let (mut total, mut section, mut digits) = (0u64, 0u64, None::<u64>);
+    for &c in run {
+        let digit = match c {
+            '〇' => Some(0),
+            c => c.to_digit(10).or_else(|| {
+                "一二三四五六七八九"
+                    .chars()
+                    .position(|d| d == c)
+                    .map(|i| i as u32 + 1)
+            }),
+        };
+        if let Some(d) = digit {
+            digits = Some(
+                digits
+                    .unwrap_or(0)
+                    .checked_mul(10)?
+                    .checked_add(u64::from(d))?,
+            );
+            continue;
+        }
+        let (unit, large) = match c {
+            '十' => (10, false),
+            '百' => (100, false),
+            '千' => (1000, false),
+            '万' => (1_0000, true),
+            '億' => (1_0000_0000, true),
+            _ => (1_0000_0000_0000, true),
+        };
+        if large {
+            section = section.checked_add(digits.take().unwrap_or(0))?.max(1);
+            total = total.checked_add(section.checked_mul(unit)?)?;
+            section = 0;
+        } else {
+            section = section.checked_add(digits.take().unwrap_or(1).checked_mul(unit)?)?;
+        }
+    }
+    total.checked_add(section)?.checked_add(digits.unwrap_or(0))
+}
+
+fn numbers_said(text: &str) -> Option<(Numerals, String)> {
+    let chars: Vec<char> = text.chars().map(to_half).collect();
+    let digits = chars.iter().any(char::is_ascii_digit);
+    let kanji = |set: &str| chars.iter().any(|&c| set.contains(c));
+    let form = if digits && !kanji("〇一二三四五六七八九十") {
+        Numerals::Digits
+    } else if !digits && kanji("〇一二三四五六七八九十百千") {
+        Numerals::Kanji
+    } else {
+        return None;
+    };
+    let mut said = String::new();
+    for run in chars.chunk_by(|&a, &b| numeral(a) == numeral(b)) {
+        if numeral(run[0]) {
+            said.push_str(&number_said(run)?.to_string());
+        } else {
+            said.extend(run);
+        }
+    }
+    Some((form, said))
+}
+
+fn counts(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut rest = &chars[..];
+    for run in chars.chunk_by(|&a, &b| numeral(a) == numeral(b)) {
+        rest = &rest[run.len()..];
+        if !numeral(run[0]) {
+            continue;
+        }
+        let first_of_all =
+            run == ['一'] && rest.first() == Some(&'番') && rest.get(1) != Some(&'目');
+        let counted = match rest.first() {
+            Some(&c) => {
+                COUNTERS.contains(c) || "つ丁代か箇%％".contains(c) || matches!(c, 'ァ'..='ヶ')
+            }
+            None => run.len() == chars.len(),
+        };
+        if first_of_all || !counted {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
+    let Some((form, said)) = list
+        .first()
+        .filter(|top| top.chars().any(numeral) && counts(top))
+        .and_then(|top| numbers_said(top))
+    else {
+        return list;
+    };
+    let other = list
+        .iter()
+        .skip(1)
+        .position(|c| numbers_said(c).is_some_and(|(other, same)| other != form && same == said));
+    if let Some(i) = other.filter(|&i| i > 0) {
+        let text = list.remove(i + 1);
+        list.insert(1, text);
+    }
+    list
+}
+
 /// - A digit / letter: the width of the last digit / letter of the context;
 ///   none there, half-width.
 /// - A symbol between two digits / letters: full-width when Japanese text
@@ -1165,6 +1275,44 @@ mod tests {
             "十時：30"
         );
         assert_eq!(digits_by_symbols("ゆいいつ/", "唯一/"), "唯一/");
+    #[test]
+    fn a_number_in_the_other_numerals_comes_second() {
+        let order = |list: &[&str]| {
+            super::other_numerals_second(list.iter().map(|c| c.to_string()).collect()).join(" ")
+        };
+        assert_eq!(
+            order(&["十二月二十四日", "12月廿四日", "12月二十四日", "12月24日"]),
+            "十二月二十四日 12月24日 12月廿四日 12月二十四日"
+        );
+        assert_eq!(
+            order(&["九時", "くじ", "クジ", "9時"]),
+            "九時 9時 くじ クジ"
+        );
+        assert_eq!(order(&["１回", "一階", "一回"]), "１回 一回 一階");
+        assert_eq!(
+            order(&["1万2千円", "壱万円", "一万二千円"]),
+            "1万2千円 一万二千円 壱万円"
+        );
+        assert_eq!(order(&["1200円", "店", "千二百円"]), "1200円 千二百円 店");
+        assert_eq!(order(&["二百五十", "に", "250"]), "二百五十 250 に");
+        assert_eq!(order(&["一番目", "市", "1番目"]), "一番目 1番目 市");
+        assert_eq!(order(&["一ヶ月", "一か月", "1ヶ月"]), "一ヶ月 1ヶ月 一か月");
+        for left in [
+            &["三日後", "3日後", "みっかご"][..],
+            &["九時", "くじ", "8時"],
+            &["九時", "くじ", "9児"],
+            &["今日", "きょう", "1"],
+            &["万が一", "まんがいち", "マンガイチ"],
+            &["一意に", "一位に", "1意に"],
+            &["一番楽", "一番ラク", "1番楽"],
+            &["女子の二", "女子に", "女子の2"],
+            &["99999999999999999999円", "円", "九円"],
+        ] {
+            assert_eq!(order(left), left.join(" "));
+        }
+        assert!(super::other_numerals_second(Vec::new()).is_empty());
+    }
+
         assert_eq!(digits_by_symbols("/いっしょ", "/一緒"), "/一緒");
         assert_eq!(digits_by_symbols("/いっこ", "/一個"), "/1個");
         assert_eq!(digits_by_symbols("さんにん", "三人"), "三人");

@@ -56,6 +56,7 @@ fn parse(reading: &str) -> Option<Request> {
         "きのう" | "昨日" | "さくじつ" => Request::Date(-1),
         "あした" | "あす" | "明日" => Request::Date(1),
         "あさって" | "明後日" => Request::Date(2),
+        "しあさって" | "明々後日" | "明明後日" => Request::Date(3),
         "おととい" | "一昨日" => Request::Date(-2),
         "こんしゅう" | "今週" => Request::Week(0),
         "らいしゅう" | "来週" => Request::Week(1),

@@ -787,6 +787,7 @@ impl EngineBridge {
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
+        arranged = crate::postprocess::other_numerals_second(arranged);
         }
         if self.cfg.date_time_enabled && crate::date_time::is_reading(reading) {
             self.comp.date_time_now.get_or_insert_with(Local::now);
