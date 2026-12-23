@@ -476,13 +476,18 @@ pub fn hand_after_a_stop(
                     .is_some_and(|b| !w.ends_with('れ') || stop(b.chars().next_back()))
             })
     };
-    let Some(top) = candidates.first().filter(|_| reading.contains('て')) else {
+    let said = reading.contains('て') || reading.starts_with("はみが");
+    let Some(top) = candidates.first().filter(|_| said) else {
         return candidates;
     };
     let mut hand = String::with_capacity(top.len());
     for (i, c) in top.char_indices() {
-        let te = matches!(c, 'て' | 'テ') && starts(top, i) && does(&top[i + c.len_utf8()..]);
-        hand.push(if te { '手' } else { c });
+        let after = &top[i + c.len_utf8()..];
+        hand.push(match c {
+            'て' | 'テ' if starts(top, i) && (does(after) || after.starts_with('洗')) => '手',
+            'は' | 'ハ' if i == 0 && starts(top, i) && after.starts_with('磨') => '歯',
+            _ => c,
+        });
     }
     if hand == *top {
         return candidates;
@@ -537,6 +542,46 @@ pub fn what_one_does_before_suru(
             })
         });
     if let Some(at) = better {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
+const STAMPS: &[&str] = &[
+    "記念",
+    "普通",
+    "特殊",
+    "速達",
+    "慶弔",
+    "年賀",
+    "航空",
+    "使用済み",
+    "未使用",
+    "古",
+    "国",
+    "本",
+    "湾",
+    "海外",
+    "円",
+    "アメリカ",
+    "フランス",
+    "ドイツ",
+    "イギリス",
+    "ロシア",
+];
+
+pub fn cut_before_a_stamp(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let noun = |c: char| crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ヺ' | 'ー');
+    let cut = candidates
+        .first()
+        .filter(|_| reading.ends_with("きって"))
+        .and_then(|top| top.strip_suffix("切手"))
+        .filter(|what| what.ends_with(noun) && !STAMPS.iter().any(|s| what.ends_with(s)))
+        .map(|what| format!("{what}切って"));
+    if let Some(at) = candidates
+        .iter()
+        .position(|c| Some(c.as_str()) == cut.as_deref())
+    {
         candidates[..=at].rotate_right(1);
     }
     candidates
@@ -687,12 +732,33 @@ const GOING_ON: &[&str] = &[
     "全部",
 ];
 
+const PASTED: &[&str] = &[
+    "ログ",
+    "スクショ",
+    "スクリーンショット",
+    "リンク",
+    "コード",
+    "エラー",
+    "画像",
+    "写真",
+    "結果",
+    "全文",
+    "全部",
+    "下に",
+    "URL",
+    "付箋",
+    "シール",
+];
+
 pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let mends = reading.contains("なお");
     let scares = reading.contains("こわ") && !reading.contains("つよ");
+    let pastes = ["はるから", "はり", "はっ"]
+        .iter()
+        .any(|r| reading.contains(r));
     let Some(top) = candidates
         .first()
-        .filter(|_| mends || scares || reading.contains("すすめ"))
+        .filter(|_| mends || scares || pastes || reading.contains("すすめ"))
     else {
         return candidates;
     };
@@ -712,17 +778,26 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
             || because
             || GOING_ON.iter().any(|w| top[..i].ends_with(w))
     };
+    let pasted = |i: usize| {
+        let what = top[..i].strip_suffix('を').unwrap_or(&top[..i]);
+        PASTED.iter().any(|w| what.ends_with(w))
+    };
     let mut usual = String::with_capacity(top.len());
     let mut before = None;
     for (i, c) in top.char_indices() {
         let after = &top[i + c.len_utf8()..];
         let verb = |ends: &str| after.starts_with(|c| ends.contains(c));
         let compound = before.is_some_and(|b| "政明統自完根法退主湯全難不".contains(b));
-        usual.push(match c {
+        let written = match c {
             '治' if mends && !compound && verb("らりるれろっしすさせそ") && !ill() => {
                 '直'
             }
             '強' if scares && verb("いくかさ") => '怖',
+            '春' if pastes && after.starts_with("から") && pasted(i) => {
+                usual.push('貼');
+                'る'
+            }
+            '張' if pastes && verb("るりっ") && pasted(i) => '貼',
             '勧' if begins(i)
                 && after.strip_prefix('め').is_some_and(|rest| {
                     rest.is_empty() && !context.ends_with('の')
@@ -735,7 +810,8 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
                 '進'
             }
             _ => c,
-        });
+        };
+        usual.push(written);
         before = Some(c);
     }
     if usual != *top {
@@ -2172,6 +2248,8 @@ mod tests {
             ("てじっそうの", "", "て実装の", "手実装の"),
             ("これてじっそう？", "", "これて実装？", "これ手実装？"),
             ("ここはてじっそう", "", "ここはテ実装", "ここは手実装"),
+            ("てあらって", "", "て洗って", "手洗って"),
+            ("はみがいて", "", "は磨いて", "歯磨いて"),
             (
                 "ぜんぶてへんかんした",
                 "",
@@ -2183,6 +2261,7 @@ mod tests {
         }
         for (reading, context, top) in [
             ("てじっそうの", "食べ", "て実装の"),
+            ("はみがいて", "床", "は磨いて"),
             ("つくれてじっそう", "", "作れて実装"),
             ("つくられてじっそう", "", "つくられて実装"),
             ("ぜんぶみてじっそう", "", "全部見て実装"),
@@ -2193,6 +2272,29 @@ mod tests {
             assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
         }
         assert!(listed("てじっそう", "。", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_noun_before_kitte_is_cut_unless_it_is_a_stamp() {
+        let first = |reading: &str, cands: &[&str]| {
+            let cands = cands.iter().map(|s| s.to_string()).collect();
+            cut_before_a_stamp(reading, cands).remove(0)
+        };
+        let cut = first(
+            "ぶらんちきって",
+            &["ブランチ切手", "ブランチきって", "ブランチ切って"],
+        );
+        assert_eq!(cut, "ブランチ切って");
+        for (reading, top, other) in [
+            ("きねんきって", "記念切手", "記念切って"),
+            ("84えんきって", "84円切手", "84円切って"),
+            ("きって", "切手", "切って"),
+            ("ふるいきって", "古い切手", "古い切って"),
+            ("ぶらんちきって", "ブランチ切手", "ブランチ斬って"),
+        ] {
+            assert_eq!(first(reading, &[top, other]), top);
+        }
+        assert!(cut_before_a_stamp("きって", Vec::new()).is_empty());
     }
 
     #[test]
@@ -2298,6 +2400,14 @@ mod tests {
             ("つぎはすすめてくれ", "", "次は勧めてくれ", "次は進めてくれ"),
             ("すすめといて", "", "勧めといて", "進めといて"),
             ("おばけがこわい", "", "お化けが強い", "お化けが怖い"),
+            ("ろぐはるからみて", "", "ログ春から見て", "ログ貼るから見て"),
+            ("ろぐをはるから", "", "ログを春から", "ログを貼るから"),
+            (
+                "えらーはりますね",
+                "",
+                "エラー張りますね",
+                "エラー貼りますね",
+            ),
             ("じゃあすすめ", "", "じゃあ勧め", "じゃあ進め"),
             (
                 "くるからすすめておいて",
@@ -2322,6 +2432,10 @@ mod tests {
             ("すすめどおり", "", "勧めどおり"),
             ("すすめというか", "", "勧めというか"),
             ("こわいしつよい", "", "怖いし強い"),
+            ("らいねんはるから", "", "来年春から"),
+            ("ばいとをはるから", "", "バイトを春から"),
+            ("ろぐはるまで", "", "ログ春まで"),
+            ("ねをはった", "", "根を張った"),
             ("てごわい", "", "手強い"),
             ("すすめ", "学問の", "勧め"),
             ("がくもんのすすめ", "", "学問の勧め"),

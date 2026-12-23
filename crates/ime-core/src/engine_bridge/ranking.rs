@@ -770,6 +770,7 @@ impl EngineBridge {
             }
             None => processed,
         };
+        let processed = crate::postprocess::cut_before_a_stamp(reading, processed);
         let processed =
             crate::postprocess::pieces_after_a_number(reading, &self.ctx.context, processed);
         let processed =
