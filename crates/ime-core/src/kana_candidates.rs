@@ -69,6 +69,14 @@ pub const SHORT_READING: usize = 3;
 
 const WORDS_ABOVE_KATAKANA: usize = 6;
 
+fn cuts_the_last_kana_off(c: &str) -> bool {
+    let mut back = c.chars().rev();
+    back.next()
+        .is_some_and(|l| "とはにのでをがもやへ".contains(l))
+        && back.clone().next().is_some()
+        && back.all(|c| matches!(c, 'ァ'..='ヺ' | 'ー'))
+}
+
 pub fn arrange_short(
     reading: &str,
     list: Vec<String>,
@@ -79,6 +87,7 @@ pub fn arrange_short(
         return list;
     }
     let katakana = to_katakana(reading);
+    let one_word = list[0] == katakana;
     let (mut words, mut other_script, mut misread) = (Vec::new(), Vec::new(), Vec::new());
     let (mut kana, mut in_katakana) = (None, None);
     for (i, c) in list.into_iter().enumerate() {
@@ -90,6 +99,8 @@ pub fn arrange_short(
             kana = Some(c);
         } else if c == katakana && i > 1 {
             in_katakana = Some(c);
+        } else if one_word && cuts_the_last_kana_off(&c) {
+            misread.push(c);
         } else if written(|c| crate::postprocess::to_half(c).is_ascii_digit()) || listed(&c) {
             words.push(c);
         } else if written(|c| crate::postprocess::to_half(c).is_ascii_alphabetic()) || !kanji {
@@ -251,6 +262,20 @@ mod tests {
         assert_eq!(short("はし", &two), v(&two));
         let long = ["橋を", "橋本", "はしをを", "端を"];
         assert_eq!(short("はしをを", &long), v(&long));
+    }
+
+    #[test]
+    fn a_word_in_katakana_is_not_cut_before_its_last_kana() {
+        let short =
+            |reading: &str, list: &[&str]| arrange_short(reading, v(list), |_| true, |_| true);
+        assert_eq!(
+            short("はーと", &["ハート", "ハーと", "はーと", "♡"]),
+            v(&["ハート", "♡", "はーと", "ハーと"])
+        );
+        let mine = ["俺が", "オレが", "おれが"];
+        assert_eq!(short("おれが", &mine), v(&mine));
+        let spelled = ["ヤバイ", "ヤバい", "やばい"];
+        assert_eq!(short("やばい", &spelled), v(&spelled));
     }
 
     #[test]

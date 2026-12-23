@@ -13,6 +13,52 @@ const TABLE: &str = include_str!("../data/emoji.tsv");
 const INLINE: usize = 3;
 const WORDS_BEFORE: usize = 7;
 
+const EMOJI_BEFORE_KAOMOJI: usize = 9;
+
+const ALSO: &[(&str, &[&str])] = &[
+    ("わらい", &["にこにこ"]),
+    ("わら", &["にこにこ"]),
+    ("わらう", &["にこにこ"]),
+    ("えがお", &["にこにこ"]),
+    ("かお", &["にこにこ", "なく", "びっくり", "むか", "てれ"]),
+    ("なき", &["なく"]),
+    ("なける", &["なく"]),
+    ("かなしい", &["しくしく"]),
+    ("かなしみ", &["かなしい", "しくしく"]),
+    ("おこ", &["ぷんぷん", "むか"]),
+    ("おこり", &["ぷんぷん", "むか"]),
+    ("おこる", &["ぷんぷん", "むか"]),
+    ("おどろき", &["びっくり"]),
+    ("おどろく", &["びっくり"]),
+    ("よろこび", &["うれしい", "わーい"]),
+    ("よろこぶ", &["うれしい", "わーい"]),
+    ("やった", &["わーい", "ばんざい"]),
+    ("てれる", &["てれ"]),
+    ("あせる", &["あせ"]),
+    ("ねむり", &["ねむい", "ねる"]),
+    ("ねむる", &["ねむい", "ねる"]),
+    ("しょぼん", &["しょぼーん", "しょんぼり"]),
+    ("ぺこ", &["ぺこり"]),
+    ("ぺこぺこ", &["ぺこり"]),
+    ("おねがい", &["ぺこり"]),
+    ("おねがいします", &["おねがい", "ぺこり"]),
+    ("すみません", &["ごめん"]),
+    ("すいません", &["ごめん"]),
+    ("すまん", &["ごめん"]),
+    ("さんきゅー", &["ありがとう"]),
+    ("かんしゃ", &["ありがとう"]),
+    ("おつ", &["ぺこり"]),
+    ("おつかれ", &["ぺこり"]),
+    ("おつかれさま", &["ぺこり"]),
+    ("りょうかい", &["けいれい"]),
+    ("らじゃー", &["けいれい"]),
+    ("こまる", &["こまった", "うーん"]),
+    ("こまった", &["うーん"]),
+    ("ぎもん", &["はてな"]),
+    ("おけ", &["おっけー"]),
+    ("おわった", &["おわた"]),
+];
+
 /// Particles a reading of an emoji may end in.
 const PARTICLES: &[&str] = &["を", "が", "は", "に", "で", "の", "と", "も", "や"];
 
@@ -69,6 +115,19 @@ fn named(reading: &str) -> Vec<(&'static str, bool)> {
         .collect()
 }
 
+fn named_or_alike(reading: &str) -> Vec<(&'static str, bool)> {
+    let mut found = named(reading);
+    let alike = ALSO.iter().find(|(r, _)| *r == reading);
+    for other in alike.map_or(&[][..], |(_, others)| others) {
+        for symbol in named(other) {
+            if !found.contains(&symbol) {
+                found.push(symbol);
+            }
+        }
+    }
+    found
+}
+
 fn all(kaomoji: bool) -> Vec<String> {
     rows()
         .filter_map(symbol)
@@ -84,7 +143,7 @@ pub fn candidates(reading: &str) -> (Vec<String>, Vec<String>) {
         "かおもじ" => return (Vec::new(), all(true)),
         _ => {}
     }
-    let mut found = named(reading);
+    let mut found = named_or_alike(reading);
     let mut particle = "";
     if found.is_empty() {
         if let Some((w, p)) = PARTICLES
@@ -107,8 +166,10 @@ pub fn candidates(reading: &str) -> (Vec<String>, Vec<String>) {
     // with a particle (かさの: ⛱の) they are a guess: at the end only
     let inline_n = if particle.is_empty() { INLINE } else { 0 };
     let inline: Vec<String> = emoji.iter().take(inline_n).cloned().collect();
-    let mut end: Vec<String> = emoji.into_iter().skip(inline_n).collect();
+    let mut rest = emoji.into_iter().skip(inline_n);
+    let mut end: Vec<String> = rest.by_ref().take(EMOJI_BEFORE_KAOMOJI).collect();
     end.extend(kaomoji);
+    end.extend(rest);
     (inline, end)
 }
 
@@ -199,6 +260,42 @@ mod tests {
                 rows.get(reading).cloned().unwrap_or_default()
             );
         }
+    }
+
+    #[test]
+    fn a_word_of_a_face_has_the_faces_of_the_words_like_it() {
+        for (reading, others) in ALSO {
+            assert!(
+                named(reading).len() < named_or_alike(reading).len(),
+                "{reading}"
+            );
+            for other in *others {
+                assert!(!named(other).is_empty(), "{other}");
+            }
+        }
+        let of = |reading: &str| {
+            let (mut first, end) = candidates(reading);
+            first.extend(end);
+            first
+        };
+        for (reading, symbols) in [
+            ("わらい", &["😁", "(笑)", "(^o^)"][..]),
+            ("なき", &["😢", "(泣)", "(T_T)"]),
+            ("おこ", &["😠"]),
+            ("おけ", &["🪣", "👌"]),
+        ] {
+            let list = of(reading);
+            for s in symbols {
+                assert!(list.contains(&s.to_string()), "{reading} {s}");
+            }
+        }
+        let faces = of("かお");
+        let at = |s: &str| faces.iter().position(|c| c == s).unwrap();
+        assert_eq!(at("(^o^)"), INLINE + EMOJI_BEFORE_KAOMOJI + 1);
+        assert_eq!(
+            faces.len(),
+            faces.iter().collect::<std::collections::HashSet<_>>().len()
+        );
     }
 
     #[test]
