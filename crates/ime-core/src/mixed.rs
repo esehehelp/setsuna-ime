@@ -278,6 +278,9 @@ struct LexiconCostCache {
     len: usize,
 }
 
+const LEFTOVER_WORD: u32 = 200;
+const WORD_BEGUN: usize = 3;
+const LEFTOVER_LONG_WORD: u32 = 20;
 const FILE_ENGLISH: u32 = 20;
 const NOUN_WITHIN: f32 = 1.5;
 const DOMAINS: &[&str] = &[
@@ -558,14 +561,102 @@ impl MixedModel {
     ) -> Vec<Span> {
         let (spans, cost) = self.segment_masked(typed, before, fin, None);
         let spans = self.letter_words(typed, before, fin, spans, cost);
-        match lexicon {
+        let spans = match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, spans);
                 self.file_names(lexicon, typed, spans)
             }
             None => spans,
+        };
+        let spans = if fin {
+            spans
+        } else {
+            self.english_before_a_space(typed, before, lexicon, spans)
+        };
+        self.letters_as_typed(typed, fin, spans)
+    }
+
+    fn english_before_a_space(
+        &self,
+        typed: &str,
+        before: Option<&str>,
+        lexicon: Option<&Lexicon>,
+        spans: Vec<Span>,
+    ) -> Vec<Span> {
+        let Some(space) = typed.trim_end().rfind(' ') else {
+            return spans;
+        };
+        let words = typed[..space].trim_end();
+        let end = words.chars().count();
+        if !words.ends_with(|c: char| c.is_ascii_lowercase())
+            || spans
+                .iter()
+                .all(|s| s.lang == Lang::En || end <= s.start || s.end < end)
+        {
+            return spans;
         }
+        let word = typed.trim_end()[space + 1..].len();
+        let read = if word < WORD_BEGUN {
+            &typed[..=space]
+        } else {
+            typed
+        };
+        let done = self.segment_once(read, before, true, lexicon);
+        match done.iter().find(|s| s.end == end) {
+            Some(s) if s.lang == Lang::En => protect_ranges(&[(s.start, s.end)], spans),
+            _ => spans,
+        }
+    }
+
+    fn letters_as_typed(&self, typed: &str, fin: bool, spans: Vec<Span>) -> Vec<Span> {
+        if spans.iter().all(|s| s.lang == Lang::En) {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        let mut ranges = expressions(&chars, &spans);
+        for s in spans.iter().filter(|s| s.lang == Lang::Ja) {
+            let mut at = s.start;
+            while at < s.end {
+                let end = (at..s.end)
+                    .find(|&i| !chars[i].is_ascii_lowercase())
+                    .unwrap_or(s.end);
+                let opens = at == 0 || !chars[at - 1].is_ascii_alphanumeric();
+                if opens && !ranges.iter().any(|r| r.0 < end && at < r.1) {
+                    let done = fin || end < chars.len();
+                    let after_english = at > 1
+                        && chars[at - 1] == ' '
+                        && spans.iter().any(|s| s.lang == Lang::En && s.end == at - 1);
+                    if let Some(n) = self.word_with_a_leftover(&chars[at..end], done) {
+                        ranges.push((at, at + n));
+                    } else if !done
+                        && after_english
+                        && self.word_with_a_leftover(&chars[at..end], true) == Some(end - at)
+                    {
+                        ranges.push((at, end));
+                    }
+                }
+                at = end + 1;
+            }
+        }
+        ranges.sort_unstable();
+        protect_ranges(&ranges, spans)
+    }
+
+    fn word_with_a_leftover(&self, run: &[char], done: bool) -> Option<usize> {
+        let first = leftover(run, done)?;
+        ((first + 1).max(2)..=run.len()).rev().find(|&n| {
+            let word: String = run[..n].iter().collect();
+            let least = match n {
+                2 if first == 0 || word == "ok" && run.len() > 2 => return false,
+                2 | 3 => LEFTOVER_WORD,
+                _ => LEFTOVER_LONG_WORD,
+            };
+            self.tables
+                .word(&word)
+                .is_some_and(|(ja, en)| ja.max(en) >= least)
+                && leftover(&run[n..], done).is_none()
+        })
     }
 
     fn file_names(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
@@ -2278,6 +2369,92 @@ fn whole_kana(word: &[char]) -> Option<String> {
     (!kana.is_empty()).then_some(kana)
 }
 
+fn leftover(run: &[char], done: bool) -> Option<usize> {
+    romaji_units(run, done)
+        .iter()
+        .find(|u| match u.kind {
+            UnitKind::Pending => done || u.end < run.len(),
+            UnitKind::Char(c) => c.is_ascii_alphabetic(),
+            UnitKind::Kana(_) => false,
+        })
+        .map(|u| u.start)
+}
+
+fn expressions(chars: &[char], spans: &[Span]) -> Vec<(usize, usize)> {
+    let operator = |i: usize| {
+        chars.get(i).is_some_and(|c| {
+            "=<>+*^_|&".contains(*c) || *c == '-' && chars.get(i + 1) == Some(&'>')
+        })
+    };
+    let letter = |i: usize| chars.get(i).is_some_and(char::is_ascii_lowercase);
+    let digit = |i: usize| chars.get(i).is_some_and(char::is_ascii_digit);
+    let term = |i: usize| {
+        if digit(i) {
+            (i..chars.len()).find(|&k| !digit(k)).or(Some(chars.len()))
+        } else {
+            (letter(i)
+                && (!letter(i + 1)
+                    || leftover(&chars[i..i + 2], false) == Some(0)
+                    || spans
+                        .iter()
+                        .any(|s| s.lang == Lang::En && s.start == i && s.end == i + 1)))
+            .then_some(i + 1)
+        }
+    };
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let opens = i == 0 || !chars[i - 1].is_alphanumeric() && !operator(i - 1);
+        if opens && letter(i) && operator(i + 1) {
+            let mut end = i;
+            let mut at = i + 1;
+            loop {
+                let next = (at..chars.len())
+                    .find(|&k| !operator(k))
+                    .unwrap_or(chars.len());
+                if next == at {
+                    break;
+                }
+                match term(next) {
+                    Some(e) => {
+                        end = e;
+                        at = e;
+                    }
+                    None => {
+                        if chars[at..next] == ['+', '+'] {
+                            end = next;
+                        }
+                        break;
+                    }
+                }
+            }
+            if end > i {
+                out.push((i, end));
+                i = end;
+                continue;
+            }
+        }
+        let pair = chars.get(i..i + 2).is_some_and(|two| match two {
+            ['=', '>'] | ['<', '='] | ['>', '='] | ['<', '-'] => true,
+            ['-', '>'] => i == 0 || !"aiueo".contains(chars[i - 1]) || in_english(spans, i - 1),
+            _ => false,
+        });
+        if pair {
+            out.push((i, i + 2));
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn in_english(spans: &[Span], i: usize) -> bool {
+    spans
+        .iter()
+        .any(|s| s.lang == Lang::En && s.start <= i && i < s.end)
+}
+
 fn names_a_file(lexicon: &Lexicon, kana: &str) -> bool {
     let hiragana = |c: char| matches!(c, 'ぁ'..='ゖ');
     let noun = |name: &str| {
@@ -3101,6 +3278,70 @@ pub(crate) mod tests {
         let params = "switch_in=1\nswitch_out=5.7\nen_en=8.4\nstart_en=3\nleftover=30.7\n\
                       upper=30.7\nknown=0.95\nja_text=0.99\nsymbol=5.9\ndigit=2.7\ncase_break=11.2\n";
         MixedModel::from_texts(&kana, &format!("{latin}{more}"), Some(params)).unwrap()
+    }
+
+    #[test]
+    fn a_letter_joined_by_a_sign_is_a_letter_and_an_arrow_is_as_typed() {
+        let m = model();
+        for (typed, want) in [
+            ("a>b", "a>b"),
+            ("a=1", "a=1"),
+            ("i=0kara", "i=0から"),
+            ("i++", "i++"),
+            ("a+b=c", "a+b=c"),
+            ("a*bwotsukau", "a*bをつかう"),
+            ("(a>b)", "（a>b）"),
+            ("a->b", "a->b"),
+            ("1->2", "1->2"),
+            ("->", "->"),
+            ("ashita=>kita", "あした=>きた"),
+            ("ko-hi->kita", "こーひー＞きた"),
+            ("kita>ashita", "きた＞あした"),
+            ("kita>", "きた＞"),
+            ("a-", "あー"),
+            ("aa=", "ああ＝"),
+        ] {
+            assert_eq!(shown(&m, typed, None), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_a_letter_romaji_leaves_over_is_english() {
+        let m =
+            model_with("ux\t1443\t7\noff\t4195\t1893\nbt\t203\t43\ncron\t190\t0\nok\t900\t90\n");
+        for (typed, want) in [
+            ("uxkaigi", "uxかいぎ"),
+            ("50%off", "50％off"),
+            ("50%offdesu", "50％offです"),
+            ("(off)", "（off）"),
+            ("cronhakita", "cronはきた"),
+        ] {
+            assert_eq!(shown(&m, typed, None), want, "{typed}");
+        }
+        for (typed, done, want) in [
+            ("oknani", true, None),
+            ("ok", true, Some(2)),
+            ("ok", false, None),
+            ("off", false, None),
+            ("offd", false, Some(3)),
+            ("btesuto", true, None),
+            ("kita", true, None),
+        ] {
+            let run: Vec<char> = typed.chars().collect();
+            assert_eq!(m.word_with_a_leftover(&run, done), want, "{typed} {done}");
+        }
+    }
+
+    #[test]
+    fn a_word_english_before_a_space_stays_english_as_the_next_is_typed() {
+        let m = model_with("use\t900\t9000\nkey\t1670\t691\n");
+        let typing = |typed: &str| render(typed, &m.segment_with(typed, None, false, None), true);
+        let english = |typed: &str| typing(typed).starts_with("use");
+        assert!(english("use "));
+        for typed in ["use k", "use ke", "use key", "use key ", "use key k"] {
+            assert!(english(typed), "{typed}: {}", typing(typed));
+        }
+        assert_eq!(typing("use key"), "use key");
     }
 
     #[test]
