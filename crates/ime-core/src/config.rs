@@ -1243,7 +1243,7 @@ impl Config {
             return Err(e).with_context(|| format!("write {}", tmp.display()));
         }
         prepare(&tmp);
-        if let Err(e) = std::fs::rename(&tmp, path) {
+        if let Err(e) = crate::private_file::replace(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(e).with_context(|| format!("replace {}", path.display()));
         }

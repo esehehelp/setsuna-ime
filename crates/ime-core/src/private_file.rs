@@ -225,6 +225,24 @@ pub fn try_locked<T>(
     done.map(Some)
 }
 
+const REPLACE_TRIES: u32 = 12;
+const REPLACE_WAIT: Duration = Duration::from_millis(5);
+
+pub(crate) fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    let in_use = |e: &std::io::Error| {
+        cfg!(windows)
+            && (e.kind() == std::io::ErrorKind::PermissionDenied
+                || matches!(e.raw_os_error(), Some(32 | 33)))
+    };
+    for _ in 1..REPLACE_TRIES {
+        match std::fs::rename(from, to) {
+            Err(e) if in_use(&e) => std::thread::sleep(REPLACE_WAIT),
+            done => return done,
+        }
+    }
+    std::fs::rename(from, to)
+}
+
 /// `bytes` written to `path`, made or replaced at once: written whole to a
 /// file of its own next to it, then moved over it, so that a reader (the
 /// IME of another app reading the user dictionary as the settings page
@@ -244,7 +262,7 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&tmp, path)
+        replace(&tmp, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -254,6 +272,37 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_open_for_a_moment_is_still_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("setsuna-replace-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "old").unwrap();
+        let hold = |ms: u64| {
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&path)
+                .unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+                drop(file);
+            })
+        };
+        let held = hold(15);
+        super::write(&path, b"new").unwrap();
+        held.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let held = hold(1500);
+        assert!(super::write(&path, b"newer").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        held.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn one_holds_the_lock_and_the_next_gets_it_once_it_is_let_go() {
         let dir = std::env::temp_dir().join(format!("setsuna-lock-{}", std::process::id()));
