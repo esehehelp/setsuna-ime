@@ -207,6 +207,10 @@ const ARU: [&str; 6] = ["あっ", "ある", "あり", "あれ", "あら", "あ�
 fn starts_segment(prev: &Word, w: &Word) -> bool {
     let (pos, pos2, s) = (w.pos.as_str(), w.pos2.as_str(), w.surface.as_str());
     let noun = |p: &str| NOUNISH.contains(&p);
+    let sign = |w: &Word| w.surface.chars().all(crate::segments::stands_alone);
+    if sign(w) || sign(prev) && prev.pos != "補助記号" {
+        return false;
+    }
     if pos == "補助記号" {
         return pos2 == "括弧開";
     }
@@ -408,6 +412,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fixed, [0, 2, 3]);
+    }
+
+    #[test]
+    fn a_sign_the_analysis_reads_as_a_verb_starts_nothing() {
+        let word = |surface: &str, start: usize, reading: &str, pos: &str| Word {
+            surface: surface.into(),
+            start,
+            end: start + surface.chars().count(),
+            reading: Some(reading.into()),
+            pos: pos.into(),
+            pos2: "一般".into(),
+            ..Default::default()
+        };
+        let w = [
+            word("12", 0, "じゅうに", "名詞"),
+            word("/", 2, "わる", "動詞"),
+            word("24", 3, "にじゅうよん", "名詞"),
+            word("の", 5, "の", "助詞"),
+            word("予定", 6, "よてい", "名詞"),
+        ];
+        let (_, segs, _) = cut(
+            "12/24の予定",
+            "12/24のよてい",
+            &w,
+            &[0, 1, 2, 3, 4, 5, 6, 7],
+        )
+        .unwrap();
+        assert_eq!(
+            texts("12/24の予定", "12/24のよてい", &segs),
+            pairs(&[("12/24の", "12/24の"), ("予定", "よてい")])
+        );
     }
 
     #[test]

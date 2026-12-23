@@ -170,7 +170,7 @@ fn closes(c: char) -> bool {
     "）)】〕］]｝}！？!?".contains(c)
 }
 
-fn stands_alone(c: char) -> bool {
+pub(crate) fn stands_alone(c: char) -> bool {
     "%％°&＆#＃@＠~～*＊=＝+＋/／¥￥$＄".contains(c)
 }
 
@@ -179,6 +179,26 @@ fn symbol_cut(t: &[char], i: usize) -> bool {
     (opens(b) && !opens(a))
         || (closes(a) && !closes(b) && starts_word(b))
         || stands_alone(a) != stands_alone(b)
+}
+
+fn inside_what_was_typed(t: &[char], starts: &[usize], i: usize) -> bool {
+    let run = |k: &usize| stands_alone(t[*k]);
+    let from = (0..i).rev().take_while(run).last().unwrap_or(i);
+    let to = (i..t.len()).take_while(run).last().map_or(i, |k| k + 1);
+    let as_typed = |a: usize, b: usize| (a..b).all(|k| starts[k + 1] == starts[k] + 1);
+    let before = from
+        .checked_sub(1)
+        .filter(|&k| t[k].is_ascii_graphic() && as_typed(k, from));
+    let letter = before.is_some_and(|k| t[k].is_ascii_alphabetic());
+    let next = t.get(to).copied();
+    let latin_next = next.is_some_and(|c| c.is_ascii_alphanumeric()) && as_typed(from, to);
+    let kana_next = next.is_none_or(is_hiragana);
+    if i == from {
+        before.is_some() && latin_next || letter && kana_next
+    } else {
+        let opens_a_word = from == 0 || t[from - 1] == ' ' || is_hiragana(t[from - 1]);
+        latin_next && (before.is_some() || opens_a_word) || before.is_some() && kana_next
+    }
 }
 
 static SYMBOL_SEGMENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -208,7 +228,12 @@ fn cut_at_symbols(text: &str, starts: &[usize], segs: Vec<Segment>) -> Vec<Segme
             .take(seg.text.1)
             .skip(seg.text.0 + 1);
         for (i, &r) in inside {
-            if symbol_cut(&t, i) && cur.reading.0 < r && r < cur.reading.1 {
+            if symbol_cut(&t, i)
+                && cur.reading.0 < r
+                && r < cur.reading.1
+                && !((stands_alone(t[i - 1]) || stands_alone(t[i]))
+                    && inside_what_was_typed(&t, starts, i))
+            {
                 out.push(Segment {
                     reading: (cur.reading.0, r),
                     text: (cur.text.0, i),
@@ -328,6 +353,30 @@ mod tests {
         let starts = [0, 0, 3];
         let segs = cut_at_symbols(t, &starts, whole(t, r));
         assert_eq!(texts(t, r, &segs), pairs(&[("A/", "えい/"), ("B", "びー")]));
+    }
+
+    #[test]
+    fn a_symbol_among_letters_and_digits_as_typed_cuts_nothing() {
+        for (text, reading, want) in [
+            ("2026/12/24の", "2026/12/24の", "2026/12/24の"),
+            ("Q&Aを", "Q&Aを", "Q&Aを"),
+            ("C++で", "C++で", "C++で"),
+            ("C#", "C#", "C#"),
+            ("test@gmail.comに", "test@gmail.comに", "test@gmail.comに"),
+            ("https://a.comを", "https://a.comを", "https://a.comを"),
+            ("は#12を", "は#12を", "は|#12を"),
+            ("100％の", "100%の", "100|％の"),
+            ("50％オフ", "50%おふ", "50|％|オフ"),
+            ("東京/A", "とうきょう/A", "東京|/|A"),
+        ] {
+            let starts = char_starts(reading, text, None).unwrap();
+            let segs = cut_at_symbols(text, &starts, whole(text, reading));
+            let got: Vec<String> = texts(text, reading, &segs)
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect();
+            assert_eq!(got.join("|"), want);
+        }
     }
 
     #[test]
