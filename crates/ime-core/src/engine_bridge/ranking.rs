@@ -250,6 +250,10 @@ pub(super) fn order_candidates_with(
         // it put more golds in the first 20 (AJIMEE 87.9 -> 91.2, its proper
         // nouns 78.3 -> 83.3) either way.
         let model_top = order.first().copied();
+        let short = r.chars().count() <= crate::lexicon::WORD_READING;
+        if short || mode == Order::Whole {
+            lex.reading_words(&r);
+        }
         let judged: Vec<Option<(f32, usize, usize)>> =
             result.candidates.iter().map(|c| judge(lex, c)).collect();
         let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _, _)| c)).collect();
@@ -272,7 +276,6 @@ pub(super) fn order_candidates_with(
         // scored `ADDED_BELOW` under its top: the lexicon's cost places
         // them
         let top = result.scores[0];
-        let short = r.chars().count() <= crate::lexicon::WORD_READING;
         let conversions = if mode == Order::Whole && !short {
             lex.convert(&r, crate::lexicon::CONVERSIONS)
         } else {

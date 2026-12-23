@@ -196,11 +196,7 @@ impl Entry<'_> {
     /// What the word costs more when it ends the reading (`last`): a
     /// prefix, `PREFIX_LAST`.
     fn ending(&self, last: bool) -> f32 {
-        if last && usize::from(self.class) == PREFIX {
-            PREFIX_LAST
-        } else {
-            0.0
-        }
+        ending(self.class, last)
     }
 }
 
@@ -274,6 +270,7 @@ pub struct Lexicon {
     at: [usize; 8],
     /// A version 4 file's sections (`at` unused).
     packed: Option<packed::Packed>,
+    latest: Mutex<Option<Arc<ReadingWords>>>,
 }
 
 impl std::fmt::Debug for Lexicon {
@@ -358,6 +355,7 @@ impl Lexicon {
                 at: [0; 8],
                 packed: Some(p),
                 bytes,
+                latest: Default::default(),
             });
         }
         let (keys, entries, key_bytes, reading_bytes) =
@@ -391,6 +389,7 @@ impl Lexicon {
             partial,
             at,
             packed: None,
+            latest: Default::default(),
         })
     }
 
@@ -711,6 +710,7 @@ impl Lexicon {
         let r: Vec<(usize, char)> = reading.char_indices().collect();
         let m = r.len();
         let byte = |j: usize| r.get(j).map_or(reading.len(), |&(b, _)| b);
+        let known = self.reading_words(reading);
         let mut texts: Vec<Text> = vec![Text::default()];
         let mut pieces: Vec<Text> = vec![Text::default()];
         let mut paths: Vec<Vec<Arrival>> = vec![Vec::new(); m + 1];
@@ -756,19 +756,19 @@ impl Lexicon {
             }
             // (to, surface, cost, lid, rid)
             let mut steps: Vec<(usize, usize, f32, u16, u16)> = Vec::new();
-            let mut per: (usize, Vec<String>) = (usize::MAX, Vec::new());
-            self.reading_prefixes(&reading[byte(j)..], |len, surface, e| {
+            let mut per: (usize, Vec<&str>) = (usize::MAX, Vec::new());
+            for e in &known.at[j] {
+                let (chars, surface) = (e.chars, known.surface(e));
                 // each reading's cheapest few surfaces
-                if per.0 != len {
-                    per = (len, Vec::new());
+                if per.0 != chars {
+                    per = (chars, Vec::new());
                 }
-                if !per.1.iter().any(|s| s == surface) {
+                if !per.1.contains(&surface) {
                     if per.1.len() == per_reading {
-                        return;
+                        continue;
                     }
-                    per.1.push(surface.to_string());
+                    per.1.push(surface);
                 }
-                let chars = reading[byte(j)..byte(j) + len].chars().count();
                 let last = j + chars == m;
                 let lone = words_only
                     && chars < m
@@ -786,11 +786,11 @@ impl Lexicon {
                 steps.push((
                     j + chars,
                     pieces.len() - 1,
-                    e.cost + e.ending(last) + if lone { LONE_KANJI } else { 0.0 },
+                    e.cost + ending(e.class, last) + if lone { LONE_KANJI } else { 0.0 },
                     e.lid,
                     e.rid,
                 ));
-            });
+            }
             let c = r[j].1;
             if !(words_only && is_kana(c)) {
                 let typed = if is_kana(c) { KANA_COST } else { TYPED_COST };
@@ -1245,8 +1245,77 @@ impl Lexicon {
         best.pop()?.map(|(_, reading)| reading)
     }
 
+    fn latest_words(&self, reading: &str) -> Option<Arc<ReadingWords>> {
+        let latest = self.latest.lock().ok()?;
+        latest.as_ref().filter(|w| w.reading == reading).cloned()
+    }
+
+    pub fn reading_words(&self, reading: &str) -> Arc<ReadingWords> {
+        if let Some(known) = self.latest_words(reading) {
+            return known;
+        }
+        let mut words = ReadingWords {
+            reading: reading.to_string(),
+            surfaces: String::new(),
+            at: Vec::new(),
+            heads: Default::default(),
+        };
+        for (start, _) in reading.char_indices() {
+            let mut here: Vec<Known> = Vec::new();
+            let mut read = (0, 0);
+            self.reading_prefixes(&reading[start..], |len, surface, e| {
+                if read.0 != len {
+                    read = (len, reading[start..start + len].chars().count());
+                }
+                let from = words.surfaces.len();
+                words.surfaces.push_str(surface);
+                here.push(Known {
+                    from,
+                    to: words.surfaces.len(),
+                    chars: read.1,
+                    lid: e.lid,
+                    rid: e.rid,
+                    class: e.class,
+                    cost: e.cost,
+                });
+            });
+            words.at.push(here);
+        }
+        let words = Arc::new(words);
+        if let Ok(mut latest) = self.latest.lock() {
+            *latest = Some(words.clone());
+        }
+        words
+    }
+
+    fn reads_as_written(&self, text: &str, reading: &str) -> bool {
+        let Some(known) = self.latest_words(reading) else {
+            return false;
+        };
+        let t: Vec<(usize, char)> = text.char_indices().collect();
+        let r: Vec<char> = reading.chars().collect();
+        let (n, m) = (t.len(), r.len());
+        let mut reached = vec![vec![false; m + 1]; n + 1];
+        reached[0][0] = true;
+        for i in 0..n {
+            for j in (0..m).filter(|&j| reached[i][j]).collect::<Vec<_>>() {
+                for w in known.starting(j, &text[t[i].0..]) {
+                    reached[i + w.letters][j + w.chars] = true;
+                }
+                let c = t[i].1;
+                if is_kana(c) && crate::reading_align::to_hira(c) == r[j] {
+                    reached[i + 1][j + 1] = true;
+                }
+            }
+        }
+        reached[n][m]
+    }
+
     pub fn reads_as(&self, text: &str, reading: &str) -> bool {
         use crate::reading_align::{to_hira, unvoiced};
+        if self.reads_as_written(text, reading) {
+            return true;
+        }
         let t: Vec<char> = text.chars().collect();
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (t.len(), r.len());
@@ -1405,15 +1474,17 @@ impl Lexicon {
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (s.len(), r.len());
         let at = |i: usize| s.get(i).map_or(surface.len(), |&(b, _)| b);
+        let known = self.latest_words(reading).filter(|_| m <= MAX_KEY_CHARS);
         // the lexicon's words starting at each char: (chars, reading chars, entry)
         let mut words: Vec<Vec<(usize, Vec<char>, Entry<'_>)>> = vec![Vec::new(); n];
-        for (i, w) in words.iter_mut().enumerate() {
+        for (i, w) in words.iter_mut().enumerate().filter(|_| known.is_none()) {
             let start = at(i);
             self.prefixes(&surface[start..], |len, e| {
                 let chars = surface[start..start + len].chars().count();
                 w.push((chars, e.reading.chars().collect(), e));
             });
         }
+        let mut fits: Vec<Fit> = Vec::new();
         // the cheapest path to each (surface char, reading char) by the right
         // id it ends with
         const START: u8 = u8::MAX;
@@ -1450,49 +1521,65 @@ impl Lexicon {
             for (j, here) in row {
                 let (plain, (pieces, breaks)) = cheapest(&here);
                 let head: String = r[j.saturating_sub(1)..j].iter().collect();
-                for (chars, wr, e) in &words[i] {
-                    if r.len() - j >= wr.len() && r[j..j + wr.len()] == wr[..] {
-                        let (i2, j2) = (i + chars, j + wr.len());
-                        let word = &surface[at(i)..at(i2)];
-                        let read: String = wr.iter().collect();
-                        let class = CLASSES
-                            .get(usize::from(e.class))
-                            .copied()
-                            .unwrap_or("other");
-                        let own = e.cost + e.ending(i2 == n && j2 == m);
-                        let lone = usize::from(n > 1 && lone_katakana(word));
-                        for &(rid, c, (p, b), before) in &here {
-                            let after = CLASSES.get(usize::from(before)).copied();
-                            let counted = match class {
-                                "part" | "aux" => match after {
-                                    _ if before == START => 1,
-                                    Some(a) if !matches!(a, "part" | "aux" | "sym") => {
-                                        usize::from(!attaches((a, &head), word, class))
-                                    }
-                                    _ => 0,
-                                },
-                                "sym" => 0,
-                                "noun" | "suff"
-                                    if compounds
-                                        && matches!(
-                                            after,
-                                            Some("noun" | "propn" | "pref" | "suff")
-                                        ) =>
-                                {
-                                    0
+                fits.clear();
+                match &known {
+                    Some(known) if j < m => fits.extend(known.starting(j, &surface[at(i)..])),
+                    Some(_) => {}
+                    None => fits.extend(
+                        words[i]
+                            .iter()
+                            .filter(|(_, wr, _)| r[j..].starts_with(wr))
+                            .map(|(letters, wr, e)| Fit {
+                                letters: *letters,
+                                chars: wr.len(),
+                                lid: e.lid,
+                                rid: e.rid,
+                                class: e.class,
+                                cost: e.cost,
+                            }),
+                    ),
+                }
+                for e in &fits {
+                    let (i2, j2) = (i + e.letters, j + e.chars);
+                    let word = &surface[at(i)..at(i2)];
+                    let read: String = r[j..j2].iter().collect();
+                    let class = CLASSES
+                        .get(usize::from(e.class))
+                        .copied()
+                        .unwrap_or("other");
+                    let own = e.cost + ending(e.class, i2 == n && j2 == m);
+                    let lone = usize::from(n > 1 && lone_katakana(word));
+                    for &(rid, c, (p, b), before) in &here {
+                        let after = CLASSES.get(usize::from(before)).copied();
+                        let counted = match class {
+                            "part" | "aux" => match after {
+                                _ if before == START => 1,
+                                Some(a) if !matches!(a, "part" | "aux" | "sym") => {
+                                    usize::from(!attaches((a, &head), word, class))
                                 }
-                                _ if word.chars().all(char::is_numeric) => 0,
-                                "verb" if i > 0 && (suru(word) || leaning_verb(word)) => 0,
-                                "noun" if i > 0 && formal(word, &read) => 0,
-                                _ => 1,
-                            };
-                            let broke = counted > 0
-                                && !matches!(class, "part" | "aux")
-                                && matches!(after, Some("part" | "aux"));
-                            let c = c + self.connection(rid, e.lid) + own;
-                            let shape = (p + counted + lone, b + usize::from(broke));
-                            relax(&mut best[i2], j2, (e.rid, c, shape, e.class));
-                        }
+                                _ => 0,
+                            },
+                            "sym" => 0,
+                            "noun" | "suff"
+                                if compounds
+                                    && matches!(
+                                        after,
+                                        Some("noun" | "propn" | "pref" | "suff")
+                                    ) =>
+                            {
+                                0
+                            }
+                            _ if word.chars().all(char::is_numeric) => 0,
+                            "verb" if i > 0 && (suru(word) || leaning_verb(word)) => 0,
+                            "noun" if i > 0 && formal(word, &read) => 0,
+                            _ => 1,
+                        };
+                        let broke = counted > 0
+                            && !matches!(class, "part" | "aux")
+                            && matches!(after, Some("part" | "aux"));
+                        let c = c + self.connection(rid, e.lid) + own;
+                        let shape = (p + counted + lone, b + usize::from(broke));
+                        relax(&mut best[i2], j2, (e.rid, c, shape, e.class));
                     }
                 }
                 let c = s[i].1;
@@ -1842,6 +1929,85 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
 }
 
 const DRAWN_OUT_WORDS: usize = 4;
+
+fn ending(class: u8, last: bool) -> f32 {
+    if last && usize::from(class) == PREFIX {
+        PREFIX_LAST
+    } else {
+        0.0
+    }
+}
+
+struct Known {
+    from: usize,
+    to: usize,
+    chars: usize,
+    lid: u16,
+    rid: u16,
+    class: u8,
+    cost: f32,
+}
+
+struct Fit {
+    letters: usize,
+    chars: usize,
+    lid: u16,
+    rid: u16,
+    class: u8,
+    cost: f32,
+}
+
+type Heads = Vec<(char, usize, usize)>;
+
+pub struct ReadingWords {
+    reading: String,
+    surfaces: String,
+    at: Vec<Vec<Known>>,
+    heads: OnceLock<Vec<Heads>>,
+}
+
+impl ReadingWords {
+    fn surface(&self, word: &Known) -> &str {
+        &self.surfaces[word.from..word.to]
+    }
+
+    fn heads(&self) -> &[Heads] {
+        self.heads.get_or_init(|| {
+            let heads = |words: &Vec<Known>| {
+                let mut heads: Heads = Vec::with_capacity(words.len());
+                for (k, w) in words.iter().enumerate() {
+                    let surface = self.surface(w);
+                    let letters = surface.chars().count();
+                    if let Some(c) = surface.chars().next().filter(|_| letters <= MAX_KEY_CHARS) {
+                        heads.push((c, letters, k));
+                    }
+                }
+                heads.sort_unstable();
+                heads
+            };
+            self.at.iter().map(heads).collect()
+        })
+    }
+
+    fn starting<'a>(&'a self, j: usize, rest: &'a str) -> impl Iterator<Item = Fit> + 'a {
+        let heads = &self.heads()[j];
+        let first = rest.chars().next().unwrap_or_default();
+        let from = heads.partition_point(|h| h.0 < first);
+        heads[from..]
+            .iter()
+            .take_while(move |h| h.0 == first)
+            .map(move |h| (h.1, &self.at[j][h.2]))
+            .filter(move |(_, w)| rest.starts_with(self.surface(w)))
+            .map(|(letters, w)| Fit {
+                letters,
+                chars: w.chars,
+                lid: w.lid,
+                rid: w.rid,
+                class: w.class,
+                cost: w.cost,
+            })
+    }
+}
 
 struct Tail {
     at: usize,
@@ -2420,6 +2586,31 @@ mod tests {
         assert_eq!(chars("まる"), ["丸", "円"]);
         // three kana are a word's reading, not a char's
         assert!(chars("まるい").is_empty());
+    }
+
+    #[test]
+    fn the_words_of_a_reading_cost_a_surface_as_the_surface_s_own_words_do() {
+        let table = "検収\tけんしゅう\t12.0\tnoun\n研修\tけんしゅう\t10.0\tnoun\n\
+                     担当\tたんとう\t9.0\tnoun\n者\tしゃ\t8.0\tsuff\n者\tもの\t9.0\tnoun\n\
+                     の\tの\t3.0\tpart\n人\tひと\t7.0\tnoun\n";
+        let lex = Lexicon::from_table(table);
+        let reading = "けんしゅうたんとうしゃの";
+        let surfaces = [
+            "研修担当者の",
+            "検収担当者の",
+            "検収担当ものの",
+            "ケンシュウ担当者の",
+            "人の",
+        ];
+        let read = |s: &str| (lex.compound_shape(s, reading), lex.reads_as(s, reading));
+        let own: Vec<_> = surfaces.iter().map(|s| read(s)).collect();
+        lex.reading_words(reading);
+        let shared: Vec<_> = surfaces.iter().map(|s| read(s)).collect();
+        assert_eq!(own, shared);
+        assert!(own[0].1 && own[1].1 && !own[4].1);
+        lex.reading_words("ひとびと");
+        assert!(lex.reads_as("人びと", "ひとびと"));
+        assert!(lex.reads_as("人人", "ひとびと"));
     }
 
     #[test]
