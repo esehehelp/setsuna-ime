@@ -458,6 +458,19 @@ pub fn hand_after_a_stop(
     out
 }
 
+pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let said = reading.trim_end_matches(['、', '。', '，', '．', '！', '？', '…', 'ー']);
+    let wish = matches!(said, "したいが" | "したいがな" | "したいし" | "したいしな");
+    if !wish || !context.trim().is_empty() {
+        return candidates;
+    }
+    let kana = |c: &String| c.starts_with(said);
+    if let Some(at) = candidates.iter().position(kana) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -1563,6 +1576,31 @@ mod tests {
             assert_eq!(listed(reading, context, &[top, "別"]), [top, "別"]);
         }
         assert!(listed("てじっそう", "。", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_wish_with_nothing_before_it_is_kana_first() {
+        let listed = |reading: &str, context: &str, cands: &[&str]| {
+            let cands = cands.iter().map(|s| s.to_string()).collect();
+            wish_in_kana(reading, context, cands)
+        };
+        assert_eq!(
+            listed("したいが", "", &["死体が", "したいが", "シタイガ"]),
+            ["したいが", "死体が", "シタイガ"]
+        );
+        assert_eq!(
+            listed("したいし、", "", &["した医師、", "下医師、", "したいし、"]),
+            ["したいし、", "した医師、", "下医師、"]
+        );
+        for (reading, context, top) in [
+            ("したいが", "川で見つかった", "死体が"),
+            ("したいし", "診察", "した医師"),
+            ("したいがみつかる", "", "死体が見つかる"),
+            ("したい", "", "死体"),
+        ] {
+            assert_eq!(listed(reading, context, &[top, reading]), [top, reading]);
+        }
+        assert_eq!(listed("したいが", "", &["死体が"]), ["死体が"]);
     }
 
     #[test]

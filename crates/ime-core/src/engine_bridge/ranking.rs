@@ -660,6 +660,7 @@ impl EngineBridge {
             arranged.splice(at..at, chars);
         }
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
+        arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
         }

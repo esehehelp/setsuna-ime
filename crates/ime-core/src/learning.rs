@@ -714,8 +714,14 @@ impl Learning {
         // a candidate the choices favour moves: the rejected form's penalty
         // alone is no reason to put up what lies below it (赤い神を刻む over
         // 赤い髪を刻む once 紙 was chosen over 髪).
+        let chosen: Vec<&str> = hits
+            .iter()
+            .map(|&(i, _)| self.entries[i].chosen_text.as_str())
+            .chain(word_hits.iter().map(|(w, _)| w.word.chosen.as_str()))
+            .collect();
         let best = (1..learned.len())
             .filter(|&i| learned[i] > 0.0)
+            .filter(|&i| words::writes_only(&candidates[0], &candidates[i], &chosen))
             .filter(|&i| {
                 exact.contains(&candidates[i].as_str())
                     || !words::counts_for_kana(&candidates[0], &candidates[i])
@@ -987,6 +993,17 @@ mod tests {
                 "意師を伝えたい"
             ])[..]
         );
+    }
+
+    #[test]
+    fn a_similar_choice_brings_in_no_kanji_it_did_not_choose() {
+        let t = TempFile::new("no-other-kanji");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("はなに", "はなに", "は何に").unwrap();
+        let cands = list(&["は何をする？", "葉なにをする？"]);
+        assert_eq!(l.rerank("はなにをする？", cands.clone()), cands);
+        l.record("はなに", "葉なに", "は何に").unwrap();
+        assert_eq!(l.rerank("はなにをする？", cands)[0], "葉なにをする？");
     }
 
     #[test]

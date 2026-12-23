@@ -176,6 +176,17 @@ fn narrower_by_chosen(w: &Word, lexicon: &crate::lexicon::Lexicon) -> Option<Wor
     })
 }
 
+pub(super) fn writes_only(shown: &str, other: &str, chosen: &[&str]) -> bool {
+    let a: Vec<char> = shown.chars().collect();
+    let b: Vec<char> = other.chars().collect();
+    hunks(&a, &b).into_iter().all(|(_, _, b0, b1)| {
+        b[b0..b1]
+            .iter()
+            .filter(|&&c| is_kanji(c))
+            .all(|&c| chosen.iter().any(|s| s.contains(c)))
+    })
+}
+
 pub(super) fn counts_for_kana(shown: &str, other: &str) -> bool {
     const SOUNDS: [&[char]; 5] = [&['に'], &['し'], &['ご'], &['く'], &['さ', 'ん']];
     let a: Vec<char> = shown.chars().collect();
