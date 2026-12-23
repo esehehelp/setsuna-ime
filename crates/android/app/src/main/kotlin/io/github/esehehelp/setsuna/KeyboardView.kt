@@ -625,10 +625,16 @@ class KeyboardView(context: Context, private val listener: Listener) : View(cont
                 // this one is read after it)
                 for (j in 0 until presses.size()) {
                     val p = presses.valueAt(j)
-                    if (!p.fired && (p.key.type == Type.CHAR || p.key.type == Type.TEXT)) {
-                        fire(p.key, p)
-                        p.fired = true
+                    if (p.fired || p.dragged != 0) continue
+                    when (p.key.type) {
+                        Type.CHAR, Type.TEXT, Type.COLUMN, Type.SHIFT, Type.SPACE, Type.ENTER -> fire(p.key, p)
+                        Type.FLICK -> {
+                            val at = e.findPointerIndex(presses.keyAt(j))
+                            typeFlicked(flicked(p.key, if (at < 0) -1 else direction(p, e.getX(at), e.getY(at))))
+                        }
+                        else -> continue
                     }
+                    p.fired = true
                 }
                 val k = romajiKey(keyAt(x, y) ?: return true, x, y)
                 val index = if (k.type == Type.COLUMN) {
