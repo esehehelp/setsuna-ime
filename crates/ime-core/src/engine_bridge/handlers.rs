@@ -863,10 +863,15 @@ impl EngineBridge {
             self.composing.commit_reading();
             self.dispatch_live();
         }
+        let converted = self.steady_shown().is_some()
+            || self
+                .live_preedit()
+                .chars()
+                .any(super::live_cache::is_converted);
         if wait && !non_hiragana {
             self.await_live_conversion(convert_done);
         }
-        let steady = self.steady_shown();
+        let steady = self.steady_shown().filter(|_| converted);
         self.invalidate_engine_results();
         match &self.phase {
             Phase::Empty => not_consumed(),

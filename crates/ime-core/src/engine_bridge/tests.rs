@@ -3070,6 +3070,33 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
         out.actions
     );
 
+    let (mut bridge, mock) = typed(hold);
+    other_way(&mock, &[-0.5, -0.9]);
+    mock.state
+        .answers
+        .borrow_mut()
+        .insert("べつの".into(), vec!["別の".into()]);
+    assert_eq!(bridge.live_preedit(), "タスク完了がそ");
+    assert_eq!(
+        commits(&bridge.handle_enter().actions),
+        vec!["タスク完了がそ"]
+    );
+
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.cfg.end_hold = Duration::ZERO;
+    bridge.cfg.start_hold = hold;
+    type_str(&mut bridge, "sawarigoko");
+    answer_scored(&mock, &["さわりごこ", "触りごこ"], &[-0.5, -0.9]);
+    bridge.apply_async_result();
+    type_str(&mut bridge, "chi");
+    answer_scored(&mock, &["触り心地", "さわり心地"], &[-0.5, -3.0]);
+    mock.state
+        .answers
+        .borrow_mut()
+        .insert("べつの".into(), vec!["別の".into()]);
+    assert_eq!(bridge.live_preedit(), "さわりごこち");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["触り心地"]);
+
     for (hold, scores) in [(hold, [-0.5, -5.0]), (Duration::ZERO, [-0.5, -0.9])] {
         let (mut bridge, mock) = typed(hold);
         other_way(&mock, &scores);

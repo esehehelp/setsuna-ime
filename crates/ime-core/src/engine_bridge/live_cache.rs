@@ -709,6 +709,6 @@ const N_ENDS_A_WORD: f32 = 2.5;
 
 const CLOSING: [&str; 3] = ["助詞", "助動詞", "補助記号"];
 
-fn is_converted(c: char) -> bool {
+pub(super) fn is_converted(c: char) -> bool {
     crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ヺ')
 }
