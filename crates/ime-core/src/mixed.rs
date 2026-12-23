@@ -654,6 +654,7 @@ impl MixedModel {
         }
         let chars: Vec<char> = typed.chars().collect();
         let mut ranges = expressions(&chars, &spans);
+        ranges.extend(after_a_space(&chars));
         for i in 0..chars.len() {
             if in_english(&spans, i) {
                 continue;
@@ -2301,6 +2302,9 @@ impl MixedModel {
     ) -> (Vec<char>, Vec<Span>) {
         let mut chars: Vec<char> = typed.chars().collect();
         let mut spans = self.segment_with(typed, before, fin, lexicon);
+        if after_a_space(&chars).any(|(a, b)| chars[a..b].iter().any(char::is_ascii_alphabetic)) {
+            return (chars, spans);
+        }
         let sentence = if casing.sentences {
             english_sentence(&chars, &spans, before)
         } else {
@@ -2803,6 +2807,19 @@ fn expressions(chars: &[char], spans: &[Span]) -> Vec<(usize, usize)> {
         i += 1;
     }
     out
+}
+
+fn after_a_space(chars: &[char]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    (1..chars.len())
+        .filter(|&i| {
+            chars[i - 1] == ' ' && chars[i] == '-' && chars.get(i + 1).is_none_or(|&c| c != '>')
+        })
+        .map(|i| {
+            let more = chars[i..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || "-_=.".contains(**c));
+            (i, i + more.count())
+        })
 }
 
 fn in_english(spans: &[Span], i: usize) -> bool {
@@ -3658,6 +3675,23 @@ pub(crate) mod tests {
             ("aa=", "ああ＝"),
         ] {
             assert_eq!(shown(&m, typed, None), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_hyphen_after_a_space_is_as_typed_and_so_is_its_command() {
+        let m = model_with("git\t500\t10\ncommit\t500\t10\nbuild\t500\t10\n");
+        for (typed, want) in [
+            ("hello -", "Hello -"),
+            ("hello - tokyo", "Hello - tokyo"),
+            ("git commit -m", "git commit -m"),
+            ("git build --release", "git build --release"),
+            ("git build --oneline -n", "git build --oneline -n"),
+            ("google ->", "Google ->"),
+            ("ko-hi-", "こーひー"),
+            ("-", "ー"),
+        ] {
+            assert_eq!(cased(&m, typed, None), want, "{typed}");
         }
     }
 
