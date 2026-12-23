@@ -895,29 +895,33 @@ mod tests {
         let (path, tmp) = (dir.join("key"), dir.join("key.tmp"));
         let key = "0123456789abcdef0123456789abcdef";
         std::fs::write(&path, key).unwrap();
-        let hold = |share: u32, ms: u64| {
-            let file = std::fs::OpenOptions::new()
+        let hold = |share: u32| {
+            std::fs::OpenOptions::new()
                 .read(true)
                 .share_mode(share)
                 .open(&path)
-                .unwrap();
+                .unwrap()
+        };
+        let let_go = |file: std::fs::File, ms: u64| {
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
                 drop(file);
             })
         };
-        let held = hold(0, 15);
+        let file = hold(0);
         assert!(std::fs::read(&path).is_err());
+        let held = let_go(file, 15);
         assert_eq!(read_key(&path).unwrap().as_deref(), Some(key));
         held.join().unwrap();
-        let held = hold(0, 1500);
+        let file = hold(0);
         assert!(read_key(&path).is_err());
-        held.join().unwrap();
+        drop(file);
         std::fs::write(&path, "broken").unwrap();
         assert_eq!(read_key(&path).unwrap(), None);
         std::fs::write(&tmp, key).unwrap();
-        let held = hold(1, 15);
+        let file = hold(1);
         assert!(std::fs::rename(&tmp, &path).is_err());
+        let held = let_go(file, 15);
         unless_in_use(|| std::fs::rename(&tmp, &path)).unwrap();
         held.join().unwrap();
         assert_eq!(read_key(&path).unwrap().as_deref(), Some(key));
