@@ -613,7 +613,7 @@ impl MixedModel {
         } else {
             self.english_before_a_space(typed, before, lexicon, spans)
         };
-        self.letters_as_typed(typed, fin, spans)
+        self.letters_as_typed(typed, before, fin, spans)
     }
 
     fn english_before_a_space(
@@ -648,13 +648,19 @@ impl MixedModel {
         }
     }
 
-    fn letters_as_typed(&self, typed: &str, fin: bool, spans: Vec<Span>) -> Vec<Span> {
+    fn letters_as_typed(
+        &self,
+        typed: &str,
+        before: Option<&str>,
+        fin: bool,
+        spans: Vec<Span>,
+    ) -> Vec<Span> {
         if spans.iter().all(|s| s.lang == Lang::En) {
             return spans;
         }
         let chars: Vec<char> = typed.chars().collect();
         let mut ranges = expressions(&chars, &spans);
-        ranges.extend(after_a_space(&chars));
+        ranges.extend(after_a_space(&chars, before));
         for i in 0..chars.len() {
             if in_english(&spans, i) {
                 continue;
@@ -2307,7 +2313,9 @@ impl MixedModel {
     ) -> (Vec<char>, Vec<Span>) {
         let mut chars: Vec<char> = typed.chars().collect();
         let mut spans = self.segment_with(typed, before, fin, lexicon);
-        if after_a_space(&chars).any(|(a, b)| chars[a..b].iter().any(char::is_ascii_alphabetic)) {
+        if after_a_space(&chars, before)
+            .any(|(a, b)| chars[a..b].iter().any(char::is_ascii_alphabetic))
+        {
             return (chars, spans);
         }
         let sentence = if casing.sentences {
@@ -2814,15 +2822,27 @@ fn expressions(chars: &[char], spans: &[Span]) -> Vec<(usize, usize)> {
     out
 }
 
-fn after_a_space(chars: &[char]) -> impl Iterator<Item = (usize, usize)> + '_ {
-    (1..chars.len())
-        .filter(|&i| {
-            chars[i - 1] == ' ' && chars[i] == '-' && chars.get(i + 1).is_none_or(|&c| c != '>')
+fn after_a_space<'a>(
+    chars: &'a [char],
+    before: Option<&'a str>,
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let goes_on = before.is_some_and(|b| {
+        b.ends_with(' ') && b.trim_end().ends_with(|c: char| c.is_ascii_alphanumeric())
+    });
+    (0..chars.len())
+        .filter(move |&i| match i {
+            0 => goes_on,
+            _ => chars[i - 1] == ' ',
+        })
+        .filter(|&i| match chars[i] {
+            '-' => chars.get(i + 1).is_none_or(|&c| c != '>'),
+            '/' => chars.get(i + 1) != Some(&'/'),
+            _ => false,
         })
         .map(|i| {
             let more = chars[i..]
                 .iter()
-                .take_while(|c| c.is_ascii_alphanumeric() || "-_=.".contains(**c));
+                .take_while(|c| c.is_ascii_alphanumeric() || "-_=./".contains(**c));
             (i, i + more.count())
         })
 }
@@ -3694,10 +3714,26 @@ pub(crate) mod tests {
             ("git build --release", "git build --release"),
             ("git build --oneline -n", "git build --oneline -n"),
             ("google ->", "Google ->"),
+            ("git build /etc", "git build /etc"),
             ("ko-hi-", "こーひー"),
             ("-", "ー"),
         ] {
             assert_eq!(cased(&m, typed, None), want, "{typed}");
+        }
+        for (before, typed, want) in [
+            ("claude ", "/rc", "/rc"),
+            ("cd ", "/etc", "/etc"),
+            ("cd ", "/etc/nginx", "/etc/nginx"),
+            ("ls ", "-la", "-la"),
+            ("git commit ", "-m", "-m"),
+            ("Google ", "-", "-"),
+            ("claude ", "kaigi", "かいぎ"),
+            ("コーヒ", "-", "ー"),
+            ("これは ", "/kaigi", "・かいぎ"),
+            ("", "/kaigi", "・かいぎ"),
+        ] {
+            let read = cased(&m, typed, Some(before)).replace('／', "・");
+            assert_eq!(read, want, "{before}|{typed}");
         }
     }
 
