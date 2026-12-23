@@ -286,6 +286,10 @@ const INNER_LONG_WORD: u32 = 60;
 const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい"];
 const NO_WORD: f32 = 13.5;
 const DEAR_IN_KANA: f64 = 10.0;
+const BEFORE_OK: &[&str] = &["て", "で", "は", "も", "なら", "まあ", "とりあえず"];
+const AFTER_OK: &[&str] = &[
+    "ka", "kana", "kanaa", "kane", "kamo", "kamone", "kadouka", "kara", "karane",
+];
 const RARE_WORD: u32 = 8;
 const RARE_LETTERS: u32 = 10;
 const COMMON_WORD: u32 = 1000;
@@ -681,7 +685,13 @@ impl MixedModel {
                 }
                 if !ranges.iter().any(|r| r.0 < end && at < r.1) {
                     let done = fin || end < chars.len();
-                    if let Some((a, b)) = self.word_before_a_particle(&chars[at..end], done) {
+                    let word = self
+                        .word_before_a_particle(&chars[at..end], done)
+                        .or_else(|| {
+                            let ends = chars.get(end).is_none_or(|c| ".,!? ".contains(*c));
+                            said_ok(&chars[at..end], done).filter(|_| ends)
+                        });
+                    if let Some((a, b)) = word {
                         ranges.push((at + a, at + b));
                     }
                 }
@@ -2676,6 +2686,28 @@ fn dot_file(chars: &[char], dot: usize) -> Option<usize> {
         .max()
 }
 
+fn said_ok(run: &[char], done: bool) -> Option<(usize, usize)> {
+    let units = romaji_units(run, done);
+    let mut kana = String::new();
+    for u in &units {
+        let at = u.start;
+        if matches!(&u.kind, UnitKind::Kana(k) if k == "お") && run.get(at + 1) == Some(&'k') {
+            let rest: String = run[at + 2..].iter().collect();
+            if rest.is_empty() {
+                return (done && at > 0).then_some((at, at + 2));
+            }
+            let opens = kana.is_empty() || BEFORE_OK.iter().any(|b| kana.ends_with(b));
+            if opens && AFTER_OK.contains(&rest.as_str()) && (done || at > 0) {
+                return Some((at, at + 2));
+            }
+        }
+        if let UnitKind::Kana(k) = &u.kind {
+            kana.push_str(k);
+        }
+    }
+    None
+}
+
 fn leftover(run: &[char], done: bool) -> Option<usize> {
     romaji_units(run, done)
         .iter()
@@ -3740,6 +3772,31 @@ pub(crate) mod tests {
         ] {
             assert_eq!(shown(&m, typed, None), want, "{typed}");
         }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_ok_after_kana() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, want) in [
+            ("tsukatteok.", "つかってok。"),
+            ("shiteok,susunde", "してok、すすんで"),
+            ("koredeokkana", "これでokかな"),
+            ("korehaokkadouka", "これはokかどうか"),
+            ("okka?", "okか？"),
+            ("okkanai", "おっかない"),
+            ("haokkanai", "はおっかない"),
+            ("okkake", "おっかけ"),
+            ("shiteoku.", "しておく。"),
+            ("kioku.", "きおく。"),
+            ("kuwashikuok-do", "くわしくおkーど"),
+        ] {
+            assert_eq!(shown(&m, typed, None), want, "{typed}");
+        }
+        let typing = |typed: &str| render(typed, &m.segment(typed, None, false), false);
+        assert_eq!(typing("koredeokkana"), "これでokかな");
+        assert_eq!(typing("okkana"), "おっかな");
+        assert_eq!(typing("shiteok"), "しておk");
     }
 
     #[test]
