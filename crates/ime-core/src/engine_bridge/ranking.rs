@@ -36,6 +36,7 @@ const NEAR_TOP: f32 = 2.0;
 const BROKEN_GAP: f32 = 8.0;
 const BROKEN_WITHIN: f32 = 1.5;
 const SLIP_GAP: f64 = 8.0;
+const SLIP_WORTH: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mend {
@@ -369,6 +370,52 @@ fn drop_far_below_top(result: &mut EngineResult) {
     }
 }
 
+pub(super) fn is_worth_correcting(
+    lexicon: Option<&crate::lexicon::Lexicon>,
+    result: &EngineResult,
+) -> bool {
+    let (Some(fixed), Some(lexicon)) = (
+        result.corrected_reading.as_deref(),
+        lexicon.filter(|l| !l.partial()),
+    ) else {
+        return true;
+    };
+    let cost = |reading: &str| lexicon.convert(reading, 1).first().map(|(_, cost)| *cost);
+    match (cost(&result.reading), cost(fixed)) {
+        (Some(typed), Some(fixed)) => typed - fixed >= SLIP_WORTH,
+        _ => true,
+    }
+}
+
+pub(super) fn typed_reading_first(result: &mut EngineResult) {
+    use unicode_normalization::UnicodeNormalization;
+    let n = result.candidates.len();
+    if n < 2 || result.scores.len() != n {
+        return;
+    }
+    let reading: Vec<char> = result.reading.nfkc().collect();
+    let typed = |c: &String| crate::reading_align::spells_out(c, &reading);
+    if typed(&result.candidates[0]) {
+        return;
+    }
+    let Some(best) = (1..n)
+        .filter(|&i| typed(&result.candidates[i]))
+        .max_by(|&a, &b| {
+            result.scores[a]
+                .total_cmp(&result.scores[b])
+                .then(b.cmp(&a))
+        })
+    else {
+        return;
+    };
+    result.candidates[..=best].rotate_right(1);
+    result.scores[..=best].rotate_right(1);
+    result.scores[0] = result.scores[0].max(result.scores[1]);
+    if result.reading_pos.len() == n {
+        result.reading_pos[..=best].rotate_right(1);
+    }
+}
+
 impl EngineBridge {
     /// The engine's candidates in the IME's order (`order_candidates`),
     /// with this bridge's lexicon.
@@ -377,9 +424,14 @@ impl EngineBridge {
     }
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
+        let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
+        let worth = is_worth_correcting(lexicon, result);
+        if !worth {
+            typed_reading_first(result);
+        }
         let mend = if !self.cfg.replace_broken_top {
             Mend::Never
-        } else if self.is_a_slip(result) {
+        } else if worth && self.is_a_slip(result) {
             Mend::Slip
         } else {
             Mend::AsTyped

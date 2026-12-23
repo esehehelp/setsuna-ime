@@ -331,6 +331,7 @@ const ROMAJI_OWN_COMMON: f32 = 14.0;
 const ROMAJI_LONG_WORD: f32 = 2.8;
 const ROMAJI_BRAND: u32 = 100;
 const ROMAJI_FAR_MORE: u32 = 8;
+const ROMAJI_LONG_VOWEL: u32 = 40;
 const ROMAJI_PHRASE_SEEN: u32 = 20;
 const ROMAJI_PHRASE: f64 = 4.2;
 const ROMAJI_INSIDE: f64 = 5.6;
@@ -985,12 +986,14 @@ impl MixedModel {
                 && !english(spans.get(k + 1))
                 && s.start.checked_sub(1).is_none_or(|i| !joins(i))
                 && !joins(s.end)
-                && (self.is_japanese_in_romaji(
-                    lexicon,
-                    &chars[s.start..s.end],
-                    s.start > 0 && chars[s.start - 1].is_ascii_alphabetic()
-                        || chars.get(s.end).is_some_and(char::is_ascii_alphabetic),
-                ) || begun(s))
+                && (self.is_a_long_vowel(&chars[s.start..s.end])
+                    || self.is_japanese_in_romaji(
+                        lexicon,
+                        &chars[s.start..s.end],
+                        s.start > 0 && chars[s.start - 1].is_ascii_alphabetic()
+                            || chars.get(s.end).is_some_and(char::is_ascii_alphabetic),
+                    )
+                    || begun(s))
         };
         let mut out: Vec<Span> = Vec::with_capacity(spans.len());
         let mut after_turned = false;
@@ -1011,6 +1014,20 @@ impl MixedModel {
             after_turned = turns;
         }
         out
+    }
+
+    fn is_a_long_vowel(&self, word: &[char]) -> bool {
+        let [vowel, '-', rest @ ..] = word else {
+            return false;
+        };
+        let text: String = word.iter().collect();
+        "aiueo".contains(*vowel)
+            && rest.len() <= 3
+            && whole_kana(rest).is_some()
+            && self
+                .tables
+                .word(&text)
+                .is_none_or(|(ja, en)| ja + en <= ROMAJI_LONG_VOWEL)
     }
 
     fn is_japanese_in_romaji(&self, lexicon: &Lexicon, word: &[char], inside: bool) -> bool {
@@ -3866,6 +3883,8 @@ pub(crate) mod tests {
             ("funhouse", "funhouse"),
             ("garuna", "garuna"),
             ("keisuke", "けいすけ"),
+            ("e-ai", "えーあい"),
+            ("e-aiwo", "えーあいを"),
             ("mottainai", "もったいない"),
             ("samurai", "さむらい"),
             ("raison", "raison"),

@@ -5834,6 +5834,43 @@ fn an_english_words_other_cases_are_offered_learned_and_hidden() {
 }
 
 #[test]
+fn a_reading_as_natural_as_its_correction_stays_as_typed() {
+    use super::ranking::{is_worth_correcting, typed_reading_first};
+    let lexicon = crate::lexicon::Lexicon::from_table(
+        "セマフォ\tせまふぉ\t17.3\tnoun\n狭\tせま\t12.0\tadj\nと\tと\t6.2\tpart\n\
+         続け\tつづけ\t5.0\tverb\nて\tて\t1.7\tpart\n",
+    );
+    let result = |typed: &str, fixed: &str, list: &[(&str, f32)]| EngineResult {
+        reading: typed.into(),
+        corrected_reading: Some(fixed.into()),
+        candidates: list.iter().map(|(c, _)| c.to_string()).collect(),
+        scores: list.iter().map(|&(_, s)| s).collect(),
+        ..Default::default()
+    };
+    let mut kept = result(
+        "せまふぉ",
+        "せまと",
+        &[
+            ("せまと", -1.7),
+            ("狭と", -3.3),
+            ("せまふぉ", -4.0),
+            ("セマフォ", -0.5),
+        ],
+    );
+    assert!(!is_worth_correcting(Some(&lexicon), &kept));
+    typed_reading_first(&mut kept);
+    assert_eq!(kept.candidates, ["セマフォ", "せまと", "狭と", "せまふぉ"]);
+    assert_eq!(kept.scores, [-0.5, -1.7, -3.3, -4.0]);
+    let slip = result(
+        "つづえけて",
+        "つづけて",
+        &[("続けて", -1.0), ("つづえけて", -3.1)],
+    );
+    assert!(is_worth_correcting(Some(&lexicon), &slip));
+    assert!(is_worth_correcting(None, &kept));
+}
+
+#[test]
 fn a_casual_ending_typed_as_it_is_said_is_no_slip() {
     use super::ranking::casual_ends;
     for (typed, fixed, casual) in [
