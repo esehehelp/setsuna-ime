@@ -229,6 +229,7 @@ pub struct EngineBridge {
         HashMap<crate::engine_client::AnalyzeRequest, Vec<crate::engine_client::Word>>,
     >,
     translated_at: Option<std::time::Instant>,
+    unanswered: bool,
 }
 
 impl EngineBridge {
@@ -253,6 +254,7 @@ impl EngineBridge {
             client,
             analyses: Default::default(),
             translated_at: None,
+            unanswered: false,
             rewriter: None,
             lexicon: None,
             symbol_dict: frontend

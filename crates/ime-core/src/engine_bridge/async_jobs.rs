@@ -54,6 +54,7 @@ impl EngineBridge {
     /// client keeps the latest only.
     fn take_result(&mut self) -> Option<EngineResult> {
         let result = self.client.as_ref()?.take_latest()?;
+        self.unanswered = false;
         if self
             .comp
             .live_out
@@ -526,7 +527,7 @@ impl EngineBridge {
             return;
         }
         let deadline = Instant::now() + ENTER_WAIT;
-        while self.comp.list_reading != reading && self.asked_for(&reading) {
+        while self.comp.list_reading != reading && self.asked_for(&reading) && !self.unanswered {
             let Some(client) = self.client.as_ref() else {
                 return;
             };
@@ -536,6 +537,7 @@ impl EngineBridge {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || !client.wait_latest(left) {
                 crate::diagnostics::log("enter: the conversion did not come in time");
+                self.unanswered = true;
                 return;
             }
             // what it shows is committed next: its actions go

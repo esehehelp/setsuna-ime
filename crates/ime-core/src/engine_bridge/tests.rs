@@ -2732,6 +2732,23 @@ fn enter_waits_for_no_conversion_that_was_not_asked_for() {
 }
 
 #[test]
+fn an_engine_that_left_one_enter_waiting_is_not_waited_for_until_it_answers() {
+    let (mut bridge, mock) = bridge_with_mock();
+    for _ in 0..3 {
+        type_str(&mut bridge, "kasano");
+        assert_eq!(commits(&bridge.handle_enter().actions), vec!["かさの"]);
+    }
+    assert_eq!(mock.state.waits.get(), 1);
+    type_str(&mut bridge, "kasano");
+    mock.answer_last(&["傘の", "笠の"]);
+    bridge.apply_async_result();
+    bridge.handle_enter();
+    type_str(&mut bridge, "kasano");
+    bridge.handle_enter();
+    assert_eq!(mock.state.waits.get(), 2);
+}
+
+#[test]
 fn a_form_committed_leaves_the_next_conversion_of_its_reading_alone() {
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kasano");
