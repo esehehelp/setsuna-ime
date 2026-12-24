@@ -358,6 +358,35 @@ const HALF_KANA: &[(char, u8, &str)] = &[
     ('ｴ', 0, "ｴ"), ('ｦ', 0, "ｦ"), ('ﾝ', 0, "ﾝ"),
 ];
 
+fn sign_name(sign: char) -> Option<&'static str> {
+    Some(match sign {
+        '-' => "[半] ハイフン",
+        '\u{2010}' => "ハイフン",
+        '\u{2013}' => "enダッシュ",
+        '\u{2014}' => "emダッシュ",
+        '\u{2015}' => "ダッシュ",
+        '\u{2500}' => "罫線",
+        '\u{2502}' => "罫線",
+        '\u{2212}' | '\u{ff0d}' => "[全] マイナス",
+        'ー' => "長音",
+        '~' => "[半] チルダ",
+        '\u{301c}' => "波ダッシュ",
+        '\u{ff5e}' => "[全] チルダ",
+        '・' => "中点",
+        '\u{ff65}' => "[半] 中点",
+        '…' => "三点リーダー",
+        '‥' => "二点リーダー",
+        '×' => "かける",
+        '〇' => "漢数字ゼロ",
+        '◯' => "大きい丸",
+        '\u{212b}' | 'Å' => "オングストローム",
+        '\u{2160}'..='\u{217f}' => "ローマ数字",
+        '\u{0391}'..='\u{03c9}' => "ギリシャ文字",
+        '\u{0410}'..='\u{044f}' => "キリル文字",
+        _ => return None,
+    })
+}
+
 /// What the candidate window notes beside a candidate whose script or width
 /// is not obvious at a glance (as Mozc does): `[全] カタカナ`, `[半] 英数`.
 /// `None` for kanji and mixed text.
@@ -368,7 +397,14 @@ pub fn annotation(candidate: &str) -> Option<&'static str> {
     let is_hira = |c: char| matches!(c, '\u{3041}'..='\u{3096}' | 'ー');
     let is_full_alnum = |c: char| matches!(c, '\u{ff10}'..='\u{ff19}' | '\u{ff21}'..='\u{ff3a}' | '\u{ff41}'..='\u{ff5a}');
     let is_half_alnum = |c: char| c.is_ascii_alphanumeric();
-    if all(is_full_kata) {
+    let is_full = |c: char| matches!(c, '\u{ff01}'..='\u{ff5e}' | '\u{ffe0}'..='\u{ffe6}');
+    let is_half = |c: char| c.is_ascii_graphic();
+    let is_long = candidate.chars().nth(2).is_some();
+    let mut chars = candidate.chars();
+    let sign = chars.next().filter(|_| chars.next().is_none());
+    if let Some(name) = sign.and_then(sign_name) {
+        Some(name)
+    } else if all(is_full_kata) {
         Some("[全] カタカナ")
     } else if all(is_half_kata) {
         Some("[半] カタカナ")
@@ -378,6 +414,10 @@ pub fn annotation(candidate: &str) -> Option<&'static str> {
         Some("[全] 英数")
     } else if all(is_half_alnum) {
         Some("[半] 英数")
+    } else if all(is_full) {
+        Some("[全]")
+    } else if all(is_half) && (!is_long || candidate.contains(is_half_alnum)) {
+        Some("[半]")
     } else {
         None
     }
@@ -497,6 +537,17 @@ mod tests {
         assert_eq!(annotation("abc1"), Some("[半] 英数"));
         assert_eq!(annotation("漢字"), None);
         assert_eq!(annotation("漢かな"), None);
+        assert_eq!(annotation("％"), Some("[全]"));
+        assert_eq!(annotation("%"), Some("[半]"));
+        assert_eq!(annotation("20%"), Some("[半]"));
+        assert_eq!(annotation("20％"), None);
+        assert_eq!(annotation("(^_^)"), None);
+        assert_eq!(annotation("Α"), Some("ギリシャ文字"));
+        assert_eq!(annotation("A"), Some("[半] 英数"));
+        assert_eq!(annotation("ー"), Some("長音"));
+        let dashes = ["-", "‐", "–", "—", "―", "─", "－"];
+        let names: std::collections::HashSet<_> = dashes.iter().map(|d| annotation(d)).collect();
+        assert_eq!(names.len(), dashes.len());
         assert_eq!(annotation(""), None);
     }
 }
