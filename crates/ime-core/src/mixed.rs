@@ -304,6 +304,7 @@ const NONSENSE_IN_KANA: f64 = 15.0;
 const AFTER_NONSENSE: &[&str] = &["da", "ka", "tte", "made", "nado", ")"];
 const AFTER_A_COMPANY: &[&str] = &["ga", "wo", "no", "ni", "kara", "sei"];
 const HASH: &str = "sha";
+const AFTER_A_NAME: &[char] = &['_', '(', ')', '=', '&'];
 const WELL_KNOWN: u32 = 300;
 const RARE_IN_KANA: f64 = 17.0;
 const PLURAL_SEEN: u32 = 40;
@@ -643,7 +644,7 @@ impl MixedModel {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 let spans = self.known_word_and_a_particle(lexicon, typed, fin, spans);
-                let spans = self.word_before_a_number(lexicon, typed, spans);
+                let spans = self.word_before_a_sign(lexicon, typed, spans);
                 self.file_names(lexicon, typed, spans)
             }
             None => spans,
@@ -1027,11 +1028,14 @@ impl MixedModel {
         })
     }
 
-    fn word_before_a_number(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+    fn word_before_a_sign(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
         let chars: Vec<char> = typed.chars().collect();
         let mut ranges: Vec<(usize, usize)> = Vec::new();
         for end in 2..chars.len() {
-            if !chars[end].is_ascii_digit() || !chars[end - 1].is_ascii_lowercase() {
+            let number = chars[end].is_ascii_digit();
+            if !(number || AFTER_A_NAME.contains(&chars[end]))
+                || !chars[end - 1].is_ascii_lowercase()
+            {
                 continue;
             }
             let run = chars[..end]
@@ -1051,7 +1055,7 @@ impl MixedModel {
                     '-' => run > 1 && english(run - 2, run),
                     c => !c.is_ascii_alphanumeric(),
                 };
-            if opens && self.is_a_word_before_a_number(lexicon, &chars[run..end], true) {
+            if opens && self.is_a_word_before_a_sign(lexicon, &chars[run..end], true, number) {
                 ranges.push((run, end));
                 continue;
             }
@@ -1066,7 +1070,7 @@ impl MixedModel {
                     UnitKind::Kana(k) => kana.push_str(k),
                     _ => kana.clear(),
                 }
-                (after && self.is_a_word_before_a_number(lexicon, &chars[start..end], false))
+                (after && self.is_a_word_before_a_sign(lexicon, &chars[start..end], false, number))
                     .then_some(start)
             });
             ranges.extend(start.map(|start| (start, end)));
@@ -1074,7 +1078,16 @@ impl MixedModel {
         protect_ranges(&ranges, spans)
     }
 
-    fn is_a_word_before_a_number(&self, lexicon: &Lexicon, word: &[char], alone: bool) -> bool {
+    fn is_a_word_before_a_sign(
+        &self,
+        lexicon: &Lexicon,
+        word: &[char],
+        alone: bool,
+        number: bool,
+    ) -> bool {
+        if word.iter().all(|c| *c == word[0]) {
+            return false;
+        }
         let text: String = word.iter().collect();
         let (ja, en) = self.tables.word(&text).unwrap_or_default();
         let seen = ja + en;
@@ -1083,7 +1096,7 @@ impl MixedModel {
             return !PARTICLES.contains(&&text[1..])
                 && (alone && word.len() <= WORD_BEGUN || word.len() >= WORD_BEGUN && known);
         };
-        if alone && text == HASH {
+        if alone && number && text == HASH {
             return true;
         }
         let small = kana.starts_with(|c| "ゃゅょぁぃぅぇぉっゎ".contains(c));
@@ -1103,7 +1116,7 @@ impl MixedModel {
                 .all(|(_, cost)| f64::from(*cost) >= least)
         };
         small
-            || alone && seen >= WELL_KNOWN && rare(RARE_IN_KANA)
+            || alone && number && seen >= WELL_KNOWN && rare(RARE_IN_KANA)
             || self.lexicon_cost(lexicon, &kana) >= DEAR_IN_KANA
                 && (rare(NO_KANA_COST)
                     || alone && self.is_no_word_in_kana(lexicon, &text, &kana, ""))
@@ -4704,6 +4717,13 @@ pub(crate) mod tests {
             ("node2", "ので2"),
             ("dai2", "だい2"),
             ("xwo2bai", "xを2ばい"),
+            ("size(", "size（"),
+            ("env=", "env＝"),
+            ("(theta)", "（theta）"),
+            ("size_max", "size_max"),
+            ("mode(", "もで（"),
+            ("site(", "して（"),
+            ("ooo(", "おおお（"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
