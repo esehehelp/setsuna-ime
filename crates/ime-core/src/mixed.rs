@@ -303,6 +303,9 @@ const DEAR_IN_KANA: f64 = 10.0;
 const NONSENSE_IN_KANA: f64 = 15.0;
 const AFTER_NONSENSE: &[&str] = &["da", "ka", "tte", "made", "nado", ")"];
 const AFTER_A_COMPANY: &[&str] = &["ga", "wo", "no", "ni", "kara", "sei"];
+const HASH: &str = "sha";
+const WELL_KNOWN: u32 = 300;
+const RARE_IN_KANA: f64 = 17.0;
 const PLURAL_SEEN: u32 = 40;
 const PLURAL_RARER: u32 = 60;
 const NO_KANA_COST: f64 = 18.0;
@@ -640,6 +643,7 @@ impl MixedModel {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 let spans = self.known_word_and_a_particle(lexicon, typed, fin, spans);
+                let spans = self.word_before_a_number(lexicon, typed, spans);
                 self.file_names(lexicon, typed, spans)
             }
             None => spans,
@@ -1021,6 +1025,88 @@ impl MixedModel {
                 .is_some_and(|(ja, en)| ja.max(en) >= least)
                 && leftover(&run[n..], done).is_none()
         })
+    }
+
+    fn word_before_a_number(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+        let chars: Vec<char> = typed.chars().collect();
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for end in 2..chars.len() {
+            if !chars[end].is_ascii_digit() || !chars[end - 1].is_ascii_lowercase() {
+                continue;
+            }
+            let run = chars[..end]
+                .iter()
+                .rposition(|c| !c.is_ascii_lowercase())
+                .map_or(0, |i| i + 1);
+            let english = |a: usize, b: usize| {
+                spans
+                    .iter()
+                    .any(|s| s.lang == Lang::En && s.start <= a && b <= s.end)
+            };
+            if english(run, end) {
+                continue;
+            }
+            let opens = run == 0
+                || match chars[run - 1] {
+                    '-' => run > 1 && english(run - 2, run),
+                    c => !c.is_ascii_alphanumeric(),
+                };
+            if opens && self.is_a_word_before_a_number(lexicon, &chars[run..end], true) {
+                ranges.push((run, end));
+                continue;
+            }
+            let mut kana = String::new();
+            let start = romaji_units(&chars[run..end], true).iter().find_map(|u| {
+                let start = run + u.start;
+                let after = BEFORE_A_WORD
+                    .iter()
+                    .chain(BEFORE_A_NOUN)
+                    .any(|b| kana.ends_with(b));
+                match &u.kind {
+                    UnitKind::Kana(k) => kana.push_str(k),
+                    _ => kana.clear(),
+                }
+                (after && self.is_a_word_before_a_number(lexicon, &chars[start..end], false))
+                    .then_some(start)
+            });
+            ranges.extend(start.map(|start| (start, end)));
+        }
+        protect_ranges(&ranges, spans)
+    }
+
+    fn is_a_word_before_a_number(&self, lexicon: &Lexicon, word: &[char], alone: bool) -> bool {
+        let text: String = word.iter().collect();
+        let (ja, en) = self.tables.word(&text).unwrap_or_default();
+        let seen = ja + en;
+        let known = seen >= if alone { NO_KANA_SEEN } else { LEFTOVER_WORD };
+        let Some(kana) = whole_kana(word) else {
+            return !PARTICLES.contains(&&text[1..])
+                && (alone && word.len() <= WORD_BEGUN || word.len() >= WORD_BEGUN && known);
+        };
+        if alone && text == HASH {
+            return true;
+        }
+        let small = kana.starts_with(|c| "ゃゅょぁぃぅぇぉっゎ".contains(c));
+        let named = self.names.contains_key(&text) || self.romaji_names.contains_key(&text);
+        if word.len() < if alone { WORD_BEGUN } else { WORD_BEGUN + 1 }
+            || !(named || known && en >= NO_KANA_ENGLISH)
+            || text.contains("nn")
+            || kana.starts_with('ん')
+            || small && !alone
+        {
+            return false;
+        }
+        let rare = |least: f64| {
+            lexicon
+                .words(&kana, 1)
+                .iter()
+                .all(|(_, cost)| f64::from(*cost) >= least)
+        };
+        small
+            || alone && seen >= WELL_KNOWN && rare(RARE_IN_KANA)
+            || self.lexicon_cost(lexicon, &kana) >= DEAR_IN_KANA
+                && (rare(NO_KANA_COST)
+                    || alone && self.is_no_word_in_kana(lexicon, &text, &kana, ""))
     }
 
     fn plural_and_a_particle(&self, typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -4586,6 +4672,38 @@ pub(crate) mod tests {
             ("annaiha", "あんあいは"),
             ("taenuha", "たえぬは"),
             ("rageha", "らげは"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_is_none_in_kana_is_english_before_a_number() {
+        let mut m = model_with(
+            "theta\t202\t4\nsize\t987\t681\nenv\t195\t4\nmode\t903\t134\nsite\t1063\t1183\n\
+             node\t513\t22\n",
+        );
+        m.add_bundled_names();
+        let lexicon = Lexicon::from_table(
+            "して\tして\t13.8\tother\nし\tし\t4.0\taux\nて\tて\t3.0\tpart\nので\tので\t2.8\tpart\n\
+             モデ\tもで\t17.5\tname\nも\tも\t4.4\tpart\nで\tで\t3.0\tpart\n\
+             社\tしゃ\t9.3\tnoun\nこれ\tこれ\t6.0\tother\nは\tは\t3.0\tpart\nを\tを\t3.4\tpart\n\
+             大\tだい\t9.0\tnoun\n倍\tばい\t9.0\tnoun\n",
+        );
+        for (typed, want) in [
+            ("theta2wo", "theta2を"),
+            ("size2", "size2"),
+            ("korehasize10", "これはsize10"),
+            ("env2", "env2"),
+            ("cu128", "cu128"),
+            ("mode2", "mode2"),
+            ("qwen3ha", "qwen3は"),
+            ("sha256", "sha256"),
+            ("site2", "して2"),
+            ("node2", "ので2"),
+            ("dai2", "だい2"),
+            ("xwo2bai", "xを2ばい"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
