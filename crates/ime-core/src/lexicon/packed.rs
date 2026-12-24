@@ -404,6 +404,33 @@ impl Fct {
         }
     }
 
+    fn starting(&self, b: &[u8], start: &str, mut is: impl FnMut(usize) -> bool) -> bool {
+        let Some(probe) = start
+            .chars()
+            .map(|c| self.code(b, c))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
+        let blocks = self.n.div_ceil(BLOCK);
+        let (at, _) = self.lower_bound_in(b, &probe, 0, blocks);
+        let (mut found, mut more) = (false, true);
+        for blk in at / BLOCK..blocks {
+            self.scan(b, blk, |i, s| {
+                if i < at || s == probe {
+                    return true;
+                }
+                more = s.starts_with(&probe);
+                found = more && is(i);
+                more && !found
+            });
+            if found || !more {
+                break;
+            }
+        }
+        found
+    }
+
     /// The table of `strings` (distinct, in order): alphabet, ranks (empty
     /// for a byte a code), block offsets and data.
     fn build(strings: &[&str]) -> Result<[Vec<u8>; 4]> {
@@ -723,6 +750,13 @@ impl Packed {
                 f(len, &surface, entry);
             }
         });
+    }
+
+    pub(super) fn begins(&self, b: &[u8], start: &str, below: f32) -> bool {
+        self.surf.starting(b, start, |k| {
+            self.key_entries(b, k)
+                .any(|e| self.raw(b, e).1.cost < below)
+        })
     }
 
     pub(super) fn len(&self) -> usize {

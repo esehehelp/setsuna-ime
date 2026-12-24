@@ -571,12 +571,53 @@ impl Lexicon {
         })
     }
 
+    fn begins_a_word(&self, start: &str, below: f32) -> bool {
+        if let Some(p) = &self.packed {
+            return p.begins(&self.bytes, start, below);
+        }
+        (self.lower_bound(0, self.keys, start.as_bytes())..self.keys)
+            .take_while(|&k| self.key(k).starts_with(start.as_bytes()))
+            .filter(|&k| self.key(k).len() > start.len())
+            .any(|k| (self.u32_in(2, k)..self.u32_in(2, k + 1)).any(|e| self.entry(e).cost < below))
+    }
+
+    fn converts_below(&self, reading: &str, below: f32) -> bool {
+        self.convert(reading, 1)
+            .first()
+            .is_some_and(|(_, cost)| *cost < below)
+    }
+
+    fn begins_a_loanword(&self, kana: &str) -> bool {
+        let said = crate::kana_candidates::to_katakana(kana);
+        let begun = match said.chars().count() {
+            0..=2 => return false,
+            3 if self.converts_below(kana.trim_end_matches('ー'), SHORT_LOANWORD_BEGUN) => {
+                return false;
+            }
+            3 => SHORT_LOANWORD_BEGUN,
+            _ => LOANWORD_BEGUN,
+        };
+        if self.begins_a_word(&said, begun) {
+            return true;
+        }
+        said.char_indices().skip(3).any(|(at, c)| {
+            let (first, rest) = said.split_at(at);
+            c != 'ー'
+                && rest.chars().count() >= 2
+                && self.get(first).iter().any(|e| e.cost < USUAL_LOANWORD)
+                && self.begins_a_word(rest, USUAL_LOANWORD)
+        })
+    }
+
     pub fn is_a_drawn_out_word(&self, kana: &str) -> bool {
         let loanword = |(word, cost): &(String, f32)| {
             word.chars().all(|c| matches!(c, 'ァ'..='ヺ' | 'ー'))
                 && (*cost < RARE_LOANWORD || !kana.ends_with('ー'))
         };
         if self.partial || self.words(kana, DRAWN_OUT_WORDS).iter().any(loanword) {
+            return false;
+        }
+        if kana.ends_with('ー') && self.begins_a_loanword(kana) {
             return false;
         }
         let mut long = String::with_capacity(kana.len());
@@ -2038,6 +2079,9 @@ const DRAWN_OUT_OVER: f32 = 6.0;
 const PLAIN_WORD: f32 = 15.0;
 const RARE_ACT: f32 = 15.0;
 const RARE_LOANWORD: f32 = 18.9;
+const USUAL_LOANWORD: f32 = 14.0;
+const LOANWORD_BEGUN: f32 = 15.5;
+const SHORT_LOANWORD_BEGUN: f32 = 12.0;
 
 fn lengthened_by(kana: char) -> Option<char> {
     let rows = [
@@ -2231,6 +2275,31 @@ mod tests {
         }
         for kana in ["すきー", "おーえん", "あーね", "ほげふがー"] {
             assert!(!lex.is_a_drawn_out_word(kana), "{kana}");
+        }
+    }
+
+    #[test]
+    fn a_loanword_begun_is_no_word_drawn_out() {
+        let table = "目星\tめぼし\t9.0\tnoun\nメッセ\tめっせ\t9.6\tnoun\n\
+             メッセージ\tめっせーじ\t10.4\tnoun\nハード\tはーど\t10.1\tnoun\n\
+             コード\tこーど\t10.2\tnoun\nハードコ\tはーどこ\t9.0\tnoun\n\
+             面倒\tめんどう\t9.1\tnoun\nメンドーサ\tめんどーさ\t17.3\tnoun\n\
+             無理\tむり\t9.6\tnoun\n駄目\tだめ\t9.6\tnoun\nダメージ\tだめーじ\t10.4\tnoun\n\
+             リモ\tりも\t13.4\tnoun\n\
+             リモート\tりもーと\t11.7\tnoun\n";
+        let rows: Vec<&str> = table.lines().map(str::trim).collect();
+        let whole = Lexicon::from_table(&rows.join("\n"));
+        let packed = Lexicon::build_packed(&rows.join("\n"), None, None).unwrap();
+        let small = Lexicon::from_bytes(Bytes::Owned(packed)).unwrap();
+        for lex in [whole, small] {
+            for kana in ["めっせー", "はーどこー", "りもー"] {
+                assert!(lex.begins_a_loanword(kana), "{kana}");
+                assert!(!lex.is_a_drawn_out_word(kana), "{kana}");
+            }
+            for kana in ["めんどー", "むりー", "だめー"] {
+                assert!(!lex.begins_a_loanword(kana), "{kana}");
+                assert!(lex.is_a_drawn_out_word(kana), "{kana}");
+            }
         }
     }
 
