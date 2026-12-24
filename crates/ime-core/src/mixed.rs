@@ -1952,10 +1952,15 @@ impl MixedModel {
             return false;
         }
         let words = lexicon.words(kana, 1);
-        let Some((best, cost)) = words.first() else {
-            return true;
-        };
         let kanji = |text: &str| text.starts_with(crate::reading_align::is_kanji);
+        let Some((best, cost)) = words.first() else {
+            return !lexicon
+                .convert(kana, 1)
+                .first()
+                .is_some_and(|(text, cost)| {
+                    kanji(text) && text.ends_with(['て', 'た']) && *cost < NO_WORD
+                });
+        };
         *cost >= NO_WORD
             && (!kanji(best)
                 || word == "token"
@@ -5913,6 +5918,30 @@ pub(crate) mod tests {
         assert_eq!(cased(&m, "issuetatetoite", None), "いっすえたてといて");
         assert_eq!(with("issuetatetoite"), "issueたてといて");
         assert_eq!(with("kokomadekita"), "ここまできた");
+        drop(lexicon);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_verb_the_lexicon_has_no_entry_for_is_japanese_before_a_sign() {
+        let table = "空い\tすい\t8.0\tverb\nて\tて\t3.0\tpart\n\
+                     道\tみち\t6.0\tnoun\nが\tが\t2.0\tpart\n\
+                     投げ\tなげ\t12.0\tverb\nま\tま\t12.0\tpart\n";
+        let path = std::env::temp_dir().join(format!(
+            "setsuna-mixed-verb-before-a-sign-{}.lexicon",
+            std::process::id()
+        ));
+        std::fs::write(&path, Lexicon::build(table, None).unwrap()).unwrap();
+        let lexicon = Lexicon::open(&path).unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let with = |typed: &str| {
+            let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), Some(&lexicon));
+            let (text, pending) = render_parts(&chars, &spans, true, &HashMap::new());
+            text + &pending
+        };
+        assert_eq!(with("michigasuite,"), "みちがすいて、");
+        assert_eq!(with("michigamanage,"), "みちがmanage、");
         drop(lexicon);
         let _ = std::fs::remove_file(&path);
     }
