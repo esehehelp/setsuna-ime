@@ -1231,6 +1231,7 @@ impl MixedModel {
                 .word(&word)
                 .is_some_and(|(ja, en)| ja.max(en) >= least)
                 && leftover(&run[n..], done).is_none()
+                && !opens_with_a_lone_n(&run[n..])
         })
     }
 
@@ -3318,6 +3319,10 @@ impl Piece {
     }
 }
 
+fn opens_with_a_lone_n(run: &[char]) -> bool {
+    matches!(run, ['n', next, ..] if !"aiueoyn".contains(*next))
+}
+
 /// A lone `i` (at the input's start or after a space) is English when a space
 /// and English follow it (`i think so`, `and i love it`): い before an
 /// English word is next to never meant. Followed by nothing or by Japanese
@@ -4734,6 +4739,10 @@ pub(crate) mod tests {
             ("off", false, None),
             ("offd", false, Some(3)),
             ("btesuto", true, None),
+            ("offnkai", true, None),
+            ("offnkai", false, None),
+            ("offnaka", true, Some(3)),
+            ("offnyuu", true, Some(3)),
             ("kita", true, None),
         ] {
             let run: Vec<char> = typed.chars().collect();
