@@ -2471,7 +2471,8 @@ impl MixedModel {
                         .into_iter()
                         .map(|k| (-self.tables.kana_cost(ctx[0], ctx[1], k)).exp())
                         .sum();
-                    let small = typed.starts_with(['x', 'l', 'X', 'L']);
+                    let drawn_out = typed == "x" && ctx[0] != '^' && ctx[1] == 'ね';
+                    let small = !drawn_out && typed.starts_with(['x', 'l', 'X', 'L']);
                     -odds.max(f64::MIN_POSITIVE).ln() + if small { p.pending_small } else { 0.0 }
                 }
             };
@@ -5412,6 +5413,26 @@ pub(crate) mod tests {
         ] {
             assert_eq!(typing(&m, typed, before), shown);
             assert_eq!(cased(&m, typed, before), done);
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_a_drawn_out_ne_while_it_is_typed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let typing = |typed: &str| {
+            let (chars, spans) = m.cased(typed, None, false, Casing::default());
+            let (text, pending) = render_parts(&chars, &spans, false, &HashMap::new());
+            text + &pending
+        };
+        for (typed, shown) in [
+            ("dekitenex", "できてねx"),
+            ("dekitenexe", "できてねぇ"),
+            ("mounext", "もうnext"),
+            ("nex", "nex"),
+            ("next", "next"),
+        ] {
+            assert_eq!(typing(typed), shown);
         }
     }
 
