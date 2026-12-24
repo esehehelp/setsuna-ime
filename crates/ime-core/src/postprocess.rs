@@ -665,6 +665,74 @@ pub fn hours_before_orders(
     candidates
 }
 
+const SHALL_WE: &str = "よっか";
+const BEFORE_DAYS: [&str; 12] = [
+    "延べ",
+    "のべ",
+    "だけ",
+    "全て",
+    "年明け",
+    "休明け",
+    "休み明け",
+    "週明け",
+    "月明け",
+    "雨明け",
+    "祭明け",
+    "祝明け",
+];
+
+pub fn shall_we_before_the_fourth(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let said = |s: &str| {
+        s.trim_end_matches(['。', '！', '？', '!', '?', '…', 'ー', '～', '〜'])
+            .len()
+    };
+    let stem_of = |s: &str| s[..said(s)].strip_suffix(SHALL_WE).map(str::to_string);
+    let ends_a_verb =
+        |s: &str| s.ends_with(|c| "えけせてねめれげぜでべ".contains(c)) || s.ends_with("おき");
+    if !stem_of(reading).is_some_and(|s| ends_a_verb(&s)) {
+        return candidates;
+    }
+    let Some(top) = candidates.first() else {
+        return candidates;
+    };
+    let (text, end) = top.split_at(said(top));
+    let Some(head) = text
+        .strip_suffix('日')
+        .and_then(|t| t.strip_suffix(['4', '４', '四']))
+    else {
+        return candidates;
+    };
+    let kanji = |c: char| crate::reading_align::is_kanji(c);
+    let mut back = head.chars().rev();
+    let (last, before) = (back.next(), back.next());
+    let verb = match last {
+        Some('て') => before.is_some_and(|c| kanji(c) && !"来見寝出経得着居".contains(c)),
+        Some('で') | None => false,
+        Some('き') => matches!(before, Some('お' | '起')),
+        Some(c) => ends_a_verb(head) && !c.is_ascii(),
+    };
+    let form = if verb && !BEFORE_DAYS.iter().any(|w| head.ends_with(w)) {
+        Some(format!("{head}{SHALL_WE}{end}"))
+    } else if last.is_some_and(kanji) && last != Some('前') {
+        candidates
+            .iter()
+            .find(|c| {
+                stem_of(c).is_some_and(|s| {
+                    let mut back = s.chars().rev();
+                    ends_a_verb(&s) && back.nth(1).is_some_and(kanji)
+                })
+            })
+            .cloned()
+    } else {
+        None
+    };
+    if let Some(form) = form {
+        candidates.retain(|c| *c != form);
+        candidates.insert(0, form);
+    }
+    candidates
+}
+
 pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let said = reading.trim_end_matches(['、', '。', '，', '．', '！', '？', '…', 'ー']);
     let wish = matches!(said, "したいが" | "したいがな" | "したいし" | "したいしな");
@@ -2524,6 +2592,43 @@ mod tests {
         }
         for reading in ["3", "こ", "3が", "3ほ", "3ここ", "3kこ", "ここ", ""] {
             assert!(!is_a_short_count(reading), "{reading}");
+        }
+    }
+
+    #[test]
+    fn shall_we_is_not_the_fourth_day() {
+        let first = |reading: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            shall_we_before_the_fourth(reading, list).join(" ")
+        };
+        assert_eq!(
+            first("しらべよっか", &["調べ4日", "調べ四日", "調べよっか"]),
+            "調べよっか 調べ4日 調べ四日"
+        );
+        assert_eq!(
+            first("たてよっか。", &["立て4日。"]),
+            "立てよっか。 立て4日。"
+        );
+        assert_eq!(
+            first("おきよっか", &["おき4日", "起き四日"]),
+            "おきよっか おき4日 起き四日"
+        );
+        assert_eq!(
+            first("みせよっか", &["店4日", "みせよっか", "見せよっか"]),
+            "見せよっか 店4日 みせよっか"
+        );
+        for (reading, list) in [
+            ("よっか", ["4日", "よっか"]),
+            ("さんがつよっか", ["3月4日", "3月よっか"]),
+            ("としあけよっか", ["年明け4日", "年明けよっか"]),
+            ("まえよっか", ["前4日", "前よっか"]),
+            ("のべよっか", ["延べ4日", "述べよっか"]),
+            ("それだけよっか", ["それだけ4日", "それだけよっか"]),
+            ("とうきょうへよっか", ["東京へ4日", "東京へよっか"]),
+            ("きてよっか", ["来て四日", "来てよっか"]),
+            ("たべよっか", ["食べよっか", "食べ4日"]),
+        ] {
+            assert_eq!(first(reading, &list), list.join(" "), "{reading}");
         }
     }
 

@@ -782,6 +782,7 @@ impl EngineBridge {
             crate::postprocess::hours_before_orders(reading, &self.ctx.context, processed);
         let processed =
             crate::postprocess::counters_after_digits(reading, &self.ctx.context, processed);
+        let processed = crate::postprocess::shall_we_before_the_fourth(reading, processed);
         let mut arranged = crate::kana_candidates::arrange(reading, corrected, processed);
         // a reading of one word: the lexicon's words for it that the model
         // left out (検収 for けんしゅう), after its first candidates; not
