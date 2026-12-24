@@ -903,7 +903,9 @@ impl ComposingText {
             return;
         }
         let pending_at_end = self.cursor == self.raw.chars().count() && !self.pending.is_empty();
-        self.freeze_to_preedit();
+        if !pending_at_end {
+            self.freeze_to_preedit();
+        }
         let prev_char_start = byte_pos_for_char(&self.raw, self.cursor - 1);
         let next_char_start = byte_pos_for_char(&self.raw, self.cursor);
         self.raw.drain(prev_char_start..next_char_start);
@@ -2164,6 +2166,26 @@ mod tests {
         assert_eq!(c.preedit(), "かん");
         c.input_char('a');
         assert_eq!(c.commit(), "かんあ");
+    }
+
+    #[test]
+    fn a_letter_taken_back_leaves_what_was_there_before_it() {
+        for (typed, then, shown, read) in [
+            ("dount", "ika", "どうn", "どうにか"),
+            ("kant", "da", "かn", "かんだ"),
+            ("kk", "you", "k", "きょう"),
+            ("ittt", "e", "いっt", "いって"),
+            ("honnk", "wo", "ほん", "ほんを"),
+            ("kank", "", "かn", "かん"),
+        ] {
+            let mut c = type_all(typed);
+            backspace(&mut c, 1);
+            assert_eq!(c.preedit(), shown, "{typed}");
+            for ch in then.chars() {
+                c.input_char(ch);
+            }
+            assert_eq!(c.commit(), read, "{typed}");
+        }
     }
 
     #[test]
