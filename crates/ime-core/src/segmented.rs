@@ -64,6 +64,8 @@ fn takes_typed_letters(reading: &str, seg_reading: &str, piece: &str) -> bool {
     typed(reading) > 0 && typed(piece) > typed(seg_reading)
 }
 
+const OWN_AMONG_THE_FIRST: usize = 4;
+
 impl Segmented {
     /// Cut `list[selected]` into segments. `starts` gives the reading start
     /// of each char of a candidate (`segments::char_starts`); candidates
@@ -354,8 +356,20 @@ impl Segmented {
             s.selected = 0;
             s.stale = false;
         } else {
-            for c in list {
-                if !s.cands.contains(&c) {
+            let untouched = s.selected == 0 && !s.queried;
+            let first = s.cands.first().cloned();
+            let own = list.into_iter().filter(|c| Some(c) != first.as_ref());
+            let mut placed = 0;
+            for (i, c) in own.enumerate() {
+                let had = s.cands.iter().position(|x| *x == c);
+                let at = i + 2 + placed;
+                if untouched && i < OWN_AMONG_THE_FIRST && had.is_none_or(|p| p > at) {
+                    if let Some(p) = had {
+                        s.cands.remove(p);
+                    }
+                    s.cands.insert(at.min(s.cands.len()), c);
+                    placed += 1;
+                } else if had.is_none() {
                     s.cands.push(c);
                 }
             }
@@ -391,6 +405,29 @@ mod tests {
         assert_eq!(s.segs[1].cands, v(&["記者", "汽車"]));
         assert_eq!(s.text(), "記者の記者");
         assert_eq!(s.initial, "記者の記者");
+    }
+
+    #[test]
+    fn what_the_segments_own_conversion_puts_first_is_not_left_to_the_end() {
+        let had = ["あさって", "朝って", "アサッテ", "漁って"];
+        let own = ["あさって", "明後日", "アサッテ", "朝って"];
+        let merged = ["あさって", "朝って", "明後日", "アサッテ", "漁って"];
+        let given = |cands: &[&str], selected: usize| {
+            let mut s = kisha();
+            s.segs[0].cands = v(cands);
+            s.segs[0].selected = selected;
+            s.take(0, v(&own));
+            s
+        };
+        let mut s = given(&had, 0);
+        assert_eq!(s.segs[0].cands, v(&merged));
+        s.take(0, v(&["あさって", "麻って"]));
+        assert_eq!(s.segs[0].cands.last().unwrap(), "麻って");
+        let at_the_end = ["あさって", "朝って", "アサッテ", "漁って", "明後日"];
+        assert_eq!(given(&at_the_end, 0).segs[0].cands, v(&merged));
+        let moved = given(&had, 2);
+        assert_eq!(moved.segs[0].cands[..4], v(&had));
+        assert_eq!(moved.segs[0].cands[4], "明後日");
     }
 
     fn word(surface: &str, start: usize, reading: &str, pos: &str) -> crate::engine_client::Word {

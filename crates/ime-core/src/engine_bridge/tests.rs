@@ -3584,7 +3584,7 @@ fn arrows_edit_the_conversion_segment_by_segment() {
     assert_eq!((context.as_str(), reading.as_str()), ("記者の", "きしゃ"));
     let out = bridge.apply_async_result();
     let (list, _, _) = segment_list(&out);
-    assert_eq!(list, v(&["記者", "汽車", "きしゃ", "キシャ", "帰社"]));
+    assert_eq!(list, v(&["記者", "汽車", "帰社", "きしゃ", "キシャ"]));
     // ↓ picks 汽車, Enter commits both segments
     bridge.handle_down();
     assert_eq!(
@@ -4059,6 +4059,21 @@ fn a_candidate_with_numbers_in_digits_and_kanji_goes_below_one_in_digits() {
     assert_eq!(list[..2], ["1日10時間", "一日十時間"]);
     let pos = |c: &str| list.iter().position(|x| x == c).unwrap();
     assert!(pos("一日10時間") > pos("一日十時間"), "{list:?}");
+}
+
+#[test]
+fn a_segment_shown_in_kana_takes_the_kanji_of_its_own_conversion() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "asatte");
+    bridge.handle_space();
+    mock.answer_last(&["あさって", "朝って"]);
+    bridge.apply_async_result();
+    bridge.handle_move_cursor(1);
+    mock.answer_last(&["あさって", "明後日", "朝って"]);
+    let out = bridge.apply_async_result();
+    let (list, selected, _) = segment_list(&out);
+    assert_eq!(selected, 0);
+    assert_eq!(list[..3], v(&["あさって", "朝って", "明後日"]));
 }
 
 #[test]

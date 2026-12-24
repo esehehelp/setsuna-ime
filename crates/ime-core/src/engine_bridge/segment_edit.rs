@@ -351,6 +351,8 @@ impl EngineBridge {
             return Some(Vec::new());
         };
         let (_, k, more, kana) = self.comp.seg_requests.remove(at);
+        let mut result = result.clone();
+        self.order_engine_result(&mut result);
         let reading = self.segmented()?.reading_of(k);
         if kana {
             // the letters read as romaji: its conversions after the
@@ -399,7 +401,9 @@ impl EngineBridge {
             } else {
                 chosen
             };
-            list.retain(|c| dates.contains(c) || crate::segments::fits(&reading, &chosen, c));
+            let in_kana = chosen.chars().all(crate::reading_align::is_kana);
+            let ending = if in_kana { "" } else { chosen.as_str() };
+            list.retain(|c| dates.contains(c) || crate::segments::fits(&reading, ending, c));
         }
         let mut again = false;
         let mut fresh = false;
