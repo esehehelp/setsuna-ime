@@ -299,6 +299,10 @@ const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい
 const NO_WORD: f32 = 13.5;
 const DEAR_IN_KANA: f64 = 10.0;
 const NONSENSE_IN_KANA: f64 = 15.0;
+const AFTER_NONSENSE: &[&str] = &["da", "ka", "tte", "made", "nado", ")"];
+const NO_KANA_COST: f64 = 18.0;
+const NO_KANA_SEEN: u32 = 40;
+const NO_KANA_ENGLISH: u32 = 2;
 const ENGLISH_LIKE_ROMAJI: &[&str] = &[
     "animate", "automate", "datetime", "iterate", "memoize", "metadata", "mutate", "rebase",
     "refuse", "rename", "rerun", "resume", "revoke", "rotate", "separate", "tokenize",
@@ -1425,7 +1429,14 @@ impl MixedModel {
                         };
                         let rest: String = chars[b..span.end].iter().collect();
                         let read: String = kana[kb..].iter().take(2).collect();
-                        let particle = PARTICLES.iter().any(|p| rest.starts_with(p));
+                        let particle = PARTICLES.iter().any(|p| rest.starts_with(p))
+                            || b - a > WORD_BEGUN
+                                && AFTER_NONSENSE.iter().any(|p| rest.starts_with(p))
+                                && !(1..=2).any(|n| {
+                                    let longer: String =
+                                        kana[ka..].iter().take(kb - ka + n).collect();
+                                    !lexicon.words(&longer, 1).is_empty()
+                                });
                         let dear = if particle && freq.is_some() {
                             DEAR_IN_KANA
                         } else {
@@ -1433,7 +1444,15 @@ impl MixedModel {
                         };
                         opens && as_ja >= dear && (particle || SURU.contains(&read.as_str()))
                     };
-                    if freq.is_none() && !(self.is_english_like_romaji(&word) && stands(f64::MAX)) {
+                    if freq.is_none()
+                        && !(stands(f64::MAX)
+                            && (self.is_english_like_romaji(&word)
+                                || self.is_dear_in_kana(
+                                    lexicon,
+                                    &word,
+                                    &kana[ka..kb].iter().collect::<String>(),
+                                )))
+                    {
                         continue;
                     }
                     // its kana as the word alone spells them: not a doubled
@@ -1559,9 +1578,24 @@ impl MixedModel {
             || word.len() >= 4 && self.romaji_names.contains_key(word)
     }
 
+    fn is_dear_in_kana(&self, lexicon: &Lexicon, word: &str, kana: &str) -> bool {
+        self.tables
+            .word(word)
+            .is_some_and(|(ja, en)| ja + en >= NO_KANA_SEEN && en >= NO_KANA_ENGLISH)
+            && !word.contains("nn")
+            && self.lexicon_cost(lexicon, kana) >= NO_KANA_COST
+            && lexicon
+                .words(kana, 1)
+                .iter()
+                .all(|(_, cost)| f64::from(*cost) >= NO_KANA_COST)
+    }
+
     fn is_no_word_in_kana(&self, lexicon: &Lexicon, word: &str, kana: &str, right: &str) -> bool {
         let seen = self.tables.word(word).map_or(0, |(ja, en)| ja + en);
-        if seen < LEFTOVER_WORD && !self.is_english_like_romaji(word) {
+        if seen < LEFTOVER_WORD
+            && !self.is_english_like_romaji(word)
+            && !self.is_dear_in_kana(lexicon, word, kana)
+        {
             return false;
         }
         let words = lexicon.words(kana, 1);
@@ -4401,12 +4435,13 @@ pub(crate) mod tests {
     fn an_english_word_that_is_no_word_in_kana_is_english_before_a_particle() {
         let m = model_with(
             "data\t3473\t1586\ntoken\t237\t18\nmain\t971\t589\noda\t393\t0\n\
-             toto\t306\t4\nsite\t1063\t1183\nmon\t300\t200\n\
+             todo\t985\t7\ntoto\t306\t4\nsite\t1063\t1183\nmon\t300\t200\n\
              windows\t2000000\t1000000\n",
         );
         let lexicon = Lexicon::from_table(
             "都県\tとけん\t14.3\tnoun\nマイン\tまいん\t13.7\tnoun\n織田\tおだ\t13.6\tname\n\
              整え\tととのえ\t10.0\tverb\nTOTO\tとと\t14.4\tname\n門\tもん\t9.0\tnoun\n\
+             トド\tとど\t15.0\tnoun\n届か\tとどか\t9.0\tverb\nだけ\tだけ\t4.0\tpart\n\
              し\tし\t4.0\tverb\nて\tて\t2.0\tpart\nも\tも\t3.0\tpart\n\
              を\tを\t3.4\tpart\nが\tが\t3.6\tpart\nに\tに\t3.2\tpart\nの\tの\t2.9\tpart\n\
              この\tこの\t6.0\tother\nい\tい\t9.0\tverb\n",
@@ -4416,12 +4451,45 @@ pub(crate) mod tests {
             ("konodatano", "このdataの"),
             ("tokenwo", "tokenを"),
             ("tokenni", "tokenに"),
+            ("datadake", "dataだけ"),
+            ("mainka", "mainか"),
+            ("data)", "data）"),
+            ("todokanakute", "とどかなくて"),
+            ("tododake", "todoだけ"),
             ("konotokenno", "このtokenの"),
             ("mainni", "mainに"),
             ("odaga", "おだが"),
             ("totonoewo", "ととのえを"),
             ("sitemo", "しても"),
             ("monni", "もんい"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_english_word_whose_kana_make_no_word_is_english_before_a_particle() {
+        let m = model_with(
+            "daemon\t127\t3\nmanage\t30\t20\nchain\t40\t60\nannai\t60\t5\n\
+             taenu\t60\t0\nrage\t40\t20\nwindows\t2000000\t1000000\n",
+        );
+        let lexicon = Lexicon::from_table(
+            "だ\tだ\t5.0\taux\nえもん\tえもん\t16.0\tname\nま\tま\t9.0\tnoun\n\
+             投げ\tなげ\t12.0\tnoun\n\
+             案\tあん\t11.0\tnoun\n愛\tあい\t11.0\tnoun\n耐え\tたえ\t12.0\tverb\n\
+             ぬ\tぬ\t9.0\taux\nラゲ\tらげ\t12.0\tname\nチャイン\tちゃいん\t18.1\tname\nで\tで\t3.0\tpart\n\
+             それ\tそれ\t6.0\tother\nは\tは\t3.0\tpart\nを\tを\t3.4\tpart\n\
+             の\tの\t2.9\tpart\nため\tため\t7.0\tnoun\nに\tに\t3.2\tpart\n",
+        );
+        for (typed, want) in [
+            ("daemonha", "daemonは"),
+            ("soredemanagewo", "それでmanageを"),
+            ("managenotameni", "manageのために"),
+            ("chainwo", "chainを"),
+            ("annaiha", "あんあいは"),
+            ("taenuha", "たえぬは"),
+            ("rageha", "らげは"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
