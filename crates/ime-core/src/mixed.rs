@@ -2912,11 +2912,8 @@ impl MixedModel {
             let end = self.tables.letters_cost(piece.ctx[0], piece.ctx[1], '$');
             (self.known(&piece.lower).unwrap_or(0.0), piece.letters + end)
         };
-        let known = if p.unit > 0.0 && number_unit(&piece.typed, prefix) {
-            known.max(p.unit)
-        } else {
-            known
-        };
+        let is_a_unit = p.unit > 0.0 && number_unit(&piece.typed, prefix);
+        let known = if is_a_unit { known.max(p.unit) } else { known };
         let prob = p.known * known + (1.0 - p.known) * (-letters).exp();
         let oov = if known == 0.0 && !piece.typed.chars().any(|c| c.is_ascii_uppercase()) {
             p.oov
@@ -2933,7 +2930,7 @@ impl MixedModel {
         let ie = typed.len() >= if prefix { 2 } else { 3 }
             && matches!(typed[0], b'i' | b'e')
             && typed[1].is_ascii_uppercase();
-        let written = written || prefix && self.starts_a_cased_name(&piece.typed);
+        let written = written || is_a_unit || prefix && self.starts_a_cased_name(&piece.typed);
         let breaks = if written || known > 0.0 && ie {
             0.0
         } else {
@@ -4382,12 +4379,14 @@ fn lengthens(before: Option<char>) -> bool {
 const UNITS: &[&str] = &[
     "cm", "mm", "km", "nm", "kg", "mg", "ml", "dl", "kb", "mb", "gb", "tb", "kbps", "mbps", "gbps",
     "hz", "khz", "mhz", "ghz", "kw", "kwh", "mah", "px", "pt", "dpi", "fps", "st", "nd", "rd",
-    "th", "kcal", "ppm", "db", "lb", "lbs", "oz", "ft", "mph", "ms", "sec", "min",
+    "th", "kcal", "ppm", "db", "lb", "lbs", "oz", "ft", "mph", "ms", "sec", "min", "uf", "ua",
+    "uv", "uh", "uw", "us", "um", "ul", "ug", "ohm", "kohm", "mohm", "psi",
 ];
 
 /// Units written otherwise than in lowercase.
 const CASED_UNITS: &[&str] = &[
-    "KB", "MB", "GB", "TB", "Hz", "kHz", "MHz", "GHz", "kWh", "mAh", "dB",
+    "KB", "MB", "GB", "TB", "Hz", "kHz", "MHz", "GHz", "kWh", "mAh", "dB", "uF", "uA", "uV", "uH",
+    "uW", "uL", "Ohm", "kOhm", "MOhm", "Mohm", "mOhm",
 ];
 
 /// Whether `word` (as typed) is digits and then one of `UNITS` in lowercase
@@ -4399,6 +4398,7 @@ fn number_unit(word: &str, prefix: bool) -> bool {
     if letters.len() == word.len() || letters.is_empty() {
         return false;
     }
+    let prefix = prefix && !matches!(letters, "u" | "o");
     let fits =
         |u: &str| u == letters || prefix && u.len() > letters.len() && u.starts_with(letters);
     UNITS.iter().any(|u| fits(u)) || CASED_UNITS.iter().any(|u| fits(u))
@@ -5985,6 +5985,15 @@ pub(crate) mod tests {
             ("tanaawww", "たなあwww"),
             // an initial and romaji, not a unit (`ms`)
             ("11Mshiha", "11Mしは"),
+            ("10uF", "10uF"),
+            ("3.3uFno", "3.3uFの"),
+            ("100uAika", "100uAいか"),
+            ("4.7kohm", "4.7kohm"),
+            ("22ohmde", "22ohmで"),
+            ("10umare", "10うまれ"),
+            ("3ugokasu", "3うごかす"),
+            ("2ushiro", "2うしろ"),
+            ("5kotae", "5こたえ"),
         ] {
             assert_eq!(cased(&m, typed, None), want, "{typed}");
         }

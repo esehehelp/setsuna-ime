@@ -5,6 +5,7 @@
 //! えもじ / かおもじ list them all at the end. A reading of one followed by
 //! a particle (にこにこを) gives it with the particle.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 const TABLE: &str = include_str!("../data/emoji.tsv");
@@ -214,22 +215,17 @@ fn named_or_alike(reading: &str) -> Vec<(&'static str, bool)> {
 }
 
 fn common_first(reading: &str, found: &mut [(&'static str, bool)]) {
-    let common = if matches!(reading, "かお" | "えもじ") {
-        [FACES, COMMON]
-    } else {
-        [COMMON, FACES]
-    };
-    let place = |emoji: &str| {
-        common
-            .iter()
-            .flat_map(|c| c.split_whitespace())
-            .position(|c| c == emoji)
-    };
-    found.sort_by_cached_key(|&(symbol, kaomoji)| {
-        (!kaomoji)
-            .then(|| place(symbol))
-            .flatten()
-            .unwrap_or(usize::MAX)
+    static PLACES: OnceLock<HashMap<&str, (bool, usize)>> = OnceLock::new();
+    let places = PLACES.get_or_init(|| {
+        let things = COMMON.split_whitespace().map(|emoji| (emoji, false));
+        let faces = FACES.split_whitespace().map(|emoji| (emoji, true));
+        let all = things.chain(faces).enumerate();
+        all.map(|(i, (emoji, face))| (emoji, (face, i))).collect()
+    });
+    let faces_first = matches!(reading, "かお" | "えもじ");
+    found.sort_by_cached_key(|(symbol, _)| match places.get(symbol) {
+        Some(&(face, i)) => (usize::from(face != faces_first), i),
+        None => (2, 0),
     });
 }
 
@@ -317,11 +313,8 @@ pub fn insert(reading: &str, candidates: Vec<String>) -> Vec<String> {
         at += 1;
     }
     out.splice(at..at, inline);
-    for c in end {
-        if !out.contains(&c) {
-            out.push(c);
-        }
-    }
+    let mut listed: HashSet<String> = out.iter().cloned().collect();
+    out.extend(end.into_iter().filter(|c| listed.insert(c.clone())));
     out
 }
 
