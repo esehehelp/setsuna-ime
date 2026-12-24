@@ -875,9 +875,11 @@ mod tests {
         assert_eq!(key.len(), 32);
         assert_eq!(login_key(&user, false).unwrap(), key);
         assert_eq!(login_key(&user, true).unwrap(), key);
-        std::fs::write(dir.join("key"), "broken").unwrap();
+        const HELD_BY_A_SCANNER: u32 = 200;
+        let held = PLACE_TRIES * HELD_BY_A_SCANNER;
+        tried(held, || std::fs::write(dir.join("key"), "broken")).unwrap();
         assert!(login_key(&user, false).is_err());
-        let again = login_key(&user, true).unwrap();
+        let again = tried(HELD_BY_A_SCANNER, || login_key(&user, true)).unwrap();
         assert_ne!(again, key);
         assert_eq!(login_key(&user, false).unwrap(), again);
         assert!(std::fs::read_dir(&dir)

@@ -148,6 +148,7 @@ impl Append {
         }
         *self.written.lines.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.written.more.notify_all();
+        let _scanned_before_it_is_read_back = std::fs::File::open(&self.path);
     }
 }
 
