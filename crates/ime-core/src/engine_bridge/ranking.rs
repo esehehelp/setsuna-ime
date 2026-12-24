@@ -199,8 +199,8 @@ pub(super) fn order_candidates_with(
     let fixed: Option<String> = corrected.as_ref().map(|r| r.iter().collect());
     let judge = |lex: &crate::lexicon::Lexicon, c: &str| {
         let c: String = c.nfkc().collect();
-        lex.cost_and_shape(&c, &r)
-            .or_else(|| fixed.as_deref().and_then(|f| lex.cost_and_shape(&c, f)))
+        lex.judged(&c, &r)
+            .or_else(|| fixed.as_deref().and_then(|f| lex.judged(&c, f)))
     };
     let of_the_fixed = |lex: &crate::lexicon::Lexicon, c: &str| {
         let c: String = c.nfkc().collect();
@@ -230,7 +230,7 @@ pub(super) fn order_candidates_with(
             let mut costs: Vec<Option<f32>> = vec![None; n];
             let alike = alike(lex, &result.candidates, top);
             for &i in order.iter().filter(|&&i| i == top || near(i) && alike[i]) {
-                costs[i] = judge(lex, &result.candidates[i]).map(|(c, _, _)| c);
+                costs[i] = judge(lex, &result.candidates[i]).map(|j| j.0);
             }
             let (list, scored) = (&result.candidates, &result.scores);
             if let Some(t) = repaired(list, top, &order, &costs, scored)
@@ -255,11 +255,11 @@ pub(super) fn order_candidates_with(
         if short || mode == Order::Whole {
             lex.reading_words(&r);
         }
-        let judged: Vec<Option<(f32, usize, usize)>> =
+        let judged: Vec<Option<(f32, usize, usize, f32)>> =
             result.candidates.iter().map(|c| judge(lex, c)).collect();
-        let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|(c, _, _)| c)).collect();
+        let mut costs: Vec<Option<f32>> = judged.iter().map(|j| j.map(|j| j.0)).collect();
         let mut shapes: Vec<Option<(usize, usize)>> =
-            judged.iter().map(|j| j.map(|(_, p, b)| (p, b))).collect();
+            judged.iter().map(|j| j.map(|j| (j.1, j.2))).collect();
         let cheapest = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
         let near = cheapest + crate::lexicon::PIECES_OVER;
         let first = model_top.and_then(|t| shapes[t]);
@@ -307,6 +307,7 @@ pub(super) fn order_candidates_with(
         }
         let words_from = result.candidates.len();
         let mut found: Vec<usize> = Vec::new();
+        let of_one_word = r.chars().count() <= crate::lexicon::ONE_WORD_READING;
         if short {
             for (surface, cost, placed) in lex.convert_words(&r, crate::lexicon::WORD_CONVERSIONS) {
                 if cost > cheapest + crate::lexicon::WORDS_OVER {
@@ -321,6 +322,11 @@ pub(super) fn order_candidates_with(
                     continue;
                 }
                 let shape = lex.cost_and_shape(&surface, &r).map(|(_, p, b)| (p, b));
+                if let (Some((most, _)), Some((pieces, _)), true) = (first, shape, of_one_word) {
+                    if pieces > most.max(1) {
+                        continue;
+                    }
+                }
                 result.candidates.push(surface);
                 scores.push(
                     top - crate::lexicon::ADDED_BELOW - crate::lexicon::WEIGHT * (placed - cost),
@@ -332,6 +338,16 @@ pub(super) fn order_candidates_with(
                 }
                 order.push(n);
                 n += 1;
+            }
+        }
+        if mode == Order::Whole {
+            for (i, judged) in judged.iter().enumerate().skip(1) {
+                let kanji = |c: &str| c.nfkc().any(crate::reading_align::is_kanji);
+                if let (Some(cost), Some(j)) = (&mut costs[i], judged) {
+                    if Some(i) != model_top && kanji(&result.candidates[i]) {
+                        *cost += j.3;
+                    }
+                }
             }
         }
         let best = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));

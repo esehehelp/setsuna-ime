@@ -6147,6 +6147,25 @@ fn a_conversion_of_one_word_lists_the_lexicons_compounds_of_its_homophones() {
     let _ = std::fs::remove_file(&path);
 }
 
+#[test]
+fn a_reading_of_four_kana_or_less_lists_no_compound_beside_a_word() {
+    let table = "在庫\tざいこ\t9.0\tnoun\n罪固\tざいこ\t14.0\tnoun\n座位\tざい\t9.0\tnoun\n\
+                 粉\tこ\t9.0\tnoun\n個\tこ\t9.0\tsuff\n";
+    let lexicon = crate::lexicon::Lexicon::from_table(table);
+    let listed = |first: &str| {
+        let mut r = EngineResult {
+            reading: "ざいこ".into(),
+            candidates: v(&[first]),
+            scores: vec![-0.1],
+            ..EngineResult::default()
+        };
+        super::order_candidates(Some(&lexicon), &mut r);
+        r.candidates
+    };
+    assert_eq!(listed("在庫"), ["在庫", "罪固"]);
+    assert!(listed("座位個").contains(&"座位粉".to_string()));
+}
+
 fn raw_ascii_bridge() -> EngineBridge {
     let cfg = crate::config::FrontendCfg {
         auto_ascii: false,

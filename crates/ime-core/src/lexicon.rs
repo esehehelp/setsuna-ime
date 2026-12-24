@@ -139,6 +139,9 @@ fn one_kanji(s: &str) -> bool {
 const NO_ID: u16 = u16::MAX;
 /// The context id of the start of the reading (Mozc's BOS/EOS).
 const BOS: u16 = 0;
+const FOLLOWERS: &[&str] = &["と", "が", "の", "は", "人", "時", "ます"];
+const HARDLY_FOLLOWS: f32 = 1.0;
+const LEFT_OPEN: f32 = 10.0;
 /// The longest surface (and reading) looked up, in chars.
 const MAX_KEY_CHARS: usize = 24;
 /// The surfaces of one reading `convert` tries, the cheapest.
@@ -153,6 +156,7 @@ const WORD_POOL: usize = 4;
 const DIVERSITY: f32 = 4.0;
 const LONE_KANJI: f32 = 5.0;
 pub const WORD_READING: usize = 12;
+pub const ONE_WORD_READING: usize = 4;
 pub const WORD_CONVERSIONS: usize = 15;
 pub const WORDS_OVER: f32 = 13.0;
 
@@ -273,6 +277,7 @@ pub struct Lexicon {
     /// A version 4 file's sections (`at` unused).
     packed: Option<packed::Packed>,
     latest: Mutex<Option<Arc<ReadingWords>>>,
+    followers: OnceLock<Vec<u16>>,
 }
 
 impl std::fmt::Debug for Lexicon {
@@ -358,6 +363,7 @@ impl Lexicon {
                 packed: Some(p),
                 bytes,
                 latest: Default::default(),
+                followers: OnceLock::new(),
             });
         }
         let (keys, entries, key_bytes, reading_bytes) =
@@ -392,6 +398,7 @@ impl Lexicon {
             at,
             packed: None,
             latest: Default::default(),
+            followers: OnceLock::new(),
         })
     }
 
@@ -1521,12 +1528,56 @@ impl Lexicon {
         self.shape_with(surface, reading, true)
     }
 
+    pub fn judged(&self, surface: &str, reading: &str) -> Option<(f32, usize, usize, f32)> {
+        let ends = self.ends(surface, reading, false)?;
+        let (total, (pieces, breaks)) = cheapest(&ends);
+        total
+            .is_finite()
+            .then(|| (total, pieces, breaks, self.left_open(&ends)))
+    }
+
+    fn left_open(&self, ends: &[Step]) -> f32 {
+        let least = |costs: &mut dyn Iterator<Item = f32>| costs.fold(f32::INFINITY, f32::min);
+        let whole = least(&mut ends.iter().map(|e| e.1));
+        let closed = least(&mut ends.iter().map(|e| {
+            let open = if self.goes_on(e.0) { LEFT_OPEN } else { 0.0 };
+            e.1 + open
+        }));
+        closed - whole
+    }
+
+    fn goes_on(&self, rid: u16) -> bool {
+        let followers = self.followers.get_or_init(|| {
+            let entries = FOLLOWERS.iter().flat_map(|w| self.get(w));
+            entries
+                .filter(|e| {
+                    matches!(
+                        CLASSES.get(usize::from(e.class)),
+                        Some(&("part" | "noun" | "aux"))
+                    )
+                })
+                .map(|e| e.lid)
+                .collect()
+        });
+        rid != NO_ID
+            && !followers.is_empty()
+            && followers
+                .iter()
+                .all(|&lid| self.connection(rid, lid) >= HARDLY_FOLLOWS)
+    }
+
     fn shape_with(
         &self,
         surface: &str,
         reading: &str,
         compounds: bool,
     ) -> Option<(f32, usize, usize)> {
+        let ends = self.ends(surface, reading, compounds)?;
+        let (total, (pieces, breaks)) = cheapest(&ends);
+        total.is_finite().then_some((total, pieces, breaks))
+    }
+
+    fn ends(&self, surface: &str, reading: &str, compounds: bool) -> Option<Vec<Step>> {
         let s: Vec<(usize, char)> = surface.char_indices().collect();
         let r: Vec<char> = reading.chars().collect();
         let (n, m) = (s.len(), r.len());
@@ -1546,7 +1597,6 @@ impl Lexicon {
         // id it ends with
         const START: u8 = u8::MAX;
         const TYPED: u8 = u8::MAX - 1;
-        type Step = (u16, f32, (usize, usize), u8);
         let mut best: Vec<Vec<(usize, Vec<Step>)>> = vec![Vec::new(); n + 1];
         best[0].push((0, vec![(BOS, 0.0, (0, 0), START)]));
         let relax = |row: &mut Vec<(usize, Vec<Step>)>,
@@ -1562,14 +1612,6 @@ impl Lexicon {
                 Some(_) => {}
                 None => v.push((rid, c, p, k)),
             }
-        };
-        let cheapest = |v: &[Step]| {
-            v.iter()
-                .map(|x| (x.1, x.2))
-                .fold(
-                    (f32::INFINITY, (0, 0)),
-                    |a, b| if b.0 < a.0 { b } else { a },
-                )
         };
         for i in 0..n {
             // what leaves (i, j) arrives further on in the surface
@@ -1667,9 +1709,8 @@ impl Lexicon {
                 }
             }
         }
-        let whole = best[n].iter().find(|(j, _)| *j == m)?;
-        let (total, (pieces, breaks)) = cheapest(&whole.1);
-        total.is_finite().then_some((total, pieces, breaks))
+        let whole = best[n].iter().position(|(j, _)| *j == m)?;
+        Some(best[n].swap_remove(whole).1)
     }
 
     /// Compile `table` and `connection` (see the module docs) into the bytes
@@ -1986,6 +2027,15 @@ fn diversify(found: Vec<(String, f32)>, n: usize) -> Vec<(String, f32, f32)> {
 }
 
 const DRAWN_OUT_WORDS: usize = 4;
+
+type Step = (u16, f32, (usize, usize), u8);
+
+fn cheapest(steps: &[Step]) -> (f32, (usize, usize)) {
+    steps.iter().map(|x| (x.1, x.2)).fold(
+        (f32::INFINITY, (0, 0)),
+        |a, b| if b.0 < a.0 { b } else { a },
+    )
+}
 
 fn ending(class: u8, last: bool) -> f32 {
     if last && usize::from(class) == PREFIX {
@@ -2376,6 +2426,46 @@ mod tests {
         ] {
             assert_eq!(lex.is_nothing_one_does(word), nothing, "{word}");
         }
+    }
+
+    #[test]
+    fn a_form_nothing_but_an_ending_follows_is_left_open() {
+        let table = "買い\tかい\t9.5\tnoun\t\t1\t1\n\
+                     書い\tかい\t9.0\tverb\t\t2\t2\n\
+                     酌い\tかい\t9.0\tverb\t\t2\t2\n\
+                     酌い\tかい\t11.0\tnoun\t\t1\t1\n\
+                     た\tた\t3.5\taux\t\t3\t3\n\
+                     で\tで\t3.0\tpart\t\t4\t4\n\
+                     と\tと\t3.0\tpart\t\t4\t4\n\
+                     人\tひと\t8.0\tnoun\t\t1\t1\n\
+                     書き\tかき\t9.0\tverb\t\t5\t5\n\
+                     ます\tます\t4.0\taux\t\t6\t6\n";
+        let mut connection = String::from("7\n");
+        for r in 0..7 {
+            for l in 0..7 {
+                let c = if r == 2 && l != 3 || r == 5 && l != 6 {
+                    6.0
+                } else {
+                    0.5
+                };
+                connection.push_str(&format!("{c}\n"));
+            }
+        }
+        let lex = Lexicon::from_bytes(Bytes::Owned(
+            Lexicon::build(table, Some(&connection)).unwrap(),
+        ))
+        .unwrap();
+        let left_open = |lex: &Lexicon, s: &str, r: &str| lex.judged(s, r).unwrap().3;
+        assert_eq!(left_open(&lex, "書い", "かい"), LEFT_OPEN);
+        assert_eq!(left_open(&lex, "で書い", "でかい"), LEFT_OPEN);
+        assert_eq!(left_open(&lex, "書いた", "かいた"), 0.0);
+        assert_eq!(left_open(&lex, "買い", "かい"), 0.0);
+        let either = left_open(&lex, "酌い", "かい");
+        assert!((either - 2.0).abs() < 1e-4, "{either}");
+        assert_eq!(left_open(&lex, "書き", "かき"), 0.0);
+        assert_eq!(left_open(&lex, "無", "かい"), 0.0);
+        let plain = Lexicon::from_table("書い\tかい\t9.0\tverb\nと\tと\t3.0\tpart\n");
+        assert_eq!(left_open(&plain, "書い", "かい"), 0.0);
     }
 
     #[test]
