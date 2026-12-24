@@ -632,7 +632,63 @@ impl MixedModel {
                 return typing;
             }
         }
-        done
+        self.words_shown_whole(typed, before, fin, lexicon, done)
+    }
+
+    fn words_shown_whole(
+        &self,
+        typed: &str,
+        before: Option<&str>,
+        fin: bool,
+        lexicon: Option<&Lexicon>,
+        spans: Vec<Span>,
+    ) -> Vec<Span> {
+        let chars: Vec<char> = typed.chars().collect();
+        let mut whole = Vec::new();
+        for s in spans.iter().filter(|s| s.lang == Lang::Ja) {
+            if !(fin && s.end == chars.len() || chars.get(s.end) == Some(&' ')) {
+                continue;
+            }
+            let words = self.words_taken_apart(&chars[s.start..s.end], lexicon);
+            if words.is_empty() {
+                continue;
+            }
+            let upto: String = chars[..s.end].iter().collect();
+            let typing = self.segment_once(&upto, before, false, lexicon);
+            whole.extend(typing.last().and_then(|t| {
+                let kept = t.lang == Lang::En && t.end == s.end;
+                (kept && t.start >= s.start && words.contains(&(t.start - s.start)))
+                    .then_some((t.start, t.end))
+            }));
+        }
+        protect_ranges(&whole, spans)
+    }
+
+    fn words_taken_apart(&self, run: &[char], lexicon: Option<&Lexicon>) -> Vec<usize> {
+        let mut found = Vec::new();
+        let mut kana = String::new();
+        let mut stray = false;
+        for u in romaji_units(run, true).iter().rev() {
+            match &u.kind {
+                UnitKind::Kana(k) => kana.insert_str(0, k),
+                UnitKind::Char(c) if !c.is_ascii_alphabetic() => break,
+                _ => stray = true,
+            }
+            let word: String = run[u.start..].iter().collect();
+            if word.len() < SHOWN_WORD
+                || !word.bytes().all(|b| b.is_ascii_lowercase())
+                || word.bytes().all(|b| b"aiueo".contains(&b))
+            {
+                continue;
+            }
+            let seen = self.tables.word(&word).map_or(0, |(ja, en)| ja + en);
+            if seen >= SHOWN_WORD_SEEN
+                && (stray || lexicon.is_some_and(|l| l.words(&kana, 1).is_empty()))
+            {
+                found.push(u.start);
+            }
+        }
+        found
     }
 
     /// `segment_with`, read once as `fin` says.
@@ -3917,6 +3973,10 @@ fn starts_with_particle(chars: &[char], span: Span) -> bool {
     PARTICLES.iter().any(|p| rest.starts_with(p))
 }
 
+const SHOWN_WORD: usize = 3;
+
+const SHOWN_WORD_SEEN: u32 = 20;
+
 /// Punctuation that ends or splits a sentence, typed after a word.
 fn is_sentence_punct(c: char) -> bool {
     matches!(c, '.' | ',' | '!' | '?' | ';' | ':')
@@ -5668,6 +5728,30 @@ pub(crate) mod tests {
         ] {
             assert_eq!(typing(&m, typed, before), shown);
             assert_eq!(cased(&m, typed, before), done);
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_leaves_a_word_shown_whole_in_one_piece_when_done() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, before, shown, done) in [
+            ("konohex", None, "このhex", "このhex"),
+            ("konoutil", None, "このutil", "このutil"),
+            ("konosel", None, "このsel", "このsel"),
+            ("ski", None, "ski", "ski"),
+            ("eee", None, "eee", "えええ"),
+            ("uni", None, "uni", "うに"),
+            ("tashitexena", None, "たしてxena", "たしてぇな"),
+            ("konodesu", None, "このです", "このです"),
+            ("konohex ", None, "このhex ", "このhex "),
+            ("このhex ", None, "このhex ", "このhex "),
+            ("ski toka", None, "ski とか", "ski とか"),
+        ] {
+            let (chars, spans) = m.cased(typed, before, false, Casing::default());
+            let (text, pending) = render_parts(&chars, &spans, false, &HashMap::new());
+            assert_eq!(text + &pending, shown, "{typed}");
+            assert_eq!(cased(&m, typed, before), done, "{typed}");
         }
     }
 
