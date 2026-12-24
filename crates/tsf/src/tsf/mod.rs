@@ -4,6 +4,7 @@
 
 pub mod candidate_window;
 pub mod class_factory;
+mod color_text;
 pub mod composition_sink;
 pub mod display_attribute;
 pub(crate) mod edit_control;

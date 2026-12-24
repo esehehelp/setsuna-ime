@@ -8,6 +8,9 @@
 //! along the top and a rounded highlight (`[ui.candidate_window] theme`). A
 //! click on a candidate calls the window's `on_select`.
 
+use std::cell::OnceCell;
+
+use super::color_text::{emoji_width, has_emoji, ColorRow, ColorText};
 use crate::placement::Rect;
 use setsuna_core::config::CandidateWindowCfg;
 use windows::core::*;
@@ -129,6 +132,7 @@ struct RenderData {
     on_select: Option<Box<dyn Fn(usize)>>,
     on_pin: Option<Box<dyn Fn(usize)>>,
     marks: Vec<usize>,
+    color_text: OnceCell<Option<ColorText>>,
     /// Laid out by `show` (device pixels).
     layout: Layout,
 }
@@ -141,6 +145,8 @@ struct Layout {
     row_h: i32,
     label_w: i32,
     note_x: i32,
+    text_w: i32,
+    note_w: i32,
     scale: f64,
 }
 
@@ -173,6 +179,7 @@ impl CandidateWindow {
                 on_select: None,
                 on_pin: None,
                 marks: Vec::new(),
+                color_text: OnceCell::new(),
                 layout: Layout::default(),
             });
             unsafe {
@@ -252,9 +259,8 @@ impl CandidateWindow {
             d.palette = palette(&d.cfg);
         }
         let radius = d.cfg.corner_radius.min(24) as i32;
-        d.candidates = candidates.to_vec();
         let marks = d.marks.clone();
-        d.notes = candidates
+        let notes: Vec<String> = candidates
             .iter()
             .enumerate()
             .map(|(i, c)| {
@@ -266,6 +272,12 @@ impl CandidateWindow {
                 }
             })
             .collect();
+        let measured = d.layout.width > 0 && d.candidates == candidates && d.notes == notes;
+        if !measured {
+            d.candidates = candidates.to_vec();
+            d.notes = notes;
+            d.layout = Layout::default();
+        }
         d.selected = selected.min(candidates.len().saturating_sub(1));
         d.layout = unsafe { layout(hwnd, d) };
         let Layout { width, height, .. } = d.layout;
@@ -485,22 +497,27 @@ unsafe fn layout(hwnd: HWND, d: &RenderData) -> Layout {
         let (big, small) = fonts(d, s);
         let old = SelectObject(hdc, big);
         let label_w = text_width(hdc, "0.") + sc(LABEL_GAP, s);
-        let text_w = d
-            .candidates
-            .iter()
-            .map(|c| text_width(hdc, c))
-            .max()
-            .unwrap_or(0);
+        let measured = d.layout.width > 0 && d.layout.scale == s;
+        let width_of = |c: &String| match has_emoji(c) {
+            true => emoji_width(c, sc(d.font_px, s)),
+            false => text_width(hdc, c),
+        };
+        let text_w = match measured {
+            true => d.layout.text_w,
+            false => d.candidates.iter().map(width_of).max().unwrap_or(0),
+        };
         let mut tm = TEXTMETRICW::default();
         let _ = GetTextMetricsW(hdc, &mut tm);
         let row_h = tm.tmHeight + sc(ROW_EXTRA, s);
         SelectObject(hdc, small);
-        let note_w = d
-            .notes
-            .iter()
-            .map(|n| if n.is_empty() { 0 } else { text_width(hdc, n) })
-            .max()
-            .unwrap_or(0);
+        let widest_note = || {
+            let notes = d.notes.iter().filter(|n| !n.is_empty());
+            notes.map(|n| text_width(hdc, n)).max().unwrap_or(0)
+        };
+        let note_w = match measured {
+            true => d.layout.note_w,
+            false => widest_note(),
+        };
         let mut stm = TEXTMETRICW::default();
         let _ = GetTextMetricsW(hdc, &mut stm);
         let heading_w = text_width(hdc, &heading(d));
@@ -524,6 +541,8 @@ unsafe fn layout(hwnd: HWND, d: &RenderData) -> Layout {
             row_h,
             label_w,
             note_x,
+            text_w,
+            note_w,
             scale: s,
         }
     }
@@ -723,6 +742,7 @@ unsafe fn render(hdc: HDC, d: &RenderData) {
 
         let first = d.selected / d.page_size * d.page_size;
         let last = (first + d.page_size).min(d.candidates.len());
+        let mut in_color: Vec<ColorRow> = Vec::new();
         for (row, i) in (first..last).enumerate() {
             let top = l.rows_top + row as i32 * l.row_h;
             let selected = !d.suggest && i == d.selected;
@@ -759,11 +779,40 @@ unsafe fn render(hdc: HDC, d: &RenderData) {
             SelectObject(hdc, big);
             let label = format!("{}.", (row + 1) % 10);
             draw_text(hdc, &label, pad_x, y, muted);
-            draw_text(hdc, &d.candidates[i], pad_x + l.label_w, y, text_color);
+            let text = &d.candidates[i];
+            if has_emoji(text) {
+                in_color.push(ColorRow {
+                    text,
+                    top,
+                    color: text_color,
+                });
+            } else {
+                draw_text(hdc, text, pad_x + l.label_w, y, text_color);
+            }
             if !d.notes[i].is_empty() {
                 SelectObject(hdc, small);
                 let ny = top + (l.row_h - stm.tmHeight) / 2;
                 draw_text(hdc, &d.notes[i], l.note_x, ny, muted);
+            }
+        }
+        if !in_color.is_empty() {
+            let area = RECT {
+                left: pad_x + l.label_w,
+                top: l.rows_top,
+                right: l.width - sc(ACCENT, s),
+                bottom: l.rows_top + d.page_size as i32 * l.row_h,
+            };
+            let color = d.color_text.get_or_init(|| ColorText::new().ok());
+            let drawn = color.as_ref().is_some_and(|color| {
+                let px = sc(d.font_px, s);
+                color.draw(hdc, area, l.row_h, px, &in_color).is_ok()
+            });
+            if !drawn {
+                SelectObject(hdc, big);
+                for row in &in_color {
+                    let y = row.top + (l.row_h - tm.tmHeight) / 2;
+                    draw_text(hdc, row.text, area.left, y, row.color);
+                }
             }
         }
         SelectObject(hdc, old);

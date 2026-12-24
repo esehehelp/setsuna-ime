@@ -34,6 +34,7 @@ setsuna-pipe = { path = "../pipe" }
 setsuna-tsf-reg = { path = "../tsf-reg" }
 windows = { version = "0.58", features = [
     "implement",
+    "Foundation_Numerics",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",
@@ -46,6 +47,10 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_Ime",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_TextServices",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
 ] }
