@@ -284,6 +284,8 @@ const KNOWN_WORD_MAX: usize = 14;
 const KNOWN_LETTERS: u64 = 300;
 const KNOWN_LETTERS_INSIDE: u64 = 600;
 const KNOWN_WORD: u64 = 300;
+const KNOWN_WORD_OF_FOUR: u64 = 100;
+const KNOWN_LONG_WORD: u64 = 40;
 const KNOWN_WORD_GAIN: f64 = 3.0;
 const STRAY_LETTER: f64 = 20.0;
 const DOUBLED_D: f64 = 10.0;
@@ -300,6 +302,9 @@ const NO_WORD: f32 = 13.5;
 const DEAR_IN_KANA: f64 = 10.0;
 const NONSENSE_IN_KANA: f64 = 15.0;
 const AFTER_NONSENSE: &[&str] = &["da", "ka", "tte", "made", "nado", ")"];
+const AFTER_A_COMPANY: &[&str] = &["ga", "wo", "no", "ni", "kara", "sei"];
+const PLURAL_SEEN: u32 = 40;
+const PLURAL_RARER: u32 = 60;
 const NO_KANA_COST: f64 = 18.0;
 const NO_KANA_SEEN: u32 = 40;
 const NO_KANA_ENGLISH: u32 = 2;
@@ -639,6 +644,7 @@ impl MixedModel {
             }
             None => spans,
         };
+        let spans = self.plural_and_a_particle(typed, spans);
         let spans = if fin {
             spans
         } else {
@@ -957,7 +963,9 @@ impl MixedModel {
             let least = match word - at {
                 2 if at > 0 && chars[at - 1].is_ascii_lowercase() => KNOWN_LETTERS_INSIDE,
                 2 => KNOWN_LETTERS,
-                _ => KNOWN_WORD,
+                3 => KNOWN_WORD,
+                4 => KNOWN_WORD_OF_FOUR,
+                _ => KNOWN_LONG_WORD,
             };
             if times < least || whole_kana(&chars[at..word]).is_some_and(|kana| !small(&kana)) {
                 continue;
@@ -1013,6 +1021,40 @@ impl MixedModel {
                 .is_some_and(|(ja, en)| ja.max(en) >= least)
                 && leftover(&run[n..], done).is_none()
         })
+    }
+
+    fn plural_and_a_particle(&self, typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
+        if !typed.contains("sha") {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        for i in 1..spans.len() {
+            let (word, next) = (spans[i - 1], spans[i]);
+            if word.lang != Lang::En
+                || next.lang != Lang::Ja
+                || word.end != next.start
+                || word.end - word.start < WORD_BEGUN
+                || !chars[next.start..next.end].starts_with(&['s', 'h', 'a'])
+                || word.start > 0 && "-_@/:#~\\&+=.".contains(chars[word.start - 1])
+            {
+                continue;
+            }
+            let rest: String = chars[next.start + 3..next.end].iter().collect();
+            if AFTER_A_COMPANY.iter().any(|p| rest.starts_with(p)) {
+                continue;
+            }
+            let one: String = chars[word.start..word.end].iter().collect();
+            let seen = |word: &str| self.tables.word(word).map_or(0, |(ja, en)| ja + en);
+            let times = seen(&format!("{one}s"));
+            if times >= PLURAL_SEEN
+                && seen(&one) <= PLURAL_RARER * times
+                && !self.names.contains_key(&one)
+            {
+                spans[i - 1].end += 1;
+                spans[i].start += 1;
+            }
+        }
+        spans
     }
 
     fn particle_in_a_word(&self, typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -1431,7 +1473,13 @@ impl MixedModel {
                         let read: String = kana[kb..].iter().take(2).collect();
                         let particle = PARTICLES.iter().any(|p| rest.starts_with(p))
                             || b - a > WORD_BEGUN
-                                && AFTER_NONSENSE.iter().any(|p| rest.starts_with(p))
+                                && (AFTER_NONSENSE.iter().any(|p| rest.starts_with(p))
+                                    || rest.starts_with([',', '.'])
+                                        && (ka == 0
+                                            || BEFORE_A_WORD
+                                                .iter()
+                                                .chain(BEFORE_A_NOUN)
+                                                .any(|b| before.ends_with(b))))
                                 && !(1..=2).any(|n| {
                                     let longer: String =
                                         kana[ka..].iter().take(kb - ka + n).collect();
@@ -4181,6 +4229,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_plural_before_wa_is_no_company() {
+        let mut m = model_with(
+            "server\t6000\t600\nservers\t130\t100\napple\t11000\t300\napples\t30\t40\n\
+             google\t27000\t500\nkey\t3000\t300\nkeys\t160\t130\nwindows\t2000000\t1000000\n",
+        );
+        m.add_names("Apple\t5\n");
+        for (word, rest, want) in [
+            ("server", "sha", "serversは"),
+            ("server", "sharyou", "serversはりょう"),
+            ("key", "shanai", "keysはない"),
+            ("server", "shano", "serverしゃの"),
+            ("server", "ga", "serverが"),
+            ("google", "sha", "googleしゃ"),
+            ("apple", "sha", "appleしゃ"),
+        ] {
+            let typed = format!("{word}{rest}");
+            let part = |lang, start, end| Span { lang, start, end };
+            let spans = vec![
+                part(Lang::En, 0, word.len()),
+                part(Lang::Ja, word.len(), typed.len()),
+            ];
+            let spans = m.plural_and_a_particle(&typed, spans);
+            assert_eq!(render(&typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_longer_word_before_a_particle_needs_to_be_known_less_well() {
+        let m = model_with("reset\t120\t20\nbind\t90\t20\nwindows\t2000000\t1000000\n");
+        let lexicon = Lexicon::from_table(
+            "を\tを\t2.4\tpart\nと\tと\t3.0\tpart\nは\tは\t2.0\tpart\n\
+             この\tこの\t6.0\tother\nび\tび\t9.0\tnoun\n",
+        );
+        for (typed, want) in [
+            ("resetto", "resetと"),
+            ("konoresetto", "このresetと"),
+            ("bindha", "bindは"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
     fn a_number_with_a_power_of_ten_is_as_typed() {
         let m = model();
         for (typed, want) in [
@@ -4454,6 +4546,10 @@ pub(crate) mod tests {
             ("datadake", "dataだけ"),
             ("mainka", "mainか"),
             ("data)", "data）"),
+            ("main,", "main、"),
+            ("korehatoken.", "これはtoken。"),
+            ("koremotoken,", "これもとけん、"),
+            ("token!", "とけん！"),
             ("todokanakute", "とどかなくて"),
             ("tododake", "todoだけ"),
             ("konotokenno", "このtokenの"),
