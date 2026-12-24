@@ -225,9 +225,7 @@ pub fn to_text(entries: &[Entry]) -> String {
 pub struct UserDict {
     /// Reading -> (word, kind), in file order.
     by_reading: HashMap<String, Vec<(String, Kind)>>,
-    /// The words (of `Kind::Word`) that may sit inside a longer reading,
-    /// longest reading first.
-    inner: Vec<(String, String)>,
+    inner_lengths: Vec<usize>,
     /// 抑制単語 for a reading, and for any reading.
     suppressed: HashSet<(String, String)>,
     suppressed_anywhere: HashSet<String>,
@@ -258,13 +256,14 @@ impl UserDict {
                         && e.reading.chars().count() >= 2
                         && !is_typed_reading(&e.reading)
                     {
-                        d.inner.push((e.reading.clone(), e.word.clone()));
+                        d.inner_lengths.push(e.reading.chars().count());
                     }
                 }
             }
         }
-        d.inner
-            .sort_by_key(|(r, _)| std::cmp::Reverse(r.chars().count()));
+        d.inner_lengths
+            .sort_unstable_by_key(|&n| std::cmp::Reverse(n));
+        d.inner_lengths.dedup();
         d
     }
 
@@ -334,23 +333,29 @@ impl UserDict {
     /// (start, end, word) in reading chars, not overlapping, the longest
     /// readings first and then from the left.
     fn spans_in(&self, reading: &str) -> Vec<(usize, usize, String)> {
-        let chars: Vec<char> = reading.chars().collect();
-        let mut taken = vec![false; chars.len()];
+        let at: Vec<usize> = reading
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([reading.len()])
+            .collect();
+        let chars = at.len() - 1;
+        let mut taken = vec![false; chars];
         let mut out = Vec::new();
-        for (r, w) in &self.inner {
-            let rc: Vec<char> = r.chars().collect();
-            if rc.len() >= chars.len() {
-                continue;
-            }
-            let mut s = 0;
-            while s + rc.len() <= chars.len() {
-                let e = s + rc.len();
-                if chars[s..e] == rc[..] && !taken[s..e].iter().any(|&t| t) {
-                    taken[s..e].iter_mut().for_each(|t| *t = true);
-                    out.push((s, e, w.clone()));
-                    s = e;
-                } else {
-                    s += 1;
+        for &len in self.inner_lengths.iter().filter(|&&n| n < chars) {
+            for s in 0..=chars - len {
+                let e = s + len;
+                if taken[s..e].contains(&true) || reading[at[e]..].starts_with(['ゃ', 'ゅ', 'ょ'])
+                {
+                    continue;
+                }
+                let part = &reading[at[s]..at[e]];
+                let word = self
+                    .by_reading
+                    .get(part)
+                    .and_then(|words| words.iter().find(|(_, kind)| *kind == Kind::Word));
+                if let Some((word, _)) = word.filter(|_| !is_typed_reading(part)) {
+                    taken[s..e].fill(true);
+                    out.push((s, e, word.clone()));
                 }
             }
         }
@@ -375,6 +380,7 @@ fn put_in(
     let mut out = String::new();
     let mut i = 0;
     let mut changed = false;
+    let mut words: Option<Words> = None;
     for (s, e, word) in spans {
         // the chars from the one starting the span to the one starting at its end
         let Some(a) = (i..chars.len()).find(|&k| starts[k] == *s) else {
@@ -389,8 +395,14 @@ fn put_in(
         if starts[a..b].iter().any(|&x| x < *s || x >= *e) {
             continue;
         }
-        if lexicon.is_some_and(|l| inside_a_word(l, &read, &chars, &starts, (a, b))) {
-            continue;
+        if let Some(l) = lexicon {
+            if inside_a_word(l, &read, &chars, &starts, (a, b))
+                || words
+                    .get_or_insert_with(|| Words::of(l, reading, candidate, &starts))
+                    .are_cut_by(a, b)
+            {
+                continue;
+            }
         }
         out.extend(&chars[i..a]);
         out.push_str(word);
@@ -399,6 +411,67 @@ fn put_in(
     }
     out.extend(&chars[i..]);
     changed.then_some(out)
+}
+
+struct Words(Vec<Vec<(usize, f32, bool)>>);
+
+impl Words {
+    fn of(
+        lexicon: &crate::lexicon::Lexicon,
+        reading: &str,
+        candidate: &str,
+        starts: &[usize],
+    ) -> Self {
+        let read: Vec<usize> = reading
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([reading.len()])
+            .collect();
+        let at: Vec<usize> = candidate
+            .char_indices()
+            .map(|(i, _)| i)
+            .chain([candidate.len()])
+            .collect();
+        let start = |i: usize| read[starts.get(i).copied().unwrap_or(read.len() - 1)];
+        let words = (0..starts.len())
+            .map(|i| {
+                let mut words = vec![(i + 1, crate::lexicon::UNKNOWN_COST, false)];
+                lexicon.prefixes(&candidate[at[i]..], |len, e| {
+                    let Ok(k) = at.binary_search(&(at[i] + len)) else {
+                        return;
+                    };
+                    if start(i) < start(k) && reading[start(i)..start(k)] == *e.reading {
+                        let told = candidate[at[i]..at[k]]
+                            .chars()
+                            .any(|c| !('ぁ'..='ゖ').contains(&c) && c != 'ー');
+                        words.push((k, e.cost, told));
+                    }
+                });
+                words
+            })
+            .collect();
+        Self(words)
+    }
+
+    fn cheapest(&self, allowed: impl Fn(usize, usize) -> bool) -> f32 {
+        let n = self.0.len();
+        let mut best = vec![f32::INFINITY; n + 1];
+        best[0] = 0.0;
+        for (i, words) in self.0.iter().enumerate() {
+            for &(k, cost, told) in words {
+                if !told || allowed(i, k) {
+                    best[k] = best[k].min(best[i] + cost);
+                }
+            }
+        }
+        best[n]
+    }
+
+    fn are_cut_by(&self, a: usize, b: usize) -> bool {
+        let around = |i: usize, k: usize| (i, k) != (a, b) && i <= a && b <= k;
+        let across = |i: usize, k: usize| (i < a && a < k) || (i < b && b < k);
+        self.cheapest(|i, k| !around(i, k) && !across(i, k)) > self.cheapest(|i, k| !around(i, k))
+    }
 }
 
 const WORD_REACH: usize = 4;
@@ -565,6 +638,37 @@ mod tests {
     }
 
     #[test]
+    fn a_registered_word_does_not_cut_the_words_around_it() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "判別\tはんべつ\t10.0\tnoun\n別\tべつ\t10.0\tnoun\nが\tが\t4.0\tparticle\n\
+             修正\tしゅうせい\t9.0\tnoun\n作業\tさぎょう\t9.0\tnoun\n正\tせい\t11.0\tnoun\n\
+             作\tさ\t13.0\tnoun\n修正作業\tしゅうせいさぎょう\t12.0\tnoun\n\
+             東京\tとうきょう\t8.0\tnoun\n大学\tだいがく\t8.0\tnoun\n\
+             東京大学\tとうきょうだいがく\t11.0\tnoun\n京\tきょう\t11.0\tnoun\n大\tだい\t11.0\tnoun\n\
+             京大\tきょうだい\t12.0\tnoun\nなの\tなの\t6.0\tparticle\nの\tの\t4.0\tparticle\n\
+             は\tは\t4.0\tparticle\nもう\tもう\t8.0\tadv\nちょい\tちょい\t11.0\tadv\n",
+        );
+        let (entries, _) = parse(
+            "べつが\t別駕\t名詞\nせいさ\t精査\t名詞\nとうきょう\tTOKYO\t名詞\n\
+             だいがく\tUNIV\t名詞\nせつな\t刹那\t名詞\nもうち\t望地\t名詞\n",
+        );
+        let d = UserDict::new(&entries);
+        let top = |reading: &str, shown: &str| {
+            d.apply(reading, vec![shown.to_string()], Some(&lex))[0].clone()
+        };
+        for (reading, shown) in [
+            ("はんべつが", "判別が"),
+            ("しゅうせいさぎょうが", "修正作業が"),
+            ("もうちょい", "もうちょい"),
+        ] {
+            assert_eq!(top(reading, shown), shown);
+        }
+        assert_eq!(top("べつがの", "別がの"), "別駕の");
+        assert_eq!(top("とうきょうだいがくの", "東京大学の"), "TOKYOUNIVの");
+        assert_eq!(top("せつなのは", "せつなのは"), "刹那のは");
+    }
+
+    #[test]
     fn formats_are_read() {
         let (e, skipped) =
             parse("# comment\nせつな\t刹那\t名詞\tIME の名前\nsetsuna\tSetsuna\t固有名詞\n");
@@ -638,6 +742,36 @@ mod tests {
             d.apply("きをきる", list(&["木を切る"]), None),
             list(&["木を切る"])
         );
+    }
+
+    #[test]
+    fn the_longest_words_go_into_a_reading_first_and_then_those_on_the_left() {
+        let words = [
+            ("うえ", "B", "名詞"),
+            ("いうえ", "C", "短縮よみ"),
+            ("あい", "A", "名詞"),
+            ("いう", "D", "名詞"),
+            ("おかき", "E", "名詞"),
+            ("おか", "F", "名詞"),
+            ("あい", "G", "名詞"),
+        ];
+        let entries = words.map(|(reading, word, pos)| Entry {
+            reading: reading.into(),
+            word: word.into(),
+            pos: pos.into(),
+            comment: String::new(),
+        });
+        let d = UserDict::new(&entries);
+        let put = |reading: &str| -> String {
+            d.spans_in(reading)
+                .into_iter()
+                .map(|(s, e, word)| format!("{s}-{e}{word} "))
+                .collect()
+        };
+        assert_eq!(put("あいうえおかきあい"), "0-2A 2-4B 4-7E 7-9A ");
+        assert_eq!(put("いうえ"), "0-2D ");
+        assert_eq!(put("あい"), "");
+        assert_eq!(put(""), "");
     }
 
     #[test]
