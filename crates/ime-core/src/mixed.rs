@@ -2930,6 +2930,10 @@ impl MixedModel {
             if len <= 2 && matches!(chars, ['x', 'a' | 'i' | 'u' | 'e' | 'o', ..]) {
                 continue;
             }
+            if matches!(chars[k..], ['w', 'o', ..]) && number_unit(&piece.typed, false) {
+                continue;
+            }
+            piece.value = letter_unit(&piece.typed, chars.get(len));
             let ends = c.is_ascii_uppercase() && self.may_end(&piece.lower, &chars[len..]);
             let mut cost = done
                 + self.piece_cost(&piece, growing && len == chars.len(), ends)
@@ -2990,7 +2994,7 @@ impl MixedModel {
             let end = self.tables.letters_cost(piece.ctx[0], piece.ctx[1], '$');
             (self.known(&piece.lower).unwrap_or(0.0), piece.letters + end)
         };
-        let is_a_unit = p.unit > 0.0 && number_unit(&piece.typed, prefix);
+        let is_a_unit = p.unit > 0.0 && (piece.value || number_unit(&piece.typed, prefix));
         let known = if is_a_unit { known.max(p.unit) } else { known };
         let prob = p.known * known + (1.0 - p.known) * (-letters).exp();
         let oov = if known == 0.0 && !piece.typed.chars().any(|c| c.is_ascii_uppercase()) {
@@ -3403,6 +3407,7 @@ struct Piece {
     s_break: bool,
     /// Lowercase, a capital, then lowercase or a digit (`oTs`, `oG1`).
     camel: usize,
+    value: bool,
 }
 
 impl Piece {
@@ -4489,7 +4494,7 @@ const UNITS: &[&str] = &[
 /// Units written otherwise than in lowercase.
 const CASED_UNITS: &[&str] = &[
     "KB", "MB", "GB", "TB", "Hz", "kHz", "MHz", "GHz", "kWh", "mAh", "dB", "uF", "uA", "uV", "uH",
-    "uW", "uL", "Ohm", "kOhm", "MOhm", "Mohm", "mOhm",
+    "uW", "uL", "Ah", "Wh", "Ohm", "kOhm", "MOhm", "Mohm", "mOhm",
 ];
 
 /// Whether `word` (as typed) is digits and then one of `UNITS` in lowercase
@@ -4505,6 +4510,21 @@ fn number_unit(word: &str, prefix: bool) -> bool {
     let fits =
         |u: &str| u == letters || prefix && u.len() > letters.len() && u.starts_with(letters);
     UNITS.iter().any(|u| fits(u)) || CASED_UNITS.iter().any(|u| fits(u))
+}
+
+fn letter_unit(word: &str, next: Option<&char>) -> bool {
+    let unit = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let electric = matches!(unit, "V" | "A" | "W");
+    let vowel = matches!(unit, "E" | "I" | "O" | "U");
+    unit.len() < word.len()
+        && unit.len() == 1
+        && unit.as_bytes()[0].is_ascii_uppercase()
+        && !vowel
+        && match next {
+            Some(c) if c.is_ascii_uppercase() => false,
+            Some(c) if c.is_ascii_digit() || "aiueo".contains(*c) => electric,
+            _ => true,
+        }
 }
 
 /// Whether the letter at `at` is in a run of `w` that ends the input or comes
@@ -6146,6 +6166,25 @@ pub(crate) mod tests {
             ("3ugokasu", "3うごかす"),
             ("2ushiro", "2うしろ"),
             ("5kotae", "5こたえ"),
+            ("10kwo", "10kを"),
+            ("4.7kwotukau", "4.7kをつかう"),
+            ("5kwijou", "5kwいじょう"),
+            ("5kwwotukau", "5kwをつかう"),
+            ("5Vkara3.3V", "5Vから3.3V"),
+            ("5Vno12V", "5Vの12V"),
+            ("12Vto5V", "12Vと5V"),
+            ("12V5Ade", "12V5Aで"),
+            ("12Vijou", "12Vいじょう"),
+            ("60Wsoutou", "60Wそうとう"),
+            ("2Ahno", "2Ahの"),
+            ("4Kno8K", "4Kの8K"),
+            ("2Dto3D", "2Dと3D"),
+            ("5Gtuushin", "5Gつうしん"),
+            ("10VAno", "10VAの"),
+            ("74HC595de", "74HC595で"),
+            ("78M05no", "78M05の"),
+            ("2LDKno", "2LDKの"),
+            ("2Windows", "2Windows"),
         ] {
             assert_eq!(cased(&m, typed, None), want, "{typed}");
         }

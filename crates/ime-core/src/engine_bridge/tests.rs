@@ -1052,6 +1052,43 @@ fn a_pause_on_a_capital_and_a_particle_shows_the_particle() {
 }
 
 #[test]
+fn a_pause_after_a_model_number_or_a_value_shows_the_particle() {
+    let typed = || {
+        let (mut bridge, mock) = bridge_with_mock();
+        let model = crate::mixed::tests::model_with("usb\t3000\t300\n");
+        bridge.set_mixed(
+            Some(std::sync::Arc::new(model)),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing::default(),
+        );
+        bridge.cfg.live_conversion = true;
+        bridge.handle_shifted_alpha('A');
+        type_str(&mut bridge, "4ni");
+        assert_eq!(bridge.live_preedit(), "A4ni");
+        (bridge, mock)
+    };
+    let (mut bridge, _mock) = typed();
+    assert_eq!(pause(&mut bridge).as_deref(), Some("A4に"));
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("A4"));
+
+    let (mut bridge, _mock) = typed();
+    pause(&mut bridge);
+    assert_eq!(commits(&bridge.handle_enter().actions), ["A4に"]);
+}
+
+#[test]
+fn a_pause_on_the_n_of_a_short_reading_shows_it_as_kana() {
+    let (mut bridge, _mock) = bridge_with_mock();
+    bridge.cfg.live_conversion = true;
+    type_str(&mut bridge, "ken");
+    assert_eq!(bridge.live_preedit(), "けn");
+    assert_eq!(pause(&mut bridge).as_deref(), Some("けん"));
+    let out = bridge.handle_char('a');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("けな"));
+}
+
+#[test]
 fn a_pause_on_an_n_that_ends_no_word_leaves_it_as_typed() {
     let table = "今日\tきょう\t6.0\tnoun\nは\tは\t2.0\tpart\n共犯\tきょうはん\t14.0\tnoun\n\
                  カイゼ\tかいぜ\t18.0\tnoun\n改善\tかいぜん\t8.0\tnoun\n";

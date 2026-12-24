@@ -1133,11 +1133,13 @@ impl ComposingText {
         read(self.convert(&self.raw, true)) != read(self.convert(&self.raw, false))
     }
 
-    pub(crate) fn ends_in_a_shifted_word(&self) -> bool {
-        let word = self.raw.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    pub(crate) fn ends_in_letters_typed_as_a_word(&self) -> bool {
         self.mixed.is_some()
-            && word.ends_with(|c: char| c.is_ascii_uppercase())
-            && (1..=4).contains(&(self.raw.len() - word.len()))
+            && self.raw.contains(|c: char| c.is_ascii_alphabetic())
+            && self.raw.ends_with(|c: char| c.is_ascii_alphanumeric())
+            && self
+                .live_reading()
+                .ends_with(|c: char| c.is_ascii_alphanumeric())
     }
 
     /// Commit flushes a pending raw `n` as ん, appends any other pending

@@ -29,8 +29,8 @@ impl EngineBridge {
         // the input changed or is converted: the kana Escape showed go
         self.comp.kana_shown = false;
         self.comp.done_shown = None;
-        let unsure =
-            !self.composing.pending_romaji().is_empty() || self.composing.ends_in_a_shifted_word();
+        let unsure = !self.composing.pending_romaji().is_empty()
+            || self.composing.ends_in_letters_typed_as_a_word();
         self.comp.done_due = (!force && unsure).then(|| {
             Instant::now()
                 + if self.composing.n_pending() {
@@ -467,11 +467,16 @@ impl EngineBridge {
         let done = if self.composing.reads_otherwise_when_done() {
             Some(self.composing.clone().commit())
                 .filter(|t| !t.chars().any(crate::reading_align::is_kana))
-                .or_else(|| self.letter_and_its_particle())
+                .or_else(|| self.letters_and_their_kana())
         } else if self.composing.n_pending()
             && self.comp.list_reading == self.composing.live_reading()
         {
             candidates.first().filter(|_| self.n_ends_a_word()).cloned()
+        } else if self.composing.n_pending()
+            && self.comp.cached_prefix_kanji.is_empty()
+            && self.too_short(&self.composing.live_reading())
+        {
+            Some(self.composing.clone().commit()).filter(|_| self.n_ends_a_word())
         } else {
             None
         };
@@ -482,7 +487,7 @@ impl EngineBridge {
         vec![Action::UpdatePreedit { text: done }]
     }
 
-    fn letter_and_its_particle(&self) -> Option<String> {
+    fn kana_when_done(&self) -> Option<(String, String)> {
         let typed = self.composing.live_reading();
         let done = self.composing.clone().commit();
         let same = typed
@@ -491,12 +496,19 @@ impl EngineBridge {
             .take_while(|(a, b)| a == b)
             .map(|(a, _)| a.len_utf8())
             .sum::<usize>();
-        let letter = typed[..same].ends_with(|c: char| c.is_ascii_uppercase());
-        let particle =
-            !done[same..].is_empty() && done[same..].chars().all(|c| matches!(c, 'ぁ'..='ん'));
+        let (letters, kana) = (&typed[same..], &done[same..]);
+        let spelled = typed[..same].ends_with(|c: char| c.is_ascii_alphanumeric())
+            && letters.chars().all(|c| c.is_ascii_lowercase())
+            && !kana.is_empty()
+            && kana.chars().all(|c| matches!(c, 'ぁ'..='ん'));
+        spelled.then(|| (letters.to_string(), kana.to_string()))
+    }
+
+    fn letters_and_their_kana(&self) -> Option<String> {
+        let (letters, kana) = self.kana_when_done()?;
         let shown = self.live_preedit();
-        let left = shown.strip_suffix(&typed[same..])?;
-        (letter && particle).then(|| format!("{left}{}", &done[same..]))
+        let left = shown.strip_suffix(&letters)?;
+        Some(format!("{left}{kana}"))
     }
 
     pub(super) fn letters_of_the_particle_shown(&self) -> usize {
@@ -505,11 +517,12 @@ impl EngineBridge {
         if !self.done_shown().is_some_and(kana) || kana(&typed) {
             return 0;
         }
+        let Some((letters, _)) = self.kana_when_done() else {
+            return 0;
+        };
         let vowel = |c: &char| "aiueo".contains(*c);
-        let consonants = typed.chars().rev().skip(1);
-        1 + consonants
-            .take_while(|c| c.is_ascii_lowercase() && !vowel(c))
-            .count()
+        let consonants = letters.chars().rev().skip(1);
+        1 + consonants.take_while(|c| !vowel(c)).count()
     }
 
     fn n_ends_a_word(&self) -> bool {
