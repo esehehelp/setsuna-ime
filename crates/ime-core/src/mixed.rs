@@ -297,6 +297,12 @@ const WORDS_BEGUN: usize = 200;
 const LEFTOVER_LONG_WORD: u32 = 20;
 const INNER_LONG_WORD: u32 = 60;
 const LONG_WORD: usize = 5;
+const WORD_GOES_ON: usize = 8;
+const ACRONYM: f64 = 12.0;
+const LONE_I: f64 = 10.0;
+const KANA_KEPT: usize = 12;
+const KNOWN_OVER: f64 = 1.0;
+const UNKNOWN_OVER: f64 = 0.5;
 const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい"];
 const NO_WORD: f32 = 13.5;
 const DEAR_IN_KANA: f64 = 10.0;
@@ -642,6 +648,7 @@ impl MixedModel {
         let spans = match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
+                let spans = self.kana_before_capitals(lexicon, typed, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 let spans = self.known_word_and_a_particle(lexicon, typed, fin, spans);
                 let spans = self.word_before_a_sign(lexicon, typed, spans);
@@ -892,6 +899,109 @@ impl MixedModel {
             at = end + 1;
         }
         spans
+    }
+
+    fn kana_before_capitals(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+        if !typed.contains(|c: char| c.is_ascii_uppercase()) {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        let mut out: Vec<Span> = Vec::with_capacity(spans.len() + 1);
+        for (i, &s) in spans.iter().enumerate() {
+            let before = out
+                .last()
+                .copied()
+                .filter(|p| p.lang == Lang::Ja && p.end == s.start);
+            let after = spans
+                .get(i + 1)
+                .filter(|n| n.lang == Lang::En && n.start == s.end)
+                .map_or(s.end, |n| n.end);
+            let Some(cut) = self.kana_up_to_a_capital(lexicon, &chars, before, s, after) else {
+                out.push(s);
+                continue;
+            };
+            match out.last_mut() {
+                Some(p) if before.is_some() => p.end = cut,
+                _ => out.push(Span {
+                    lang: Lang::Ja,
+                    start: s.start,
+                    end: cut,
+                }),
+            }
+            if cut < s.end {
+                out.push(Span { start: cut, ..s });
+            }
+        }
+        out
+    }
+
+    fn kana_up_to_a_capital(
+        &self,
+        lexicon: &Lexicon,
+        chars: &[char],
+        before: Option<Span>,
+        s: Span,
+        after: usize,
+    ) -> Option<usize> {
+        if s.lang != Lang::En || s.start > 0 && is_joiner(chars[s.start - 1]) {
+            return None;
+        }
+        let capital = (s.start..after).find(|&c| !chars[c].is_ascii_lowercase())?;
+        if capital == s.start || !chars[capital].is_ascii_uppercase() {
+            return None;
+        }
+        let good = capital - s.start > 1 && chars[s.start..capital].iter().all(|&c| c == 'i');
+        let cut = if good { s.start + 2 } else { capital };
+        if cut > s.end {
+            return None;
+        }
+        let kana = whole_kana(&chars[s.start..cut])?;
+        if good {
+            return Some(cut);
+        }
+        let last = if cut == s.end { after } else { s.end };
+        let end = (cut..last)
+            .find(|&c| !chars[c].is_ascii_alphanumeric())
+            .unwrap_or(last);
+        let word = |a: usize, b: usize| -> String {
+            chars[a..b].iter().map(|c| c.to_ascii_lowercase()).collect()
+        };
+        let seen = |word: &str| {
+            let (ja, en) = self.tables.word(word).unwrap_or_default();
+            u64::from(ja) + u64::from(en)
+        };
+        let english = |n: u64| ENGLISH_COST - ENGLISH_SEEN * ((n + 1) as f64).ln();
+        let mut said = String::new();
+        if let Some(p) = before {
+            for u in romaji_units(&chars[p.start..p.end], true) {
+                match u.kind {
+                    UnitKind::Kana(k) => said.push_str(&k),
+                    _ => said.clear(),
+                }
+            }
+        }
+        let skipped = said.chars().count().saturating_sub(KANA_KEPT);
+        let said: String = said.chars().skip(skipped).collect();
+        let whole = word(s.start, end);
+        let times = seen(&whole);
+        if (said.is_empty() || cut - s.start > 1) && seen(&word(s.start, cut)) >= KNOWN_LETTERS
+            || times == 0 && self.names.contains_key(&whole)
+        {
+            return None;
+        }
+        let alone = match said.as_str() {
+            "" => 0.0,
+            "い" => LONE_I,
+            said => self.lexicon_cost(lexicon, said),
+        };
+        let joined = self.lexicon_cost(lexicon, &format!("{said}{kana}"));
+        if kana == "い" && said.ends_with('た') {
+            return (joined + UNKNOWN_OVER <= alone).then_some(cut);
+        }
+        let acronym = end - cut > 1 && !chars[cut..end].iter().any(char::is_ascii_lowercase);
+        let rest = english(seen(&word(cut, end))).min(if acronym { ACRONYM } else { f64::MAX });
+        let least = if times > 0 { KNOWN_OVER } else { UNKNOWN_OVER };
+        (joined + rest + least <= alone + english(times)).then_some(cut)
     }
 
     fn word_may_start(
@@ -2544,7 +2654,7 @@ impl MixedModel {
                     }
                 }
                 if !piece.is_empty() {
-                    done += self.piece_cost(&piece, false);
+                    done += self.piece_cost(&piece, false, true);
                     piece = Piece::default();
                 }
                 joiners += 1;
@@ -2561,7 +2671,8 @@ impl MixedModel {
             }
             // and `#` after a letter (C#, F#)
             if c == '#' && !piece.is_empty() && has_letter {
-                let cost = done + self.piece_cost(&piece, false) + p.symbol * (joiners + 1) as f64;
+                let cost =
+                    done + self.piece_cost(&piece, false, true) + p.symbol * (joiners + 1) as f64;
                 out.push((k + 1, cost));
                 break;
             }
@@ -2578,8 +2689,9 @@ impl MixedModel {
             if len <= 2 && matches!(chars, ['x', 'a' | 'i' | 'u' | 'e' | 'o', ..]) {
                 continue;
             }
+            let ends = c.is_ascii_uppercase() && self.may_end(&piece.lower, &chars[len..]);
             let mut cost = done
-                + self.piece_cost(&piece, growing && len == chars.len())
+                + self.piece_cost(&piece, growing && len == chars.len(), ends)
                 + p.symbol * joiners as f64;
             // A word with its joiners (e-mail, node.js) may be a word of its own.
             if joiners > 0 {
@@ -2592,9 +2704,30 @@ impl MixedModel {
         out
     }
 
+    fn may_end(&self, word: &str, rest: &[char]) -> bool {
+        if rest
+            .first()
+            .is_some_and(|c| c.is_ascii_uppercase() || "aiueo".contains(*c))
+        {
+            return false;
+        }
+        let Some(seen) = self.known(word) else {
+            return false;
+        };
+        let mut longer = word.to_string();
+        !rest
+            .iter()
+            .take_while(|c| c.is_ascii_lowercase())
+            .take(WORD_GOES_ON)
+            .any(|&c| {
+                longer.push(c);
+                self.known(&longer).is_some_and(|known| known > seen)
+            })
+    }
+
     /// Cost of a word piece, or with `prefix` of any word it starts; with
     /// its case breaks.
-    fn piece_cost(&self, piece: &Piece, prefix: bool) -> f64 {
+    fn piece_cost(&self, piece: &Piece, prefix: bool, ends: bool) -> f64 {
         let p = &self.params;
         // a name as it is written has no case break (DLsite, as the casing
         // writes dlsite and the composition is read again on Space)
@@ -2643,10 +2776,13 @@ impl MixedModel {
         } else {
             p.case_break * piece.breaks as f64
         };
+        let capitalized = ends && !prefix && known > 0.0 && typed[0].is_ascii_uppercase();
         let camel = if written || known > 0.0 && ie {
             0.0
         } else {
-            let end = piece.last[0].is_ascii_lowercase() && piece.last[1].is_ascii_uppercase();
+            let end = !capitalized
+                && piece.last[0].is_ascii_lowercase()
+                && piece.last[1].is_ascii_uppercase();
             p.camel * piece.camel as f64 + if end { p.upper.max(p.camel) } else { 0.0 }
         };
         breaks + camel + oov - prob.max(f64::MIN_POSITIVE).ln()
@@ -5455,6 +5591,62 @@ pub(crate) mod tests {
             ("la", "la"),
         ] {
             assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_a_particle_after_a_word_that_ends_in_a_capital() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, read) in [
+            ("IoTno", "IoTの"),
+            ("PoCwo", "PoCを"),
+            ("PhDga", "PhDが"),
+            ("SaaSka", "SaaSか"),
+            ("400MeVkara", "400MeVから"),
+            ("ViTtte", "ViTって"),
+            ("BtoBde", "BtoBで"),
+            ("GoProde", "GoProで"),
+            ("GoTo", "GoTo"),
+            ("ToDowo", "ToDoを"),
+            ("RoPEno", "RoPEの"),
+        ] {
+            assert_eq!(cased(&m, typed, None), read, "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_gives_the_kana_before_capitals_to_japanese() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let lexicon = Lexicon::from_table(
+            "いい\tいい\t7.3\tadj\n古い\tふるい\t10.2\tadj\n降る\tふる\t12.1\tverb\n\
+             この\tこの\t6.0\tother\nい\tい\t5.4\tpart\n名前\tなまえ\t9.3\tnoun\n\
+             生\tなま\t12.5\tnoun\nした\tした\t8.4\tverb\n下い\tしたい\t9.3\tadj\n\
+             使いた\tつかいた\t13.2\tverb\n使いたい\tつかいたい\t12.4\tverb\n\
+             声\tこえ\t9.0\tnoun\nの\tの\t2.0\tpart\n",
+        );
+        for (typed, read) in [
+            ("iiPC", "いいPC"),
+            ("iiGPUno", "いいGPUの"),
+            ("iiOS", "いいOS"),
+            ("iiiPhone", "いいiPhone"),
+            ("iiLinux", "いいLinux"),
+            ("furuiOS", "ふるいOS"),
+            ("namaeDM", "なまえDM"),
+            ("koeAPI", "こえAPI"),
+            ("tsukaitaiOS", "つかいたいOS"),
+            ("shitaiOS", "したiOS"),
+            ("konoiOS", "このiOS"),
+            ("konoiPhone", "このiPhone"),
+            ("furuiiPhone", "ふるいiPhone"),
+            ("iPhoneno", "iPhoneの"),
+            ("eSIM", "eSIM"),
+            ("miniPC", "miniPC"),
+        ] {
+            let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), Some(&lexicon));
+            let (text, pending) = render_parts(&chars, &spans, true, &HashMap::new());
+            assert_eq!(text + &pending, read, "{typed}");
         }
     }
 
