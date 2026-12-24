@@ -961,6 +961,19 @@ pub fn counters_after_digits(reading: &str, context: &str, candidates: Vec<Strin
     out
 }
 
+pub fn one_sound_in_whole(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let small = |c: char| "ゃゅょぁぃぅぇぉャュョァィゥェォ".contains(c);
+    if reading.chars().count() == 2 && reading.ends_with(small) {
+        candidates.retain(|text| {
+            let chars: Vec<char> = text.chars().collect();
+            let is_split =
+                |w: &[char]| small(w[1]) && (numeral(w[0]) || crate::reading_align::is_kanji(w[0]));
+            !chars.windows(2).any(is_split)
+        });
+    }
+    candidates
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -1857,6 +1870,21 @@ mod tests {
         for plain in ["りんご・みかん", "3.5", "and/or"] {
             assert_eq!(insert_listed_numbers(plain, v(&["x1/2"])), v(&["x1/2"]));
         }
+    }
+
+    #[test]
+    fn one_contracted_sound_is_not_split_between_a_kanji_and_a_kana() {
+        let kept = |reading: &str, given: &[&str]| {
+            let given = given.iter().map(|c| c.to_string()).collect();
+            one_sound_in_whole(reading, given).join(" ")
+        };
+        assert_eq!(
+            kept("みゃ", &["ミャ", "見ゃ", "みゃ", "身ャ", "2ゃ"]),
+            "ミャ みゃ"
+        );
+        assert_eq!(kept("うぇ", &["ウェ", "右ぇ", "うぇ"]), "ウェ うぇ");
+        assert_eq!(kept("しょ", &["所", "書", "しょ"]), "所 書 しょ");
+        assert_eq!(kept("みゃあ", &["ミャア", "見ゃあ"]), "ミャア 見ゃあ");
     }
 
     #[test]
