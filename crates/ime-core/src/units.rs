@@ -47,12 +47,18 @@ const SCALED: &[(&str, &str, &str, &str, Lead)] = &[
     ("じゅーる", "ジュール", "J", "kM", Lead::Never),
     ("にゅーとん", "ニュートン", "N", "k", Lead::Never),
     ("びょう", "秒", "s", "mμn", Lead::Never),
+    ("ぼるとあんぺあ", "ボルトアンペア", "VA", "kM", Lead::Always),
+    ("びっとまいびょう", "ビット毎秒", "bps", "kMG", Lead::Never),
+    ("しーべると", "シーベルト", "Sv", "mμ", Lead::Never),
+    ("べくれる", "ベクレル", "Bq", "kM", Lead::Never),
+    ("じーめんす", "ジーメンス", "S", "mμ", Lead::Never),
 ];
 
 const PLAIN: &[(&str, &str, &[&str], bool)] = &[
     ("でしべる", "デシベル", &["dB"], true),
     ("ぱーせんと", "パーセント", &["%"], true),
     ("めぐおーむ", "メグオーム", &["MΩ"], true),
+    ("しーしー", "シーシー", &["cc"], true),
     ("ど", "度", &["℃", "°"], false),
     ("きろ", "キロ", &["km", "kg"], false),
     ("せんち", "センチ", &["cm"], false),
@@ -71,6 +77,18 @@ const PLAIN: &[(&str, &str, &[&str], bool)] = &[
     ("るくす", "ルクス", &["lx"], false),
     ("るーめん", "ルーメン", &["lm"], false),
     ("へくたーる", "ヘクタール", &["ha"], false),
+    ("かいてんまいふん", "回転毎分", &["rpm"], false),
+    ("めーとるまいびょう", "メートル毎秒", &["m/s"], false),
+    ("きろめーとるまいじ", "キロメートル毎時", &["km/h"], false),
+    ("ぱーみる", "パーミル", &["‰"], false),
+    ("らじあん", "ラジアン", &["rad"], false),
+    ("ばーる", "バール", &["bar"], false),
+    ("のっと", "ノット", &["kt"], false),
+    ("まいる", "マイル", &["mi"], false),
+    ("ふぃーと", "フィート", &["ft"], false),
+    ("ぽんど", "ポンド", &["lb"], false),
+    ("おんす", "オンス", &["oz"], false),
+    ("へいべい", "平米", &["㎡", "m²"], false),
     ("へいほうめーとる", "平方メートル", &["㎡", "m²"], false),
     (
         "へいほうせんちめーとる",
@@ -426,14 +444,15 @@ pub fn arrange(
         list = list.iter().map(|text| mended(reading, text)).collect();
         list.retain(|text| seen.insert(text.clone()));
     }
-    let mut measured = None;
     if reading.contains("てん") {
         list = with_points(reading, list, &shown);
-        measured = units().iter().find_map(|u| {
-            let number = crate::numbers::decimal(reading.strip_suffix(u.kana.as_str())?)?;
-            Some(format!("{number}{}", u.kana))
-        });
     }
+    let measured = units().iter().find_map(|u| {
+        let said = reading.strip_suffix(u.kana.as_str())?;
+        let whole = || crate::numbers::kana_number(said).filter(|_| u.leads);
+        let number = crate::numbers::decimal(said).or_else(|| Some(whole()?.to_string()))?;
+        Some(format!("{number}{}", u.kana))
+    });
     let reading = measured.as_deref().unwrap_or(reading);
     if let Some((word, signs)) = sum(reading) {
         let named = [reading.to_string(), word.replace("かける", "掛ける")];
@@ -649,8 +668,19 @@ mod tests {
         );
         assert_eq!(
             list("にじゅうにおーむ", "", &["二十二オーム", "22オーム", "三"]),
-            ["二十二オーム", "22Ω", "22オーム", "三"]
+            ["22Ω", "22オーム", "二十二オーム", "三"]
         );
+        let given = ["五十キロ", "50キロ"];
+        assert_eq!(list("ごじゅっきろ", "", &given)[..2], given);
+        for (reading, word, sign) in [
+            ("3000かいてんまいふん", "3000回転毎分", "3000rpm"),
+            ("60きろめーとるまいじ", "60キロメートル毎時", "60km/h"),
+            ("100めがびっとまいびょう", "100メガビット毎秒", "100Mbps"),
+            ("3みりしーべると", "3ミリシーベルト", "3mSv"),
+            ("10へいべい", "10平米", "10㎡"),
+        ] {
+            assert_eq!(list(reading, "", &[word])[..2], [word, sign]);
+        }
         let got = list("36ど5ふん", "", &["36度5分", "36度五分", "三", "四"]);
         assert_eq!(got[..3], ["36度5分", "36度五分", "三"]);
     }
