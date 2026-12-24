@@ -208,6 +208,58 @@ const COPULA: [&str; 9] = [
     "だ", "で", "な", "に", "なら", "だっ", "です", "でし", "だろ",
 ];
 const ARU: [&str; 6] = ["あっ", "ある", "あり", "あれ", "あら", "あろ"];
+const STANDS_ALONE: [&str; 39] = [
+    "全部",
+    "全て",
+    "すべて",
+    "今",
+    "一回",
+    "あと",
+    "そもそも",
+    "一応",
+    "大体",
+    "だいたい",
+    "一切",
+    "結局",
+    "もう少し",
+    "若干",
+    "そのまま",
+    "ほとんど",
+    "一旦",
+    "当面",
+    "今日",
+    "明日",
+    "昨日",
+    "これ",
+    "それ",
+    "あれ",
+    "ここ",
+    "どこ",
+    "いつ",
+    "こっち",
+    "そっち",
+    "あっち",
+    "何を",
+    "何が",
+    "何も",
+    "もう一度",
+    "もっかい",
+    "さっき",
+    "概ね",
+    "それぞれ",
+    "ごめん",
+];
+const GOES_WITH_IT: [&str; 11] = [
+    "自体", "自身", "同士", "専用", "関連", "関係", "相応", "相当", "次第", "限定", "単体",
+];
+
+fn stands_before(prev: &Word, w: &Word) -> bool {
+    STANDS_ALONE.contains(&prev.surface.as_str())
+        && (prev.surface != "今" || prev.reading.as_deref() == Some("いま"))
+        && (w.pos == "代名詞" || w.pos == "名詞" && w.surface.chars().count() > 1)
+        && !w.surface.starts_with('以')
+        && !GOES_WITH_IT.contains(&w.surface.as_str())
+}
 
 /// Whether a segment starts at `w`, after `prev`.
 fn starts_segment(prev: &Word, w: &Word) -> bool {
@@ -259,6 +311,9 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
     }
     if pos2 == "数詞" && prev.pos2 == "数詞" {
         return !prev.surface.chars().last().is_some_and(is_numeral);
+    }
+    if stands_before(prev, w) {
+        return true;
     }
     !(noun(pos) && noun(&prev.pos)) && prev.pos != "接頭辞"
 }
@@ -452,6 +507,30 @@ mod tests {
         );
         assert_eq!(count(&format!("{noun} いう/いう/動詞/一般")), 1);
         assert_eq!(count(&format!("{noun} 言う/いう/動詞/一般")), 2);
+    }
+
+    #[test]
+    fn a_noun_that_stands_as_an_adverb_ends_its_segment() {
+        let count = |spec: &str| segment_starts(&words(spec)).len() + 1;
+        for spec in [
+            "結局/けっきょく/名詞/普通名詞 加工/かこう/名詞/普通名詞",
+            "全部/ぜんぶ/名詞/普通名詞 修正/しゅうせい/名詞/普通名詞",
+            "今/いま/名詞/普通名詞 これ/これ/代名詞",
+            "これ/これ/代名詞 結果/けっか/名詞/普通名詞",
+            "何を/なにを/代名詞 送信/そうしん/名詞/普通名詞",
+        ] {
+            assert_eq!(count(spec), 2, "{spec}");
+        }
+        for spec in [
+            "今/いま/名詞/普通名詞 枝/えだ/名詞/普通名詞",
+            "今/こん/名詞/普通名詞 大会/たいかい/名詞/普通名詞",
+            "それ/それ/代名詞 以外/いがい/名詞/普通名詞",
+            "これ/これ/代名詞 自体/じたい/名詞/普通名詞",
+            "学習/がくしゅう/名詞/普通名詞 速度/そくど/名詞/普通名詞",
+            "全部/ぜんぶ/名詞/普通名詞 で/で/助詞/格助詞",
+        ] {
+            assert_eq!(count(spec), 1, "{spec}");
+        }
     }
 
     #[test]
