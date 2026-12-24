@@ -3410,14 +3410,43 @@ fn the_held_end_starts_after_what_is_shown_converted_already() {
             ..Default::default()
         };
     mock.state.analyses.borrow_mut().insert(
-        "明日絵".into(),
-        vec![noun("明日", 0, 2, "あした"), noun("絵", 2, 3, "え")],
+        "朝日絵".into(),
+        vec![noun("朝日", 0, 2, "あさひ"), noun("絵", 2, 3, "え")],
     );
-    type_str(&mut bridge, "ashitae");
-    mock.set_aligned("あしたえ", &["明日絵"], &[&[0, 0, 3]]);
+    type_str(&mut bridge, "asahie");
+    mock.set_aligned("あさひえ", &["朝日絵"], &[&[0, 0, 3]]);
     assert_eq!(
         preedit(&bridge.apply_async_result()).as_deref(),
-        Some("あしたえ")
+        Some("あさひえ")
+    );
+}
+
+#[test]
+fn a_word_with_what_leans_on_it_is_not_held() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let word = |surface: &str, at: (usize, usize), reading: &str, pos: &str, pos2: &str| {
+        crate::engine_client::Word {
+            surface: surface.into(),
+            start: at.0,
+            end: at.1,
+            reading: Some(reading.into()),
+            pos: pos.into(),
+            pos2: pos2.into(),
+            ..Default::default()
+        }
+    };
+    mock.state.analyses.borrow_mut().insert(
+        "古くない".into(),
+        vec![
+            word("古く", (0, 2), "ふるく", "形容詞", "一般"),
+            word("ない", (2, 4), "ない", "形容詞", "非自立可能"),
+        ],
+    );
+    type_str(&mut bridge, "furukunai");
+    mock.set_aligned("ふるくない", &["古くない"], &[&[0, 2, 3, 4]]);
+    assert_eq!(
+        preedit(&bridge.apply_async_result()).as_deref(),
+        Some("古くない")
     );
 }
 

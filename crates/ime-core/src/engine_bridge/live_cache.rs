@@ -340,12 +340,14 @@ impl EngineBridge {
             return None;
         }
         let last = aligned.segments.last()?;
-        let tail: Vec<&crate::engine_client::Word> =
-            words.iter().filter(|w| w.start >= last.text.0).collect();
-        let open = tail
-            .iter()
-            .rposition(|w| CLOSING.contains(&w.pos.as_str()))
-            .map_or(&tail[..], |i| &tail[i + 1..]);
+        let tail = words.iter().position(|w| w.start >= last.text.0)?;
+        let open = (tail..words.len())
+            .rev()
+            .find(|&i| {
+                CLOSING.contains(&words[i].pos.as_str())
+                    || i > tail && crate::bunsetsu::leans_on_what_is_before(&words, i)
+            })
+            .map_or(&words[tail..], |i| &words[i + 1..]);
         let kept = top
             .chars()
             .zip(shown.chars())

@@ -257,10 +257,16 @@ const GOES_WITH_IT: [&str; 11] = [
     "自体", "自身", "同士", "専用", "関連", "関係", "相応", "相当", "次第", "限定", "単体",
 ];
 
+fn stands_alone(w: &Word) -> bool {
+    STANDS_ALONE.contains(&w.surface.as_str())
+        && (w.surface != "今" || w.reading.as_deref() == Some("いま"))
+}
+
 fn stands_before(prev: &Word, w: &Word) -> bool {
-    STANDS_ALONE.contains(&prev.surface.as_str())
-        && (prev.surface != "今" || prev.reading.as_deref() == Some("いま"))
-        && (w.pos == "代名詞" || w.pos == "名詞" && w.surface.chars().count() > 1)
+    let part_of_a_name = matches!(prev.surface.as_str(), "今" | "あと" | "全部" | "全て")
+        && w.surface.chars().count() < 2;
+    stands_alone(prev)
+        && (w.pos == "代名詞" || w.pos == "名詞" && !part_of_a_name)
         && !w.surface.starts_with('以')
         && !GOES_WITH_IT.contains(&w.surface.as_str())
 }
@@ -303,8 +309,10 @@ const ASKING: [&str; 11] = [
 ];
 const AFTER_ASKING: [&str; 6] = ["か", "も", "でも", "とか", "とも", "かしら"];
 
-fn leans_on_what_is_before(words: &[Word], k: usize) -> bool {
-    let (prev, w) = (&words[k - 1], &words[k]);
+pub fn leans_on_what_is_before(words: &[Word], k: usize) -> bool {
+    let (Some(w), Some(prev)) = (words.get(k), k.checked_sub(1).map(|i| &words[i])) else {
+        return false;
+    };
     let (s, before) = (w.surface.as_str(), prev.surface.as_str());
     let earlier = k.checked_sub(2).map(|i| &words[i]);
     let particle = prev.pos == "助詞" || prev.pos == "助動詞";
@@ -362,9 +370,8 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
     if !OWN.contains(&pos) {
         return false;
     }
-    let asked = matches!(prev.surface.as_str(), "何を" | "何が" | "何も");
     if pos2 == "非自立可能"
-        && !asked
+        && !(pos == "動詞" && stands_alone(prev))
         && (prev.pos2 == "接続助詞" || noun(&prev.pos) || prev.pos == "動詞")
     {
         return false;
@@ -404,10 +411,21 @@ fn is_numeral(c: char) -> bool {
     c.is_numeric() || "〇一二三四五六七八九十百千万億兆".contains(c)
 }
 
+fn after_ni_and_te(words: &[Word], k: usize) -> bool {
+    let at = |n: usize| k.checked_sub(n).map(|i| words[i].surface.as_str());
+    words[k].pos == "動詞"
+        && at(1) == Some("て")
+        && at(2).is_some_and(|s| AFTER_NI.contains(&s))
+        && at(3) == Some("に")
+}
+
 /// The words each segment after the first starts at.
 fn segment_starts(words: &[Word]) -> Vec<usize> {
     (1..words.len())
-        .filter(|&k| !leans_on_what_is_before(words, k) && starts_segment(&words[k - 1], &words[k]))
+        .filter(|&k| {
+            !leans_on_what_is_before(words, k)
+                && (starts_segment(&words[k - 1], &words[k]) || after_ni_and_te(words, k))
+        })
         .collect()
 }
 
@@ -608,11 +626,15 @@ mod tests {
             "今/いま/名詞/普通名詞 これ/これ/代名詞",
             "これ/これ/代名詞 結果/けっか/名詞/普通名詞",
             "何を/なにを/代名詞 送信/そうしん/名詞/普通名詞",
+            "だいたい/だいたい/名詞/普通名詞 船/ふね/名詞/普通名詞",
+            "全部/ぜんぶ/名詞/普通名詞 やれ/やれ/動詞/非自立可能",
+            "今/いま/名詞/普通名詞 見/み/動詞/非自立可能 てる/てる/助動詞",
         ] {
             assert_eq!(count(spec), 2, "{spec}");
         }
         for spec in [
             "今/いま/名詞/普通名詞 枝/えだ/名詞/普通名詞",
+            "全部/ぜんぶ/名詞/普通名詞 品/ひん/名詞/普通名詞",
             "今/こん/名詞/普通名詞 大会/たいかい/名詞/普通名詞",
             "それ/それ/代名詞 以外/いがい/名詞/普通名詞",
             "これ/これ/代名詞 自体/じたい/名詞/普通名詞",
@@ -652,6 +674,8 @@ mod tests {
             "駅/えき/名詞/普通名詞 に/に/助詞/格助詞 着い/つい/動詞/一般".to_string(),
             "これ/これ/代名詞 も/も/助詞/係助詞 しれ/しれ/動詞/一般".to_string(),
             "何を/なにを/代名詞 やっ/やっ/動詞/非自立可能".to_string(),
+            "に/に/助詞/格助詞 つい/つい/動詞/一般 て/て/助詞/接続助詞 見/み/動詞/非自立可能"
+                .to_string(),
         ] {
             assert_eq!(count(&spec), 2, "{spec}");
         }
