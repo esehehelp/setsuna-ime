@@ -825,8 +825,11 @@ impl Learning {
             .map(|&(i, _)| self.entries[i].chosen_text.as_str())
             .chain(word_hits.iter().map(|(w, _)| w.word.chosen.as_str()))
             .collect();
+        let chosen_before = |i: usize| exact.contains(&candidates[i].as_str());
+        let one_chosen = (0..learned.len()).any(|i| learned[i] > 0.0 && chosen_before(i));
         let best = (1..learned.len())
             .filter(|&i| learned[i] > 0.0)
+            .filter(|&i| !one_chosen || chosen_before(i))
             .filter(|&i| words::writes_only(&candidates[0], &candidates[i], &chosen))
             .filter(|&i| {
                 exact.contains(&candidates[i].as_str())
@@ -1519,6 +1522,20 @@ mod tests {
             },
         );
         assert_eq!(off.rerank(reading, shown.clone())[0], shown[0]);
+    }
+
+    #[test]
+    fn what_was_chosen_comes_before_what_only_resembles_it() {
+        let t = TempFile::new("resembles");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("かつB.", "かつB.", "活B.").unwrap();
+        for shown in [
+            list(&["活B.", "かつB.", "カツB.", "かつb.", "且つB."]),
+            list(&["かつB.", "活B.", "カツB.", "かつb.", "且つB."]),
+            list(&["かつB.", "かつb.", "活B.", "カツB.", "且つB."]),
+        ] {
+            assert_eq!(l.rerank("かつB.", shown)[0], "かつB.");
+        }
     }
 
     #[test]
