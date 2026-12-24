@@ -3360,6 +3360,27 @@ fn an_earlier_word_changes_once_two_results_agree_or_typing_pauses() {
 }
 
 #[test]
+fn a_word_the_model_did_not_put_first_is_shown_at_once() {
+    for (scores, shown) in [
+        ([-5.0, -5.5, -6.0], "タスク完了がそ"),
+        ([-5.0, -5.5, -0.5], "タスク官僚がそ"),
+    ] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.end_hold = Duration::ZERO;
+        bridge.cfg.start_hold = Duration::from_millis(300);
+        type_str(&mut bridge, "tasukukannryouga");
+        answer_scored(&mock, &["タスク完了が", "タスク官僚が"], &[-0.5, -0.9]);
+        bridge.apply_async_result();
+        type_str(&mut bridge, "so");
+        let list = ["タスク官僚がそ", "タスク完了がそ", "タスク感量がそ"];
+        answer_scored(&mock, &list, &scores);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), shown);
+        assert_eq!(commits(&bridge.handle_enter().actions), vec![shown]);
+    }
+}
+
+#[test]
 fn kana_do_not_stand_before_the_kanji_they_turned_into() {
     for (first, second, kana, kanji) in [
         ("yozaku", "ra", "ヨザク", ["夜桜", "ヨザクラ"]),

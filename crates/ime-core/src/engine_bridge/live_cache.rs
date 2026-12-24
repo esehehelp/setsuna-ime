@@ -318,6 +318,9 @@ impl EngineBridge {
         let converted = kanji(top);
         let scores = &self.comp.list_scores;
         let best = *scores.get(top)?;
+        if scores.values().any(|s| *s > best) {
+            return None;
+        }
         list.iter()
             .find(|c| {
                 scores
