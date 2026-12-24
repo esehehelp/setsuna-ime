@@ -248,7 +248,11 @@ fn counts_in(reading: &str, text: &str, after_a_number: bool) -> Vec<Count> {
     out
 }
 
-fn written(text: &str, counts: &[Count], form: impl Fn(&'static Unit) -> Option<&'static str>) -> String {
+fn written(
+    text: &str,
+    counts: &[Count],
+    form: impl Fn(&'static Unit) -> Option<&'static str>,
+) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for c in counts {
@@ -308,6 +312,58 @@ fn put(list: &mut Vec<String>, at: usize, text: String) -> usize {
     at + 1
 }
 
+const SUMS: &[(&str, &str, &str)] = &[
+    ("たす", "足す", "+"),
+    ("ひく", "引く", "-"),
+    ("かける", "かける", "×"),
+    ("わる", "割る", "÷"),
+];
+
+fn sum(reading: &str) -> Option<(String, String)> {
+    let [mut numbers, mut word, mut signs] = [(); 3].map(|()| reading.to_string());
+    for (kana, written, sign) in SUMS {
+        numbers = numbers.replace(kana, " ");
+        word = word.replace(kana, written);
+        signs = signs.replace(kana, sign);
+    }
+    let is_a_number = |n: &str| {
+        n.starts_with(is_digit)
+            && n.ends_with(is_digit)
+            && n.chars().all(|c| is_digit(c) || matches!(c, '.' | ','))
+    };
+    (numbers.contains(' ') && numbers.split(' ').all(is_a_number)).then_some((word, signs))
+}
+
+const MISREAD: &[(&str, char, &str)] = &[
+    ("かける", '駆', "かける"),
+    ("わる", '悪', "割る"),
+    ("わり", '部', "分"),
+];
+
+fn mended(reading: &str, text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let digits = chars[..i]
+            .iter()
+            .rev()
+            .take_while(|&&c| is_digit(c))
+            .count();
+        let then = match c {
+            '部' => digits < i && chars[i - digits - 1] == '割',
+            _ => chars.get(i + 1).is_some_and(|&c| is_digit(c)),
+        };
+        match MISREAD
+            .iter()
+            .find(|(kana, wrong, _)| *wrong == c && reading.contains(kana))
+        {
+            Some((_, _, right)) if digits > 0 && then => out.push_str(right),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 pub fn arrange(
     reading: &str,
     context: &str,
@@ -315,6 +371,19 @@ pub fn arrange(
     shown: impl Fn(String) -> String,
     chosen: impl FnOnce() -> Vec<(String, String)>,
 ) -> Vec<String> {
+    if reading.contains(is_digit) && MISREAD.iter().any(|(kana, ..)| reading.contains(kana)) {
+        let mut seen = std::collections::HashSet::new();
+        list = list.iter().map(|text| mended(reading, text)).collect();
+        list.retain(|text| seen.insert(text.clone()));
+    }
+    if let Some((word, signs)) = sum(reading) {
+        let named = [reading.to_string(), word.replace("かける", "掛ける")];
+        if list.first().is_none_or(|top| !named.contains(top)) {
+            put(&mut list, 0, shown(word));
+        }
+        put(&mut list, 1, shown(signs));
+        return list;
+    }
     let after_a_number = context.chars().next_back().is_some_and(is_digit);
     let alone = units().iter().find(|u| {
         reading.strip_suffix(u.kana.as_str()).is_some_and(|number| {
@@ -388,6 +457,28 @@ mod tests {
     fn list(reading: &str, context: &str, given: &[&str]) -> Vec<String> {
         let given = given.iter().map(|s| s.to_string()).collect();
         arrange(reading, context, given, |s| s, Vec::new)
+    }
+
+    #[test]
+    fn a_sum_is_read_as_one() {
+        let two = |reading: &str, given: &[&str]| list(reading, "", given)[..2].to_vec();
+        assert_eq!(two("5かける3", &["5駆3", "5かける3"]), ["5かける3", "5×3"]);
+        assert_eq!(
+            two("10たす5ひく2", &["10足す5引く2"]),
+            ["10足す5引く2", "10+5-2"]
+        );
+        assert_eq!(two("9わる3", &["9悪3"]), ["9割る3", "9÷3"]);
+        assert_eq!(two("5かける3", &["5掛ける3"]), ["5掛ける3", "5×3"]);
+        assert_eq!(list("3かける", "", &["3駆ける"]), ["3駆ける"]);
+        let given = ["答え5駆3", "答え5かける3", "答え5書ける3"];
+        assert_eq!(
+            list("こたえ5かける3", "", &given),
+            ["答え5かける3", "答え5書ける3"]
+        );
+        assert_eq!(list("4く2だい", "", &["4駆2台"]), ["4駆2台"]);
+        assert_eq!(list("3わり5ぶ", "", &["3割5部", "3割5分"]), ["3割5分"]);
+        assert_eq!(list("4わりの2ぶ", "", &["4割の2部"]), ["4割の2部"]);
+        assert_eq!(list("たす5", "", &["足す5"]), ["足す5"]);
     }
 
     #[test]
