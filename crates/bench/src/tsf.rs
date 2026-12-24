@@ -831,6 +831,8 @@ fn setsuna_records_nothing(required: bool) -> Result<()> {
     Ok(())
 }
 
+const EMPTY_ROWS: usize = 3;
+
 pub fn run(args: Args) -> Result<()> {
     let rows = crate::set::load(&args.sets, &args.only)?;
     let rows: Vec<_> = rows.into_iter().take(args.limit).collect();
@@ -926,7 +928,14 @@ pub fn run(args: Args) -> Result<()> {
         f.settle(Duration::from_millis(1000), Duration::from_secs(20));
         press(0x0D, false);
         f.settle(after_enter, Duration::from_secs(3));
+        let warmed = f.text();
         let _ = DestroyWindow(f.hwnd);
+        ensure!(
+            !warmed.trim().is_empty(),
+            "none of the keys typed with {} arrived in the field: it or Windows' text input \
+             (ctfmon.exe) has stopped",
+            args.ime
+        );
         pump(3000);
         let idle = usage(&processes);
         pump(5000);
@@ -939,6 +948,7 @@ pub fn run(args: Args) -> Result<()> {
         let mut out = std::io::BufWriter::new(std::fs::File::create(args.out.join("rows.jsonl"))?);
         let (mut burst, mut space_first, mut space_last) = (Vec::new(), Vec::new(), Vec::new());
         let t0 = Instant::now();
+        let mut empty = 0;
         for (n, row) in rows.iter().enumerate() {
             let keys = setsuna_core::char_forms::keys(&row.reading)
                 .map_err(|c| anyhow::anyhow!("{}: cannot type {c:?}", row.id))?;
@@ -1002,6 +1012,14 @@ pub fn run(args: Args) -> Result<()> {
             use std::io::Write;
             writeln!(out, "{}", serde_json::to_string(&r)?)?;
             out.flush()?;
+            empty = if r.output.is_empty() { empty + 1 } else { 0 };
+            ensure!(
+                empty < EMPTY_ROWS,
+                "{}: nothing arrived in the field for {EMPTY_ROWS} rows in a row: {} or Windows' \
+                 text input (ctfmon.exe) has stopped, and rows.jsonl is no measurement",
+                r.id,
+                args.ime
+            );
             if n % 50 == 49 {
                 snaps.push(usage(&processes));
                 eprintln!(
