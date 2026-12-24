@@ -233,7 +233,7 @@ button.chatgpt:hover:not(:disabled) { background: #2a2a2a; }
 
 /* ---- a phone's width (the Android app) -------------------------------------- */
 @media (max-width: 720px) {
-  .layout { grid-template-columns: minmax(0, 1fr); }
+  .layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   .side {
     position: sticky; top: 0; z-index: 5; height: auto; overflow: visible; padding: 0;
     background: var(--bar); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line);
