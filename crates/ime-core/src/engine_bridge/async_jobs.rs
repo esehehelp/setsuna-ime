@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use crate::engine_client::EngineResult;
 
-use super::state::{rewriting, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT};
+use super::state::{
+    rewriting, without_what_is_typed_again, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT,
+};
 use super::{Action, EngineBridge};
 
 impl EngineBridge {
@@ -262,7 +264,8 @@ impl EngineBridge {
         }
         if let Some(client) = &self.client {
             let req_id = self.req_counter.fetch_add(1, Ordering::Relaxed) + 1;
-            client.dispatch(req_id, &self.ctx.context, reading);
+            let context = without_what_is_typed_again(&self.ctx.context, reading);
+            client.dispatch(req_id, &context, reading);
             alt.req_id = Some(req_id);
         }
     }

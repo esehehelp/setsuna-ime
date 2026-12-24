@@ -1,5 +1,6 @@
 //! Internal state structs, configuration, and constants for [`super::EngineBridge`].
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -55,6 +56,33 @@ pub const LIVE_SETTLE: Duration = Duration::from_millis(4);
 pub(super) const ALT_WAIT: Duration = Duration::from_millis(20);
 
 pub(super) const CONTEXT_WINDOW: usize = 80;
+
+const TYPED_AGAIN: usize = 3;
+const BEGUN_AGAIN: usize = 4;
+
+pub(super) fn without_what_is_typed_again<'a>(context: &'a str, reading: &str) -> Cow<'a, str> {
+    let kana = reading
+        .chars()
+        .take_while(|c| matches!(c, 'ぁ'..='ゖ' | 'ー'))
+        .count();
+    let whole = kana == reading.chars().count();
+    let least = if whole && kana == TYPED_AGAIN {
+        TYPED_AGAIN
+    } else {
+        BEGUN_AGAIN
+    };
+    let ends = reading.char_indices().map(|(i, c)| i + c.len_utf8());
+    let again = ends
+        .take(kana)
+        .skip(least - 1)
+        .map(|end| &reading[..end])
+        .take_while(|said| context.contains(said))
+        .last();
+    match again {
+        Some(said) => Cow::Owned(context.replace(said, "")),
+        None => Cow::Borrowed(context),
+    }
+}
 
 /// Mixed input while converting: the list offers the reading read with
 /// English (`main`, the engine's list for it) and with every letter as

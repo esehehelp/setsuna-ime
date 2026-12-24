@@ -4,7 +4,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::state::{consumed, LivePick, Phase, N_DONE_AFTER, STEADY_WITHIN, WORD_DONE_AFTER};
+use super::state::{
+    consumed, without_what_is_typed_again, LivePick, Phase, N_DONE_AFTER, STEADY_WITHIN,
+    WORD_DONE_AFTER,
+};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -105,7 +108,8 @@ impl EngineBridge {
         if !skip {
             if let Some(client) = &self.client {
                 let req_id = self.next_req_id();
-                client.dispatch(req_id, &self.ctx.context, &hira);
+                let context = without_what_is_typed_again(&self.ctx.context, &hira);
+                client.dispatch(req_id, &context, &hira);
                 self.comp.live_out = Some((req_id, hira.clone()));
             }
         }

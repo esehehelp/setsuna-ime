@@ -5,7 +5,7 @@ use crate::char_forms::{self, Form};
 use crate::engine_client::EngineResult;
 use crate::segmented::Segmented;
 
-use super::state::{consumed, not_consumed, Phase};
+use super::state::{consumed, not_consumed, without_what_is_typed_again, Phase};
 use super::{Action, EngineBridge, KeyOutcome};
 
 impl EngineBridge {
@@ -248,6 +248,7 @@ impl EngineBridge {
         };
         let reading = s.asked_reading(k);
         let context = format!("{}{}", self.ctx.context, s.text_before(k));
+        let context = without_what_is_typed_again(&context, &reading);
         if let Some(client) = &self.client {
             let req_id = self.next_req_id();
             if more == 0 {

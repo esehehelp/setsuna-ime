@@ -6522,3 +6522,35 @@ fn a_casual_ending_typed_as_it_is_said_is_no_slip() {
         assert_eq!(casual_ends(typed) > casual_ends(fixed), casual, "{typed}");
     }
 }
+
+#[test]
+fn what_is_typed_again_is_left_out_of_the_context() {
+    let kept = |context: &str, reading: &str| {
+        super::state::without_what_is_typed_again(context, reading).into_owned()
+    };
+    assert_eq!(kept("やまがた", "やまがた"), "");
+    assert_eq!(kept("昨日はちゅうけい（", "ちゅうけい"), "昨日は（");
+    assert_eq!(kept("ちゅうけいって何？", "ちゅうけいする"), "って何？");
+    assert_eq!(kept("かいしゃくはOK", "かいしゃくはOK"), "OK");
+    assert_eq!(kept("いかが", "いかが"), "");
+    for (context, reading) in [
+        ("いかが", "いかがわしい"),
+        ("そう", "そう"),
+        ("中継", "ちゅうけい"),
+        ("ローマ", "roma"),
+        ("", "やまがた"),
+        ("今日は", ""),
+    ] {
+        assert_eq!(kept(context, reading), context, "{reading}");
+    }
+}
+
+#[test]
+fn a_word_typed_again_after_its_kana_is_converted_without_that_kana() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_app_context(Some("今日はやまがた"));
+    type_str(&mut bridge, "yamagata");
+    let asked = mock.state.dispatched.borrow().last().cloned().unwrap();
+    assert_eq!((asked.1.as_str(), asked.2.as_str()), ("今日は", "やまがた"));
+    assert_eq!(bridge.context(), "今日はやまがた");
+}
