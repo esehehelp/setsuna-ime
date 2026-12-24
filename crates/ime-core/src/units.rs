@@ -1,0 +1,512 @@
+use std::sync::OnceLock;
+
+use crate::kana_candidates::to_katakana;
+use crate::postprocess::to_half;
+
+struct Unit {
+    kana: String,
+    word: String,
+    signs: Vec<String>,
+    leads: bool,
+    before_number: bool,
+}
+
+const PREFIXES: &[(char, &str)] = &[
+    ('k', "きろ"),
+    ('M', "めが"),
+    ('G', "ぎが"),
+    ('T', "てら"),
+    ('h', "へくと"),
+    ('d', "でし"),
+    ('c', "せんち"),
+    ('m', "みり"),
+    ('μ', "まいくろ"),
+    ('n', "なの"),
+    ('p', "ぴこ"),
+];
+
+const SCALED: &[(&str, &str, &str, &str, Lead)] = &[
+    ("おーむ", "オーム", "Ω", "kMGm", Lead::Always),
+    ("ぼると", "ボルト", "V", "kMmμn", Lead::Always),
+    ("あんぺあ", "アンペア", "A", "kmμnp", Lead::Always),
+    ("わっと", "ワット", "W", "kMGTmμ", Lead::Always),
+    ("へるつ", "ヘルツ", "Hz", "kMGT", Lead::Always),
+    ("ふぁらど", "ファラド", "F", "mμnp", Lead::Always),
+    ("へんりー", "ヘンリー", "H", "mμn", Lead::Always),
+    ("わっとじ", "ワット時", "Wh", "kMG", Lead::Always),
+    ("わっとあわー", "ワットアワー", "Wh", "kMG", Lead::Always),
+    ("あんぺあじ", "アンペア時", "Ah", "m", Lead::Always),
+    ("あんぺああわー", "アンペアアワー", "Ah", "m", Lead::Always),
+    ("ぱすかる", "パスカル", "Pa", "hkM", Lead::Scaled),
+    ("めーとる", "メートル", "m", "kcmμn", Lead::Scaled),
+    ("ぐらむ", "グラム", "g", "kmμ", Lead::Scaled),
+    ("りっとる", "リットル", "L", "dmμ", Lead::Scaled),
+    ("ばいと", "バイト", "B", "kMGT", Lead::Scaled),
+    ("かろりー", "カロリー", "cal", "k", Lead::Scaled),
+    ("びっと", "ビット", "bit", "kMG", Lead::Never),
+    ("じゅーる", "ジュール", "J", "kM", Lead::Never),
+    ("にゅーとん", "ニュートン", "N", "k", Lead::Never),
+    ("びょう", "秒", "s", "mμn", Lead::Never),
+];
+
+const PLAIN: &[(&str, &str, &[&str], bool)] = &[
+    ("でしべる", "デシベル", &["dB"], true),
+    ("ぱーせんと", "パーセント", &["%"], true),
+    ("めぐおーむ", "メグオーム", &["MΩ"], true),
+    ("ど", "度", &["℃", "°"], false),
+    ("きろ", "キロ", &["km", "kg"], false),
+    ("せんち", "センチ", &["cm"], false),
+    ("みり", "ミリ", &["mm"], false),
+    ("めが", "メガ", &["MB"], false),
+    ("ぎが", "ギガ", &["GB"], false),
+    ("てら", "テラ", &["TB"], false),
+    ("とん", "トン", &["t"], false),
+    ("いんち", "インチ", &["in"], false),
+    ("ぴくせる", "ピクセル", &["px"], false),
+    ("ぽいんと", "ポイント", &["pt"], false),
+    ("もる", "モル", &["mol"], false),
+    ("けるびん", "ケルビン", &["K"], false),
+    ("てすら", "テスラ", &["T"], false),
+    ("くーろん", "クーロン", &["C"], false),
+    ("るくす", "ルクス", &["lx"], false),
+    ("るーめん", "ルーメン", &["lm"], false),
+    ("へくたーる", "ヘクタール", &["ha"], false),
+    ("へいほうめーとる", "平方メートル", &["㎡", "m²"], false),
+    (
+        "へいほうせんちめーとる",
+        "平方センチメートル",
+        &["cm²"],
+        false,
+    ),
+    ("へいほうきろめーとる", "平方キロメートル", &["km²"], false),
+    ("りっぽうめーとる", "立方メートル", &["㎥", "m³"], false),
+    (
+        "りっぽうせんちめーとる",
+        "立方センチメートル",
+        &["cm³"],
+        false,
+    ),
+];
+
+const MONEY: &[(&str, &str, &str)] = &[
+    ("えん", "円", "¥"),
+    ("どる", "ドル", "$"),
+    ("ゆーろ", "ユーロ", "€"),
+];
+
+const IN_A_SENTENCE: usize = 3;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lead {
+    Always,
+    Scaled,
+    Never,
+}
+
+fn units() -> &'static [Unit] {
+    static UNITS: OnceLock<Vec<Unit>> = OnceLock::new();
+    UNITS.get_or_init(|| {
+        let mut out = Vec::new();
+        for &(kana, word, sign, scales, lead) in SCALED {
+            out.push(Unit {
+                kana: kana.into(),
+                word: word.into(),
+                signs: vec![sign.into()],
+                leads: lead == Lead::Always,
+                before_number: false,
+            });
+            for &(letter, name) in PREFIXES.iter().filter(|(c, _)| scales.contains(*c)) {
+                let letter = match (letter, sign) {
+                    ('k', "B") => 'K',
+                    _ => letter,
+                };
+                let signs = match (letter, sign) {
+                    ('m' | 'd', "L") => vec![format!("{letter}l"), format!("{letter}L")],
+                    _ => vec![format!("{letter}{sign}")],
+                };
+                out.push(Unit {
+                    kana: format!("{name}{kana}"),
+                    word: format!("{}{word}", to_katakana(name)),
+                    signs,
+                    leads: lead != Lead::Never,
+                    before_number: false,
+                });
+            }
+        }
+        for &(kana, word, signs, leads) in PLAIN {
+            out.push(Unit {
+                kana: kana.into(),
+                word: word.into(),
+                signs: signs.iter().map(|s| s.to_string()).collect(),
+                leads,
+                before_number: false,
+            });
+        }
+        for &(kana, word, sign) in MONEY {
+            out.push(Unit {
+                kana: kana.into(),
+                word: word.into(),
+                signs: vec![sign.into()],
+                leads: false,
+                before_number: true,
+            });
+        }
+        out
+    })
+}
+
+struct Count {
+    number: usize,
+    at: usize,
+    end: usize,
+    unit: &'static Unit,
+}
+
+fn is_digit(c: char) -> bool {
+    to_half(c).is_ascii_digit()
+}
+
+fn number_before(text: &str, at: usize) -> Option<usize> {
+    let number = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_digit(c) || matches!(to_half(c), '.' | ','))
+        .last()?
+        .0;
+    let last = text[..at].chars().next_back()?;
+    is_digit(last).then_some(number)
+}
+
+fn goes_on(form: &str, next: Option<char>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    match form.chars().next_back() {
+        Some(c) if c.is_ascii_alphanumeric() => to_half(next).is_ascii_alphanumeric(),
+        Some('度') => crate::reading_align::is_kanji(next),
+        Some('ァ'..='ヶ' | 'ー') => matches!(next, 'ァ'..='ヶ' | 'ー'),
+        _ => false,
+    }
+}
+
+fn counts(reading: &str, text: &str, after_a_number: bool) -> Vec<Count> {
+    let half: String = text.chars().map(to_half).collect();
+    let mut found = counts_in(reading, &half, after_a_number);
+    if half.len() != text.len() && !found.is_empty() {
+        let ends = |s: &str| -> Vec<usize> {
+            let starts = s.char_indices().map(|(i, _)| i);
+            starts.chain(std::iter::once(s.len())).collect()
+        };
+        let (from, to) = (ends(&half), ends(text));
+        let moved = |at: usize| from.binary_search(&at).map_or(at, |i| to[i]);
+        for c in &mut found {
+            c.number = moved(c.number);
+            c.at = moved(c.at);
+            c.end = moved(c.end);
+        }
+    }
+    found
+}
+
+fn counts_in(reading: &str, text: &str, after_a_number: bool) -> Vec<Count> {
+    let read: Vec<&Unit> = units()
+        .iter()
+        .filter(|u| reading.contains(u.kana.as_str()))
+        .collect();
+    let mut out: Vec<Count> = Vec::new();
+    if read.is_empty() {
+        return out;
+    }
+    for (at, _) in text.char_indices() {
+        let number = match number_before(text, at) {
+            Some(number) => number,
+            None if at == 0 && after_a_number => 0,
+            None => continue,
+        };
+        let rest = &text[at..];
+        let longest = read
+            .iter()
+            .flat_map(|&u| {
+                std::iter::once(&u.word)
+                    .chain(&u.signs)
+                    .map(move |form| (u, form))
+            })
+            .filter(|(_, form)| {
+                rest.strip_prefix(form.as_str())
+                    .is_some_and(|after| !goes_on(form, after.chars().next()))
+            })
+            .max_by_key(|(u, form)| (form.len(), u.kana.len()));
+        if let Some((unit, form)) = longest {
+            out.push(Count {
+                number,
+                at,
+                end: at + form.len(),
+                unit,
+            });
+        }
+    }
+    out
+}
+
+fn written(text: &str, counts: &[Count], form: impl Fn(&'static Unit) -> Option<&'static str>) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for c in counts {
+        let Some(form) = form(c.unit) else {
+            continue;
+        };
+        let sign = form != c.unit.word;
+        if sign && c.unit.before_number && c.number < c.at {
+            out.push_str(&text[from..c.number]);
+            out.push_str(form);
+            out.push_str(&text[c.number..c.at]);
+        } else if sign && c.unit.before_number {
+            continue;
+        } else {
+            out.push_str(&text[from..c.at]);
+            out.push_str(form);
+        }
+        from = c.end;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+fn chosen_form(unit: &'static Unit, reading: &str, chosen: &str) -> Option<&'static str> {
+    let half: String = chosen.chars().map(to_half).collect();
+    if unit.before_number && counted(reading, unit) {
+        let sign = unit.signs[0].as_str();
+        let before = half
+            .match_indices(sign)
+            .any(|(i, _)| half[i + sign.len()..].chars().next().is_some_and(is_digit));
+        if before {
+            return Some(sign);
+        }
+    }
+    let count = counts_in(reading, &half, false)
+        .into_iter()
+        .find(|c| c.unit.kana == unit.kana)?;
+    let written = &half[count.at..count.end];
+    std::iter::once(&unit.word)
+        .chain(&unit.signs)
+        .find(|form| *form == written)
+        .map(String::as_str)
+}
+
+fn counted(reading: &str, unit: &Unit) -> bool {
+    reading
+        .match_indices(unit.kana.as_str())
+        .any(|(at, _)| number_before(reading, at).is_some())
+}
+
+fn put(list: &mut Vec<String>, at: usize, text: String) -> usize {
+    if list.iter().take(at).any(|c| *c == text) {
+        return at;
+    }
+    list.retain(|c| *c != text);
+    list.insert(at.min(list.len()), text);
+    at + 1
+}
+
+pub fn arrange(
+    reading: &str,
+    context: &str,
+    mut list: Vec<String>,
+    shown: impl Fn(String) -> String,
+    chosen: impl FnOnce() -> Vec<(String, String)>,
+) -> Vec<String> {
+    let after_a_number = context.chars().next_back().is_some_and(is_digit);
+    let alone = units().iter().find(|u| {
+        reading.strip_suffix(u.kana.as_str()).is_some_and(|number| {
+            number_before(number, number.len()) == Some(0) || number.is_empty() && after_a_number
+        })
+    });
+    if let Some(unit) = alone {
+        let number = &reading[..reading.len() - unit.kana.len()];
+        let forms = std::iter::once(&unit.word).chain(&unit.signs);
+        let mut forms = forms.map(|form| shown(format!("{number}{form}")));
+        let word = forms.next().unwrap_or_default();
+        if list
+            .first()
+            .is_none_or(|top| *top != word && !forms.any(|form| form == *top))
+        {
+            put(&mut list, 0, word);
+        }
+    } else if let Some(unit) = units().iter().find(|u| u.leads && u.kana == reading) {
+        for (i, sign) in unit.signs.iter().enumerate() {
+            put(&mut list, 1 + i, shown(sign.clone()));
+        }
+        return list;
+    }
+    let Some((base, top, found)) = list.iter().take(2).enumerate().find_map(|(i, c)| {
+        let found = counts(reading, c, after_a_number);
+        (!found.is_empty()).then(|| (i, c.clone(), found))
+    }) else {
+        return list;
+    };
+    let after = found.last().map_or("", |c| &top[c.end..]);
+    let is_short = found.len() == 1
+        && found[0].number == 0
+        && after.chars().count() <= 2
+        && after.chars().all(crate::reading_align::is_kana);
+    let chosen = chosen();
+    let first = shown(written(&top, &found, |u| {
+        let named = ["ど", "きろ"].contains(&u.kana.as_str());
+        chosen
+            .iter()
+            .filter(|_| is_short || !named)
+            .find_map(|(reading, chosen)| chosen_form(u, reading, chosen))
+            .or_else(|| u.leads.then(|| u.signs[0].as_str()))
+    }));
+    let in_words = shown(written(&top, &found, |u| Some(u.word.as_str())));
+    let most = found.iter().map(|c| c.unit.signs.len()).max().unwrap_or(0);
+    let in_signs: Vec<String> = (0..most)
+        .map(|i| {
+            shown(written(&top, &found, |u| {
+                Some(u.signs[i.min(u.signs.len() - 1)].as_str())
+            }))
+        })
+        .collect();
+    let leads = first != top;
+    put(&mut list, base, first);
+    let mut at = if is_short || leads {
+        base + 1
+    } else {
+        IN_A_SENTENCE.min(list.len())
+    };
+    at = put(&mut list, at, in_words);
+    for text in in_signs {
+        at = put(&mut list, at, text);
+    }
+    list
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(reading: &str, context: &str, given: &[&str]) -> Vec<String> {
+        let given = given.iter().map(|s| s.to_string()).collect();
+        arrange(reading, context, given, |s| s, Vec::new)
+    }
+
+    #[test]
+    fn a_form_chosen_for_one_number_is_the_form_for_the_others() {
+        let first = |reading: &str, top: &str, chosen: &[(&str, &str)]| {
+            let given = vec![top.to_string(), "別の候補".to_string()];
+            let chosen = chosen
+                .iter()
+                .map(|(r, c)| (r.to_string(), c.to_string()))
+                .collect();
+            arrange(reading, "", given, |s| s, || chosen)[0].clone()
+        };
+        let volts = [("22ぼると", "22ボルト")];
+        assert_eq!(first("5ぼると", "5V", &volts), "5ボルト");
+        assert_eq!(first("12ぼるとでんげん", "12V電源", &volts), "12ボルト電源");
+        assert_eq!(first("5おーむ", "5オーム", &volts), "5Ω");
+        let volts = [("5ぼると", "5V"), ("22ぼると", "22ボルト")];
+        assert_eq!(first("9ぼると", "9ボルト", &volts), "9V");
+        let sent = [("10ぱーせんとの", "10パーセントの"), ("5めーとる", "５ｍ")];
+        assert_eq!(first("80ぱーせんと", "80パーセント", &sent), "80パーセント");
+        assert_eq!(first("8めーとる", "8メートル", &sent), "8m");
+        assert_eq!(first("8どる", "8ドル", &[("5どる", "＄5")]), "$8");
+        let hot = [("36ど", "36℃")];
+        assert_eq!(first("5ど", "5度", &hot), "5℃");
+        assert_eq!(first("3どたべた", "3度食べた", &hot), "3度食べた");
+    }
+
+    #[test]
+    fn full_width_digits_are_a_number_too() {
+        let got = list("２２ぼると", "", &["２２Ｖ", "二"]);
+        assert_eq!(got[..2], ["２２V", "２２ボルト"]);
+    }
+
+    #[test]
+    fn a_unit_after_a_number_is_its_sign_and_then_its_word() {
+        for (reading, top, wanted) in [
+            ("22おーむ", "22オーム", ["22Ω", "22オーム"]),
+            ("4.7ぼると", "4.7V", ["4.7V", "4.7ボルト"]),
+            (
+                "22きろおーむの",
+                "22キロオームの",
+                ["22kΩの", "22キロオームの"],
+            ),
+            (
+                "10まいくろふぁらど",
+                "10マイクロファラド",
+                ["10μF", "10マイクロファラド"],
+            ),
+            ("16ぎがばいと", "16ギガバイト", ["16GB", "16ギガバイト"]),
+            ("3きろばいと", "3キロバイト", ["3KB", "3キロバイト"]),
+            ("10ぱーせんと", "10パーセント", ["10%", "10パーセント"]),
+            ("5みりびょう", "5ミリ秒", ["5ミリ秒", "5ms"]),
+            ("2りっとる", "2リットル", ["2リットル", "2L"]),
+            ("100えん", "100円", ["100円", "¥100"]),
+            ("22どる", "22ドル", ["22ドル", "$22"]),
+            ("22めが", "22目が", ["22メガ", "22MB"]),
+        ] {
+            let got = list(reading, "", &[top, "別の候補"]);
+            assert_eq!(got[..2], wanted, "{reading}");
+            assert!(got.contains(&"別の候補".to_string()));
+        }
+        assert_eq!(
+            list("22ど", "", &["22度", "22土"])[..4],
+            ["22度", "22℃", "22°", "22土"]
+        );
+    }
+
+    #[test]
+    fn a_count_the_model_wrote_wrong_or_second_is_put_right() {
+        assert_eq!(
+            list("5みりあんぺああわー", "", &["5mAhアワー"])[..3],
+            ["5mAh", "5ミリアンペアアワー", "5mAhアワー"]
+        );
+        assert_eq!(
+            list("にじゅうにおーむ", "", &["二十二オーム", "22オーム", "三"]),
+            ["二十二オーム", "22Ω", "22オーム", "三"]
+        );
+        let got = list("36ど5ふん", "", &["36度5分", "36度五分", "三", "四"]);
+        assert_eq!(got[..3], ["36度5分", "36度五分", "三"]);
+    }
+
+    #[test]
+    fn what_is_no_count_stays() {
+        for (reading, given) in [
+            ("おーむがい", vec!["オーム貝", "オームガイ"]),
+            ("2どめの", vec!["2度目の", "二度目の"]),
+            ("5きろく", vec!["5記録", "五記録"]),
+            ("22えんそく", vec!["22遠足"]),
+            ("さんぼると", vec!["三ボルト"]),
+        ] {
+            assert_eq!(list(reading, "", &given), given, "{reading}");
+        }
+    }
+
+    #[test]
+    fn a_unit_typed_after_the_number_was_committed_is_one_too() {
+        assert_eq!(
+            list("おーむ", "抵抗は22", &["オーム", "Ω"]),
+            ["Ω", "オーム"]
+        );
+        assert_eq!(list("どる", "100", &["ドル", "取る"]), ["ドル", "取る"]);
+        assert_eq!(
+            list("きろおーむ", "", &["キロオーム"]),
+            ["キロオーム", "kΩ"]
+        );
+    }
+
+    #[test]
+    fn in_a_sentence_the_sign_of_an_everyday_unit_leaves_the_first_places() {
+        let given = [
+            "部屋は20平方メートルです",
+            "部屋派20平方メートルです",
+            "三",
+            "四",
+        ];
+        let got = list("へやは20へいほうめーとるです", "", &given);
+        assert_eq!(got[..3], given[..3]);
+        assert_eq!(got[3], "部屋は20㎡です");
+        let got = list("ていこうは22おーむです", "", &["抵抗は22オームです", "二"]);
+        assert_eq!(got[..2], ["抵抗は22Ωです", "抵抗は22オームです"]);
+    }
+}

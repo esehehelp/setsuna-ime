@@ -864,6 +864,24 @@ impl Learning {
         candidates
     }
 
+    pub(crate) fn chosen_with_a_number(&mut self) -> Vec<(String, String)> {
+        self.sync();
+        if self.strength <= 0.0 {
+            return Vec::new();
+        }
+        let digit = |c: char| crate::postprocess::to_half(c).is_ascii_digit();
+        let mut found: Vec<&Entry> = self
+            .entries
+            .iter()
+            .filter(|e| e.count > 0 && e.reading_text.contains(digit))
+            .collect();
+        found.sort_by_key(|e| std::cmp::Reverse(e.last));
+        found
+            .into_iter()
+            .map(|e| (e.reading_text.clone(), e.chosen_text.clone()))
+            .collect()
+    }
+
     fn put_second_what_was_chosen(
         &self,
         reading: &str,

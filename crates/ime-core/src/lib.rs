@@ -46,5 +46,6 @@ pub mod segments;
 pub mod session;
 pub mod symbol_dict;
 pub mod typo;
+pub mod units;
 pub mod user_dict;
 mod worker;

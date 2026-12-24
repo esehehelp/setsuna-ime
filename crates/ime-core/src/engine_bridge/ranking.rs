@@ -2,6 +2,7 @@
 
 use chrono::Local;
 
+use crate::config::SymbolWidth;
 use crate::engine_client::EngineResult;
 
 use super::state::{AltList, ALT_EARLY, ALT_MAX, NO_LEXICON_MARGIN};
@@ -846,6 +847,22 @@ impl EngineBridge {
             });
         }
         arranged = crate::postprocess::other_numerals_second(arranged);
+        let (width, context) = (self.cfg.symbol_width, &self.ctx.context);
+        let learning = self.learning.as_mut();
+        arranged = crate::units::arrange(
+            reading,
+            context,
+            arranged,
+            |text| match width {
+                SymbolWidth::Auto => crate::postprocess::auto_width(&text, context),
+                SymbolWidth::Full => text
+                    .replace('%', "％")
+                    .replace('$', "＄")
+                    .replace('¥', "￥"),
+                SymbolWidth::Half | SymbolWidth::AsTyped => text,
+            },
+            || learning.map_or_else(Vec::new, |l| l.chosen_with_a_number()),
+        );
         if let Some(dict) = &self.symbol_dict {
             arranged = dict.insert(reading, arranged);
         }
