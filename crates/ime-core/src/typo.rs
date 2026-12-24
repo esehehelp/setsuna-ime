@@ -232,7 +232,7 @@ pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
     let at: Vec<usize> = (0..chars.len())
         .filter(|&i| matches!(chars[i], 'ず' | 'づ'))
         .collect();
-    if at.is_empty() {
+    if at.is_empty() || chars.len() == 1 {
         return None;
     }
     let swap = |c: char| if c == 'ず' { 'づ' } else { 'ず' };
@@ -266,6 +266,17 @@ mod tests {
     fn lm() -> crate::mixed::MixedModel {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
         crate::mixed::MixedModel::load(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_lone_du_is_no_slip_for_zu() {
+        let m = lm();
+        assert_eq!(voicing("づ", &m, 0.0), None);
+        assert_eq!(voicing("ず", &m, 0.0), None);
+        assert_eq!(
+            voicing("つずく", &m, VOICING_SURE).as_deref(),
+            Some("つづく")
+        );
     }
 
     #[test]

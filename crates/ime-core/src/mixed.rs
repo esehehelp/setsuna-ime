@@ -2216,6 +2216,8 @@ impl MixedModel {
                 Some(*acc)
             }))
             .collect();
+        let lone_kana = is_one_kana(&chars);
+        let voiced_d = lone_kana && context != Some(EN) && matches!(chars[..], ['d', 'i' | 'u']);
         for start in 0..n {
             if chars[start] == ' ' {
                 continue;
@@ -2350,7 +2352,7 @@ impl MixedModel {
                     }
                 }
             }
-            if first && only_a_particle {
+            if first && (only_a_particle || voiced_d) {
                 continue;
             }
             // English spans.
@@ -2374,6 +2376,9 @@ impl MixedModel {
                     self.en_costs(&chars[start..to], !fin && to == n)
                 });
                 for &(len, cost) in costs.iter() {
+                    if lone_kana && len < n {
+                        continue;
+                    }
                     if allowed(Lang::En, start, start + len) {
                         update(start + len, EN, c0 + enter + cost, prev);
                     }
@@ -3561,6 +3566,19 @@ fn whole_kana(word: &[char]) -> Option<String> {
         }
     }
     (!kana.is_empty()).then_some(kana)
+}
+
+fn is_one_kana(typed: &[char]) -> bool {
+    (2..=4).contains(&typed.len())
+        && typed.iter().all(char::is_ascii_lowercase)
+        && !typed.ends_with(&['w', 'o'])
+        && matches!(
+            romaji_units(typed, true).as_slice(),
+            [RomajiUnit {
+                kind: UnitKind::Kana(_),
+                ..
+            }]
+        )
 }
 
 fn dot_file(chars: &[char], dot: usize) -> Option<usize> {
@@ -5772,6 +5790,28 @@ pub(crate) mod tests {
             ("next", "next"),
         ] {
             assert_eq!(typing(typed), shown);
+        }
+    }
+
+    #[test]
+    fn the_spelling_of_one_kana_typed_alone_is_not_a_letter_and_a_kana() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, read) in [
+            ("du", "づ"),
+            ("di", "ぢ"),
+            ("pya", "ぴゃ"),
+            ("fyo", "ふょ"),
+            ("fya", "ふゃ"),
+            ("nyi", "にぃ"),
+            ("gyi", "ぎぃ"),
+            ("dwo", "dを"),
+            ("the", "the"),
+            ("two", "two"),
+            ("disk", "disk"),
+            ("Di", "Di"),
+        ] {
+            assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
         }
     }
 
