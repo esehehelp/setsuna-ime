@@ -234,9 +234,12 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
             if stem && !(reading[p + n..].starts_with(&right) && whole(right.len(), p + n)) {
                 return false;
             }
-            let left = !left.is_empty() && reading[..p].ends_with(&left);
-            let right = !right.is_empty() && reading[p + n..].starts_with(&right);
-            n >= CONTEXT_FREE || (n >= 2 && (left || right)) || (left && right)
+            let before = !left.is_empty() && reading[..p].ends_with(&left);
+            let after = !right.is_empty() && reading[p + n..].starts_with(&right);
+            let word = |context: &[char]| context.iter().any(|c| c.is_alphanumeric());
+            n >= CONTEXT_FREE
+                || (n >= 2 && (before && word(&left) || after && word(&right)))
+                || (before && after)
         })
         .collect()
 }
@@ -255,6 +258,25 @@ pub(super) fn both_sides(w: &Word, reading: &[char], p: usize) -> bool {
     } else {
         after.starts_with(&right)
     })
+}
+
+pub(super) fn part_of_a_word(
+    lexicon: &crate::lexicon::Lexicon,
+    reading: &[char],
+    surface: &[char],
+    starts: &[usize],
+    p: usize,
+    e: usize,
+) -> bool {
+    let at = |r: usize| {
+        (0..=surface.len()).find(|&i| starts.get(i).copied().unwrap_or(reading.len()) == r)
+    };
+    let (Some(a), Some(b)) = (at(p), at(e)) else {
+        return false;
+    };
+    let more =
+        |i: usize, k: usize| i < a || surface[b..k].iter().any(|c| !('ぁ'..='ゖ').contains(c));
+    a < b && crate::user_dict::inside_a_word(lexicon, reading, surface, starts, (a, b), more)
 }
 
 pub(super) fn turns_to_a_numeral(shown: &str, other: &str) -> bool {

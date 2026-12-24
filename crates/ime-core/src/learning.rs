@@ -705,7 +705,7 @@ impl Learning {
     /// with the forms they put up that the list lacks (`with_learned_forms`).
     /// Without an applicable choice the list is kept as it is.
     pub fn rerank(&mut self, reading: &str, candidates: Vec<String>) -> Vec<String> {
-        self.rerank_with(reading, candidates, |_| true)
+        self.rerank_with(reading, candidates, None, |_| true)
     }
 
     /// `rerank`, the forms put up only where `fits` says they may go (a
@@ -715,6 +715,7 @@ impl Learning {
         &mut self,
         reading: &str,
         candidates: Vec<String>,
+        lexicon: Option<&crate::lexicon::Lexicon>,
         fits: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         self.sync();
@@ -727,6 +728,18 @@ impl Learning {
         let reading_chars: Vec<char> = reading.chars().collect();
         let top: Vec<char> = candidates[0].chars().collect();
         let top_ranges = crate::reading_align::align(&top, &reading_chars);
+        let starts = std::cell::OnceCell::new();
+        let part_of_a_word = |p: usize, e: usize| {
+            lexicon.is_some_and(|l| {
+                starts
+                    .get_or_init(|| {
+                        crate::alignment::align(reading, &candidates[0], None, None, Some(l))
+                            .map(|a| a.starts)
+                    })
+                    .as_deref()
+                    .is_some_and(|s| words::part_of_a_word(l, &reading_chars, &top, s, p, e))
+            })
+        };
         let in_question = |w: &words::Word, p: usize| {
             let Some(ranges) = top_ranges.as_deref() else {
                 return true;
@@ -734,8 +747,12 @@ impl Learning {
             let e = p + w.span.chars().count();
             words::both_sides(w, &reading_chars, p)
                 || match words::form_at(&top, ranges, p, e) {
-                    Some(f) => f == w.chosen || f != w.span,
-                    None => words::writes(&top, Some(ranges), p, e, &w.rejected),
+                    Some(f) if f == w.chosen => true,
+                    Some(f) => f != w.span && !part_of_a_word(p, e),
+                    None => {
+                        words::writes(&top, Some(ranges), p, e, &w.rejected)
+                            && !part_of_a_word(p, e)
+                    }
                 }
         };
         let word_hits: Vec<(&WordEntry, Vec<usize>)> = self
@@ -987,6 +1004,52 @@ mod tests {
 
     fn cfg() -> LearningCfg {
         LearningCfg::default()
+    }
+
+    #[test]
+    fn a_word_stays_out_of_a_longer_word_and_a_mark_alone_does_not_spread_it() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "直す\tなおす\t9.0\tverb\n治す\tなおす\t10.0\tverb\n直\tなお\t12.0\tverb\n\
+             治\tなお\t12.0\tverb\n作り直す\tつくりなおす\t11.0\tverb\n\
+             見\tみ\t10.0\tverb\n見直す\tみなおす\t9.0\tverb\n",
+        );
+        let file = TempFile::new("part-of-a-word");
+        let mut l = Learning::load(file.0.clone(), &cfg());
+        l.record("これなおすか", "これ治すか", "これ直すか")
+            .unwrap();
+        l.record("きのう、", "昨日、", "機能、").unwrap();
+        let mut top = |reading: &str, list: [&str; 2]| {
+            l.rerank_with(
+                reading,
+                list.iter().map(|s| s.to_string()).collect(),
+                Some(&lex),
+                |_| true,
+            )[0]
+            .clone()
+        };
+        assert_eq!(
+            top("それをなおすか", ["それを直すか", "それを治すか"]),
+            "それを治すか"
+        );
+        assert_eq!(
+            top(
+                "ぜんぶけしてつくりなおすか",
+                ["全部消して作り直すか", "全部消して作り治すか"]
+            ),
+            "全部消して作り直すか"
+        );
+        assert_eq!(
+            top(
+                "ほんやくもでるときのう、",
+                ["翻訳モデルと機能、", "翻訳モデルと昨日、"]
+            ),
+            "翻訳モデルと機能、"
+        );
+        assert_eq!(
+            top("もとからみなおすか", ["元から見直すか", "元から見治すか"]),
+            "元から見直すか"
+        );
+        assert_eq!(top("きのう、", ["機能、", "昨日、"]), "昨日、");
     }
 
     fn list(items: &[&str]) -> Vec<String> {

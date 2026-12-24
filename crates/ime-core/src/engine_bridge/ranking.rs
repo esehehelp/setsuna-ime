@@ -908,7 +908,8 @@ impl EngineBridge {
         let Some(learning) = self.learning.as_mut() else {
             return list;
         };
-        let out = learning.rerank(reading, list.clone());
+        let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
+        let out = learning.rerank_with(reading, list.clone(), lexicon, |_| true);
         if out.first() != list.first() && out.first().is_some_and(|t| dates.contains(t)) {
             list
         } else {

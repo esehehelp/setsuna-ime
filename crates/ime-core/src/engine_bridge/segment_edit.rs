@@ -162,7 +162,12 @@ impl EngineBridge {
                 .map(str::to_string)
         };
         let Some(top) = learning
-            .rerank_with(&reading, sentences.clone(), |c| piece(c).is_some())
+            .rerank_with(
+                &reading,
+                sentences.clone(),
+                self.lexicon.as_ref().and_then(|l| l.get()),
+                |c| piece(c).is_some(),
+            )
             .into_iter()
             .next()
         else {

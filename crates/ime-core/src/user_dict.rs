@@ -396,7 +396,7 @@ fn put_in(
             continue;
         }
         if let Some(l) = lexicon {
-            if inside_a_word(l, &read, &chars, &starts, (a, b))
+            if inside_a_word(l, &read, &chars, &starts, (a, b), |_, _| true)
                 || words
                     .get_or_insert_with(|| Words::of(l, reading, candidate, &starts))
                     .are_cut_by(a, b)
@@ -477,12 +477,13 @@ impl Words {
 const WORD_REACH: usize = 4;
 const RARE_WORD: f32 = 15.5;
 
-fn inside_a_word(
+pub(crate) fn inside_a_word(
     lexicon: &crate::lexicon::Lexicon,
     reading: &[char],
     chars: &[char],
     starts: &[usize],
     (a, b): (usize, usize),
+    counts: impl Fn(usize, usize) -> bool,
 ) -> bool {
     let kanji = |r: &[char]| {
         r.iter()
@@ -498,7 +499,7 @@ fn inside_a_word(
     let at = |i: usize| starts.get(i).copied().unwrap_or(reading.len());
     (a.saturating_sub(WORD_REACH)..=a).any(|i| {
         (b..=(b + WORD_REACH).min(chars.len()))
-            .filter(|&k| (i, k) != (a, b) && at(i) < at(k))
+            .filter(|&k| (i, k) != (a, b) && at(i) < at(k) && counts(i, k))
             .any(|k| {
                 let word: String = chars[i..k].iter().collect();
                 let read: String = reading[at(i)..at(k)].iter().collect();
