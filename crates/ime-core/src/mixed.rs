@@ -301,6 +301,8 @@ const WORD_GOES_ON: usize = 8;
 const ACRONYM: f64 = 12.0;
 const LONE_I: f64 = 10.0;
 const KANA_KEPT: usize = 12;
+const WORD_AFTER_A_LETTER: f32 = 11.5;
+const AFTER_AN_A: &[&str] = &["san", "kun", "gata", "an", "sha", "kumi", "gumi", "ten"];
 const KNOWN_OVER: f64 = 1.0;
 const UNKNOWN_OVER: f64 = 0.5;
 const BEFORE_A_NOUN: &[&str] = &["この", "その", "あの", "どの", "しい"];
@@ -649,6 +651,7 @@ impl MixedModel {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
                 let spans = self.kana_before_capitals(lexicon, typed, spans);
+                let spans = self.letter_and_a_word(lexicon, typed, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 let spans = self.known_word_and_a_particle(lexicon, typed, fin, spans);
                 let spans = self.word_before_a_sign(lexicon, typed, spans);
@@ -691,41 +694,57 @@ impl MixedModel {
         let Some((at, span)) = word.map(|i| (i, spans[i])) else {
             return spans;
         };
-        let opens = match span.start.checked_sub(1) {
-            Some(i) => at > 0 && spans[at - 1].lang == Lang::Ja && chars[i] != ' ',
-            None => before
+        let joined = (span.start + 1..end)
+            .rev()
+            .find(|&i| matches!(chars[i], '+' | '/'))
+            .filter(|_| span.lang == Lang::En);
+        let start = joined.map_or(span.start, |i| i + 1);
+        let plus_plus = joined.is_some_and(|i| {
+            chars[i] == '+' && chars[i - 1] == '+' && chars[span.start].is_ascii_alphabetic()
+        });
+        let label = if plus_plus { start } else { start + 1 };
+        let opens = match (joined, span.start.checked_sub(1)) {
+            (Some(i), _) => {
+                chars[i] == '+'
+                    || chars[i - 1].is_ascii_uppercase()
+                        && (i - 1 == span.start || !chars[i - 2].is_ascii_alphanumeric())
+            }
+            (None, Some(i)) => at > 0 && spans[at - 1].lang == Lang::Ja && chars[i] != ' ',
+            (None, None) => before
                 .and_then(|b| b.chars().next_back())
                 .is_none_or(|c| !c.is_ascii() || c == '\n'),
         };
         if marks > 1
             || span.lang != Lang::En
             || !opens
-            || span.start >= end
-            || !chars[span.start].is_ascii_uppercase()
-            || NO_LABEL.contains(chars[span.start])
+            || label >= end
+            || !plus_plus && !chars[start].is_ascii_uppercase()
+            || joined.is_none() && NO_LABEL.contains(chars[start])
         {
             return spans;
         }
-        let said: String = chars[span.start + 1..end].iter().collect();
+        let said: String = chars[label..end].iter().collect();
         if !PARTICLES_AFTER_A_LETTER.contains(&said.as_str()) {
             return spans;
         }
-        let word = format!("{}{said}", chars[span.start].to_ascii_lowercase());
+        let word = format!("{}{said}", chars[start].to_ascii_lowercase());
         let (ja, en) = self.tables.word(&word).unwrap_or_default();
         let (ja_from, en_from) = self.tables.prefix_counts(&word);
         let begins = (ja_from + en_from).saturating_sub(u64::from(ja) + u64::from(en));
-        if en >= ENGLISH_NOT_A_LABEL || !fin && marks == 0 && begins >= ENGLISH_MAY_FOLLOW {
+        if joined.is_none()
+            && (en >= ENGLISH_NOT_A_LABEL || !fin && marks == 0 && begins >= ENGLISH_MAY_FOLLOW)
+        {
             return spans;
         }
         spans.truncate(at);
         spans.push(Span {
             lang: Lang::En,
             start: span.start,
-            end: span.start + 1,
+            end: label,
         });
         spans.push(Span {
             lang: Lang::Ja,
-            start: span.start + 1,
+            start: label,
             end: chars.len(),
         });
         spans
@@ -933,6 +952,83 @@ impl MixedModel {
             }
         }
         out
+    }
+
+    fn letter_and_a_word(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+        if !typed.contains(|c: char| c.is_ascii_uppercase()) {
+            return spans;
+        }
+        let chars: Vec<char> = typed.chars().collect();
+        let mut out: Vec<Span> = Vec::with_capacity(spans.len() + 1);
+        for (i, &s) in spans.iter().enumerate() {
+            let goes_on = spans
+                .get(i + 1)
+                .is_some_and(|n| n.lang == Lang::En && n.start == s.end);
+            let word = &chars[s.start..s.end];
+            if s.lang != Lang::En
+                || goes_on
+                || s.start > 0
+                    && chars[s.start - 1].is_ascii_graphic()
+                    && out
+                        .last()
+                        .is_none_or(|p| p.lang != Lang::Ja || p.end != s.start)
+                || !self.is_a_letter_and_a_word(lexicon, word)
+            {
+                out.push(s);
+                continue;
+            }
+            let cut = s.start + 1;
+            out.push(Span { end: cut, ..s });
+            out.push(Span {
+                lang: Lang::Ja,
+                start: cut,
+                end: s.end,
+            });
+        }
+        let mut read: Vec<Span> = Vec::with_capacity(out.len());
+        for s in out {
+            match read.last_mut() {
+                Some(p) if p.lang == Lang::Ja && s.lang == Lang::Ja && p.end == s.start => {
+                    p.end = s.end;
+                }
+                _ => read.push(s),
+            }
+        }
+        read
+    }
+
+    fn is_a_letter_and_a_word(&self, lexicon: &Lexicon, word: &[char]) -> bool {
+        let [first, rest @ ..] = word else {
+            return false;
+        };
+        if !first.is_ascii_uppercase()
+            || rest.is_empty()
+            || !rest.iter().all(char::is_ascii_lowercase)
+        {
+            return false;
+        }
+        let whole: String = word.iter().map(|c| c.to_ascii_lowercase()).collect();
+        if self.names.contains_key(&whole) {
+            return false;
+        }
+        let seen = self.tables.word(&whole).map_or(0, |(ja, en)| ja + en);
+        let said = &whole[1..];
+        if *first == 'A' && AFTER_AN_A.contains(&said) || *first == 'O' && said == "gata" {
+            return seen < ENGLISH_NOT_A_LABEL;
+        }
+        let lower: Vec<char> = whole.chars().collect();
+        if seen > 0
+            || "AIUEO".contains(*first)
+            || whole_kana(&lower).is_some_and(|kana| !kana.starts_with(['ん', 'っ']))
+        {
+            return false;
+        }
+        whole_kana(rest).is_some_and(|kana| {
+            lexicon
+                .words(&kana, 1)
+                .first()
+                .is_some_and(|(_, cost)| *cost <= WORD_AFTER_A_LETTER)
+        })
     }
 
     fn kana_up_to_a_capital(
@@ -2937,8 +3033,14 @@ impl MixedModel {
             if span.start > 0 && matches!(chars[span.start - 1], '0'..='9' | '.') {
                 continue;
             }
+            let after_a_capital = k > 0
+                && spans[k - 1].end == span.start
+                && typed
+                    .chars()
+                    .nth(span.start - 1)
+                    .is_some_and(|c| c.is_ascii_uppercase());
             let word = &mut chars[span.start..span.end];
-            if word.iter().any(|c| c.is_ascii_uppercase()) {
+            if after_a_capital || word.iter().any(|c| c.is_ascii_uppercase()) {
                 continue;
             }
             let lower: String = word.iter().collect();
@@ -5612,6 +5714,56 @@ pub(crate) mod tests {
             ("RoPEno", "RoPEの"),
         ] {
             assert_eq!(cased(&m, typed, None), read, "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_a_particle_after_a_key_or_a_letter_joined_by_a_sign() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, read) in [
+            ("Win+Vde", "Win+Vで"),
+            ("Alt+Aha", "Alt+Aは"),
+            ("Ctrl+Shift+Two", "Ctrl+Shift+Tを"),
+            ("Shift+Enterde", "Shift+Enterで"),
+            ("I/Oga", "I/Oが"),
+            ("A/Bto", "A/Bと"),
+            ("Y/Nno", "Y/Nの"),
+            ("TCP/IPno", "TCP/IPの"),
+            ("C++de", "C++で"),
+            ("C++no", "C++の"),
+            ("Notepad++ha", "Notepad++は"),
+            ("VTuberno", "VTuberの"),
+        ] {
+            assert_eq!(cased(&m, typed, None), read, "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_a_japanese_word_after_a_capital() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let lexicon = Lexicon::from_table(
+            "言語\tげんご\t9.9\tnoun\n地\tち\t9.6\tnoun\nライン\tらいん\t10.1\tnoun\n\
+             枚\tまい\t9.7\tother\nさん\tさん\t7.1\tother\n型\tがた\t8.4\tnoun\n\
+             は\tは\t2.0\tpart\nの\tの\t2.0\tpart\nを\tを\t2.0\tpart\n\
+             で\tで\t2.0\tpart\n",
+        );
+        for (typed, read) in [
+            ("Rgengode", "Rげんごで"),
+            ("Pchi", "Pち"),
+            ("Vrainwo", "Vらいんを"),
+            ("Nmai", "Nまい"),
+            ("Asanha", "Aさんは"),
+            ("Ogatano", "Oがたの"),
+            ("Kritade", "Kritaで"),
+            ("Nvidiano", "Nvidiaの"),
+            ("Can", "Can"),
+            ("Mbappe", "Mbappe"),
+        ] {
+            let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), Some(&lexicon));
+            let (text, pending) = render_parts(&chars, &spans, true, &HashMap::new());
+            assert_eq!(text + &pending, read, "{typed}");
         }
     }
 
