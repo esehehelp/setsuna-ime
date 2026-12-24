@@ -115,6 +115,8 @@ pub const CHAR_WORDS: usize = 120;
 pub const CHAR_WORDS_AT: usize = 9;
 const MORE_WORDS_READING: usize = 3;
 const MORE_WORDS: usize = 60;
+const ONE_KANJI_READING: usize = 5;
+const ONE_KANJI: usize = 40;
 
 const MAGIC: &[u8; 8] = b"LEXICON1";
 const VERSION: usize = 3;
@@ -1147,23 +1149,28 @@ impl Lexicon {
     }
 
     pub fn more_words(&self, reading: &str) -> Vec<String> {
+        use crate::reading_align::is_kanji;
         let m = morae(reading);
-        if m == 0 || m > MORE_WORDS_READING || !reading.chars().all(is_kana) {
+        if m == 0 || m > ONE_KANJI_READING || !reading.chars().all(is_kana) {
             return Vec::new();
         }
         let words = self.words(reading, WORDS + CHAR_WORDS + MORE_WORDS);
         let Some(dearest) = words.first().map(|w| w.1 + WORD_MARGIN) else {
             return Vec::new();
         };
-        words
-            .into_iter()
+        let one = |w: &str| w.chars().nth(1).is_none();
+        let kanji = |w: &str| w.chars().next().is_some_and(is_kanji);
+        let alone = words
+            .iter()
+            .filter(|w| m > CHAR_READING && one(&w.0) && kanji(&w.0))
+            .take(ONE_KANJI);
+        let more = words
+            .iter()
             .skip(WORDS)
             .take_while(|w| w.1 <= dearest)
-            .map(|w| w.0)
-            .filter(|w| w.chars().next().is_some_and(crate::reading_align::is_kanji))
-            .filter(|w| w.chars().nth(1).is_some())
-            .take(MORE_WORDS)
-            .collect()
+            .filter(|w| m <= MORE_WORDS_READING && !one(&w.0) && kanji(&w.0))
+            .take(MORE_WORDS);
+        alone.chain(more).map(|w| w.0.clone()).collect()
     }
 
     /// Where each char of `text` (a run of kanji the engine placed as one,
@@ -2740,6 +2747,18 @@ mod tests {
         assert!(!lex.word_candidates("こう").iter().any(|w| w.0 == "請う"));
         assert!(lex.more_words("こうこう").is_empty());
         assert!(lex.more_words("い").is_empty());
+    }
+
+    #[test]
+    fn a_longer_reading_has_its_one_kanji_words_however_dear() {
+        let lex = Lexicon::from_table(
+            "違い\tちがい\t8.5\tnoun\n違\tちがい\t21.7\tsym\n稚貝\tちがい\t16.0\tnoun\n\
+             承\tうけたまわる\t21.7\tsym\n承る\tうけたまわる\t12.0\tverb\n",
+        );
+        assert!(!lex.word_candidates("ちがい").iter().any(|w| w.0 == "違"));
+        assert_eq!(lex.more_words("ちがい"), ["違"]);
+        assert!(lex.more_words("ちがいを").is_empty());
+        assert!(lex.more_words("うけたまわる").is_empty());
     }
 
     #[test]
