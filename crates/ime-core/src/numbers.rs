@@ -72,7 +72,47 @@ pub fn insert(reading: &str, candidates: Vec<String>, generated: Vec<String>) ->
         }
         return out;
     }
+    let said = kana_number(reading).is_some();
+    if let Some(top) = candidates.first().filter(|c| said && generated.contains(c)) {
+        let mut out = vec![top.clone()];
+        for c in generated.into_iter().chain(candidates) {
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        return out;
+    }
     crate::date_time::insert(reading, candidates, generated)
+}
+
+pub fn decimal(reading: &str) -> Option<String> {
+    let (whole, mut rest) = reading.split_once("てん")?;
+    let whole = match whole {
+        "れい" | "れー" | "ぜろ" => 0,
+        "し" | "く" | "よ" | "せん" | "まん" | "おく" | "ちょう" => return None,
+        _ => kana_value(whole)?,
+    };
+    let mut out = format!("{whole}.");
+    while !rest.is_empty() {
+        let (kana, digit) = [
+            ("れい", '0'),
+            ("ぜろ", '0'),
+            ("いち", '1'),
+            ("に", '2'),
+            ("さん", '3'),
+            ("よん", '4'),
+            ("ご", '5'),
+            ("ろく", '6'),
+            ("なな", '7'),
+            ("はち", '8'),
+            ("きゅう", '9'),
+        ]
+        .into_iter()
+        .find(|(kana, _)| rest.starts_with(kana))?;
+        out.push(digit);
+        rest = &rest[kana.len()..];
+    }
+    (!out.ends_with('.')).then_some(out)
 }
 
 /// The forms of a number typed in digits: its dates and its times, then
@@ -222,7 +262,7 @@ fn daiji(n: u64) -> String {
 }
 
 /// 1万2345, 3億
-fn man(n: u64) -> String {
+pub(crate) fn man(n: u64) -> String {
     let mut out = String::new();
     let mut rest = n;
     for (unit, name) in BIG {
@@ -1012,6 +1052,43 @@ mod tests {
         assert_eq!(kana_number("おく"), None);
         assert_eq!(kana_number("かさ"), None);
         assert!(has("じゅうに", "12") && has("じゅうに", "十二"));
+        let list = |reading: &str, given: &[&str]| {
+            let given = given.iter().map(|c| c.to_string()).collect();
+            insert(reading, given, candidates(reading)).join(" ")
+        };
+        assert_eq!(
+            list("せんきゅうひゃく", &["千九百", "先900", "せんきゅうひゃく"]),
+            "千九百 1900 1,900 先900 せんきゅうひゃく"
+        );
+        assert_eq!(
+            list("くじゅう", &["苦渋", "くじゅう", "九十"]),
+            "苦渋 くじゅう 90 九十"
+        );
+    }
+
+    #[test]
+    fn a_decimal_is_read_digit_by_digit() {
+        for (reading, number) in [
+            ("いってんご", "1.5"),
+            ("れいてんれいいち", "0.01"),
+            ("さんてんいちよん", "3.14"),
+            ("さんじゅうろくてんご", "36.5"),
+        ] {
+            assert_eq!(decimal(reading).as_deref(), Some(number), "{reading}");
+        }
+        for word in [
+            "てんご",
+            "ごてん",
+            "いってんし",
+            "ようてんに",
+            "ちょうてんに",
+            "まんてんご",
+            "くてんご",
+            "してんに",
+            "さんてんひゃく",
+        ] {
+            assert_eq!(decimal(word), None, "{word}");
+        }
     }
 
     #[test]

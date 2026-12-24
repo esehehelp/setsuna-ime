@@ -364,6 +364,56 @@ fn mended(reading: &str, text: &str) -> String {
     out
 }
 
+fn with_a_point(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let is_numeral = |c: &char| crate::postprocess::numeral(*c) || *c == '零';
+    let one = |c: char| match c {
+        '零' => Some(0),
+        c => crate::postprocess::digit_said(to_half(c)),
+    };
+    (1..chars.len())
+        .filter(|&i| chars[i] == '点')
+        .find_map(|i| {
+            let before = chars[..i].iter().rev().take_while(|c| is_numeral(c));
+            let start = i - before.count();
+            let whole: Vec<char> = chars[start..i]
+                .iter()
+                .map(|&c| if c == '零' { '〇' } else { to_half(c) })
+                .collect();
+            let digits: String = chars[i + 1..]
+                .iter()
+                .map_while(|&c| one(c))
+                .map(|d| d.to_string())
+                .collect();
+            let end = i + 1 + digits.len();
+            let ends = |c: &char| !matches!(c, '十' | '百' | '千' | '点');
+            if whole.is_empty() || digits.is_empty() || !chars.get(end).is_none_or(ends) {
+                return None;
+            }
+            let whole = crate::postprocess::number_said(&whole)?;
+            let [head, tail] = [&chars[..start], &chars[end..]].map(String::from_iter);
+            Some(format!("{head}{whole}.{digits}{tail}"))
+        })
+}
+
+fn with_points(reading: &str, list: Vec<String>, shown: impl Fn(String) -> String) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(list.len() + 1);
+    for (i, text) in list.into_iter().enumerate() {
+        let number = with_a_point(&text);
+        let stays = number.is_none() || i == 0 || !text.contains(is_digit);
+        out.extend(number.map(&shown));
+        out.extend(stays.then_some(text));
+    }
+    if let Some(number) = crate::numbers::decimal(reading) {
+        let is_a_word = reading.ends_with("てんに") || reading.starts_with("はってん");
+        let at = usize::from(is_a_word);
+        put(&mut out, at, shown(number));
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|text| seen.insert(text.clone()));
+    out
+}
+
 pub fn arrange(
     reading: &str,
     context: &str,
@@ -376,6 +426,15 @@ pub fn arrange(
         list = list.iter().map(|text| mended(reading, text)).collect();
         list.retain(|text| seen.insert(text.clone()));
     }
+    let mut measured = None;
+    if reading.contains("てん") {
+        list = with_points(reading, list, &shown);
+        measured = units().iter().find_map(|u| {
+            let number = crate::numbers::decimal(reading.strip_suffix(u.kana.as_str())?)?;
+            Some(format!("{number}{}", u.kana))
+        });
+    }
+    let reading = measured.as_deref().unwrap_or(reading);
     if let Some((word, signs)) = sum(reading) {
         let named = [reading.to_string(), word.replace("かける", "掛ける")];
         if list.first().is_none_or(|top| !named.contains(top)) {
@@ -479,6 +538,42 @@ mod tests {
         assert_eq!(list("3わり5ぶ", "", &["3割5部", "3割5分"]), ["3割5分"]);
         assert_eq!(list("4わりの2ぶ", "", &["4割の2部"]), ["4割の2部"]);
         assert_eq!(list("たす5", "", &["足す5"]), ["足す5"]);
+    }
+
+    #[test]
+    fn a_number_said_with_a_point_is_a_decimal() {
+        let all = |reading: &str, given: &[&str]| list(reading, "", given).join(" ");
+        assert_eq!(
+            all(
+                "いってんごばい",
+                &["1点5倍", "一点五倍", "一点5倍", "一転五倍"]
+            ),
+            "1.5倍 1点5倍 一点五倍 一転五倍"
+        );
+        assert_eq!(
+            all("さんてんよんまんにん", &["三点四万人", "3点4万人"]),
+            "3.4万人 三点四万人"
+        );
+        assert_eq!(all("れいてんごびょう", &["零点5秒"]), "0.5秒 0.5s 零点5秒");
+        assert_eq!(all("れいてんご", &["れ移転後"]), "0.5 れ移転後");
+        assert_eq!(all("はってんご", &["発展後"]), "発展後 8.5");
+        assert_eq!(
+            list("さんじゅうろくてんごど", "", &["3重6点五度"])[..3],
+            ["36.5度", "36.5℃", "36.5°"]
+        );
+        assert_eq!(
+            all("いってんに", &["一転に", "一点に"]),
+            "一転に 1.2 一点に"
+        );
+        for (reading, text) in [
+            ("いってんいってん", "1点1点"),
+            ("いってんごせんえん", "1点5千円"),
+            ("さんてんひゃくえん", "三点百円"),
+            ("このてんについて", "この点について"),
+            ("ひゃくてんごうかく", "100点合格"),
+        ] {
+            assert_eq!(all(reading, &[text]), text);
+        }
     }
 
     #[test]

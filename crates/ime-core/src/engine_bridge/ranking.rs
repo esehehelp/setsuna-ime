@@ -846,7 +846,9 @@ impl EngineBridge {
                 lex.is_a_drawn_out_word(kana)
             });
         }
-        arranged = crate::postprocess::other_numerals_second(arranged);
+        if !reading.contains("じゅうぶん") {
+            arranged = crate::postprocess::other_numerals_second(arranged);
+        }
         let (width, context) = (self.cfg.symbol_width, &self.ctx.context);
         let learning = self.learning.as_mut();
         arranged = crate::units::arrange(

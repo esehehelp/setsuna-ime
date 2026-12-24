@@ -1284,19 +1284,39 @@ enum Numerals {
     Kanji,
 }
 
-fn number_said(run: &[char]) -> Option<u64> {
+pub(crate) fn digit_said(c: char) -> Option<u32> {
+    match c {
+        '〇' => Some(0),
+        c => c.to_digit(10).or_else(|| {
+            "一二三四五六七八九"
+                .chars()
+                .position(|d| d == c)
+                .map(|i| i as u32 + 1)
+        }),
+    }
+}
+
+fn in_digits(text: &str) -> Option<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let runs = || chars.chunk_by(|&a, &b| numeral(a) == numeral(b));
+    if !runs().any(|run| run.len() > 2 && numeral(run[0]) && run[0] != '〇') {
+        return None;
+    }
+    let mut out = String::new();
+    for run in runs() {
+        if numeral(run[0]) {
+            out.push_str(&crate::numbers::man(number_said(run)?));
+        } else {
+            out.extend(run);
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn number_said(run: &[char]) -> Option<u64> {
     let (mut total, mut section, mut digits) = (0u64, 0u64, None::<u64>);
     for &c in run {
-        let digit = match c {
-            '〇' => Some(0),
-            c => c.to_digit(10).or_else(|| {
-                "一二三四五六七八九"
-                    .chars()
-                    .position(|d| d == c)
-                    .map(|i| i as u32 + 1)
-            }),
-        };
-        if let Some(d) = digit {
+        if let Some(d) = digit_said(c) {
             digits = Some(
                 digits
                     .unwrap_or(0)
@@ -1381,9 +1401,17 @@ pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
         .iter()
         .skip(1)
         .position(|c| numbers_said(c).is_some_and(|(other, same)| other != form && same == said));
-    if let Some(i) = other.filter(|&i| i > 0) {
-        let text = list.remove(i + 1);
-        list.insert(1, text);
+    match other {
+        Some(0) => {}
+        Some(i) => {
+            let text = list.remove(i + 1);
+            list.insert(1, text);
+        }
+        None if form == Numerals::Kanji => {
+            let digits = list.first().and_then(|top| in_digits(top));
+            list.splice(1..1, digits);
+        }
+        None => {}
     }
     list
 }
@@ -1783,6 +1811,14 @@ mod tests {
             "九時 9時 くじ クジ"
         );
         assert_eq!(order(&["１回", "一階", "一回"]), "１回 一回 一階");
+        assert_eq!(order(&["千二百円", "先200円"]), "千二百円 1200円 先200円");
+        assert_eq!(
+            order(&["三万五千人", "3マン"]),
+            "三万五千人 3万5000人 3マン"
+        );
+        for alone in ["十分", "三百人", "〇〇〇円", "千八百屋"] {
+            assert_eq!(order(&[alone, "他"]), format!("{alone} 他"));
+        }
         assert_eq!(
             order(&["1万2千円", "壱万円", "一万二千円"]),
             "1万2千円 一万二千円 壱万円"
