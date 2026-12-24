@@ -34,6 +34,8 @@ pub fn candidates(reading: &str) -> Vec<String> {
         out.extend(c);
     } else if reading.chars().all(|c| c.is_ascii_digit()) && !reading.is_empty() {
         out.extend(digit_forms(reading));
+    } else if let Some(c) = date_or_time(reading) {
+        out.extend(c);
     } else if let Some(n) = kana_number(reading) {
         out.push(n.to_string());
         if n >= 1000 {
@@ -307,9 +309,52 @@ fn times(d: &str) -> Vec<String> {
         return Vec::new();
     };
     if h <= 24 && m < 60 {
-        vec![format!("{h}:{b}"), format!("{h}時{m}分")]
+        let time = match m {
+            0 => format!("{h}時"),
+            m => format!("{h}時{m}分"),
+        };
+        vec![format!("{h}:{b}"), time]
     } else {
         Vec::new()
+    }
+}
+
+fn date_or_time(reading: &str) -> Option<Vec<String>> {
+    let half: String = reading.chars().map(crate::postprocess::to_half).collect();
+    let mark = half.chars().find(|c| !c.is_ascii_digit())?;
+    let parts: Vec<&str> = half.split(mark).collect();
+    let numbers: Vec<u32> = parts.iter().map_while(|p| p.parse().ok()).collect();
+    if numbers.len() != parts.len() {
+        return None;
+    }
+    let short = |i: usize| parts[i].len() <= 2;
+    match (mark, &numbers[..]) {
+        ('/', &[m, d]) if short(0) && short(1) && month_day(m, d) => {
+            Some(vec![format!("{m}月{d}日")])
+        }
+        ('/' | '-', &[y, m, d]) if parts[0].len() == 4 => {
+            chrono::NaiveDate::from_ymd_opt(y as i32, m, d)?;
+            let forms = [
+                format!("{y}年{m}月{d}日"),
+                format!("{y}/{m:02}/{d:02}"),
+                format!("{y}-{m:02}-{d:02}"),
+            ];
+            Some(forms.into_iter().filter(|form| *form != half).collect())
+        }
+        (':', &[h, m]) if h <= 24 && short(0) && parts[1].len() == 2 && m < 60 => {
+            let minutes = match m {
+                0 => String::new(),
+                m => format!("{m}分"),
+            };
+            let half_day = match h {
+                0..12 => format!("午前{h}時{minutes}"),
+                12..24 => format!("午後{}時{minutes}", h - 12),
+                _ => String::new(),
+            };
+            let forms = [format!("{h}時{minutes}"), half_day];
+            Some(forms.into_iter().filter(|form| !form.is_empty()).collect())
+        }
+        _ => None,
     }
 }
 
@@ -1035,7 +1080,7 @@ mod tests {
         assert!(!has("20261301", "2026/13/01"));
         // a number that is no date keeps its forms first, its times last
         assert_eq!(candidates("2025")[0], "2,025");
-        assert_eq!(candidates("1200").last().unwrap(), "12時0分");
+        assert_eq!(candidates("1200").last().unwrap(), "12時");
     }
 
     #[test]
@@ -1099,6 +1144,32 @@ mod tests {
         assert_eq!(candidates("れいわ7ねん"), ["2025年", "令和7年"]);
         assert_eq!(candidates("へいせいがんねん"), ["1989年", "平成元年"]);
         assert_eq!(candidates("しょうわろくじゅうよねん")[0], "1989年");
+    }
+
+    #[test]
+    fn a_date_or_a_time_with_its_marks_is_written_out() {
+        for (typed, forms) in [
+            ("12/25", &["12月25日"][..]),
+            ("９／５", &["9月5日"]),
+            ("9:30", &["9時30分", "午前9時30分"]),
+            ("15:00", &["15時", "午後3時"]),
+            ("2026/12/25", &["2026年12月25日", "2026-12-25"]),
+            ("2026-1-5", &["2026年1月5日", "2026/01/05", "2026-01-05"]),
+        ] {
+            assert_eq!(candidates(typed), forms, "{typed}");
+        }
+        for typed in [
+            "24/7",
+            "3/",
+            "/3",
+            "2026/13/1",
+            "9:3",
+            "25:00",
+            "1/2/3",
+            "03-1234-5678",
+        ] {
+            assert!(candidates(typed).is_empty(), "{typed}");
+        }
     }
 
     #[test]

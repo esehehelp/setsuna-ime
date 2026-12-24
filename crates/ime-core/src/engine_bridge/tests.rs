@@ -852,6 +852,24 @@ fn mixed_space_after_english_types_a_space() {
 }
 
 #[test]
+fn space_after_an_arrow_alone_lists_its_signs_and_enter_keeps_it() {
+    let (mut bridge, _mock) = mixed_bridge();
+    type_str(&mut bridge, "->");
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["->"]);
+    bridge.set_app_context(Some("です。"));
+    type_str(&mut bridge, "->");
+    let out = bridge.handle_space();
+    assert!(bridge.is_converting());
+    assert_eq!(preedit(&out.actions).as_deref(), Some("→"));
+    assert_eq!(commits(&bridge.handle_enter().actions), vec!["→"]);
+    bridge.set_app_context(Some("fn main() "));
+    type_str(&mut bridge, "->");
+    let out = bridge.handle_space();
+    assert!(!bridge.is_converting());
+    assert_eq!(preedit(&out.actions).as_deref(), Some("-> "));
+}
+
+#[test]
 fn mixed_space_twice_after_english_offers_it_with_a_space() {
     let (mut bridge, _mock) = mixed_bridge();
     type_str(&mut bridge, "hello");

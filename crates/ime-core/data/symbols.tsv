@@ -320,3 +320,56 @@
 1/4	after	¼
 3/4	after	¾
 ーー	after	― —
+->	first	→ ⇒
+<-	first	← ⇐
+=>	first	⇒ →
+<=	first	≦ ≤ ⇐
+>=	first	≧ ≥
+<->	first	↔ ⇔
+<=>	first	⇔ ↔
+＝＝	after	≡ ≒
+～＝	after	≒ ≈
+＜＜	after	《 ≪ «
+＞＞	after	》 ≫ »
+(c)	after	©
+(C)	after	©
+(r)	after	®
+(R)	after	®
+(tm)	after	™
+(TM)	after	™
+「」	after	『』 【】 〔〕 ［］ 〈〉 《》
+「	after	『 【 〔 ［ 〈 《
+」	after	』 】 〕 ］ 〉 》
+（）	after	【】 ［］ ｛｝ 〔〕 〈〉
+（	after	【 ［ ｛ 〔 〈
+）	after	】 ］ ｝ 〕 〉
+{}	after	｛｝
+{	after	｛
+}	after	｝
+・	after	／ … ‥
+。	after	．
+、	after	，
+！？	after	⁉
+？！	after	⁈
+！！	after	‼
+？？	after	⁇
+＋	after	±
+＝	after	≠ ≒ ≡
+～	after	〜
+％	after	‰
+ー	after	― － – —
+ーーー	after	――― ───
+＜	after	〈 ≦ ≪ ←
+＞	after	〉 ≧ ≫ →
+;	after	；
+'	after	’ ‘ ′ ＇
+"	after	” “ 〃 ＂
+_	after	＿
+^	after	＾ ↑
+*	after	＊ × ※ ★
+#	after	＃ ♯
+$	after	＄
+：）	after	😊 🙂
+：（	after	😢 🙁
+^^	after	(^^) (^_^) 😊
+|	after	｜

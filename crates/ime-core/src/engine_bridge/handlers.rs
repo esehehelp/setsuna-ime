@@ -620,6 +620,15 @@ impl EngineBridge {
             && self.comp.cached_prefix_reading == self.composing.live_reading()
     }
 
+    fn draws_a_sign(&self) -> bool {
+        let after = self.ctx.context.trim_end();
+        !after.ends_with(|c: char| c.is_ascii_graphic())
+            && self
+                .symbol_dict
+                .as_ref()
+                .is_some_and(|dict| dict.leads(&self.composing.full_reading()))
+    }
+
     fn starts_an_english_i(&self) -> bool {
         self.composing.ends_in_lone_i()
             && (self.composing.live_reading().chars().count() > 1
@@ -661,7 +670,9 @@ impl EngineBridge {
         // Mixed input: Space after an English word, or a lone `i` (`i
         // think`), types a space (`Hello world`); Space again, or after
         // Japanese, converts.
+        let sign = self.draws_a_sign();
         if space
+            && !sign
             && self.input_mode == super::InputMode::Hiragana
             && self.composing.is_mixed()
             && matches!(self.phase, Phase::Composing { .. })
@@ -676,7 +687,7 @@ impl EngineBridge {
         let mut previous_dates = Vec::new();
         if matches!(self.phase, Phase::Composing { .. }) {
             self.comp.alt = self.alt_for_space();
-            if !space {
+            if !space || sign {
                 // the top with a space after the English is Space's offer
                 if let Some(alt) = self.comp.alt.as_mut() {
                     alt.ends_english = false;
@@ -713,7 +724,8 @@ impl EngineBridge {
                 let dynamic = self.cfg.date_time_enabled && crate::date_time::is_reading(&reading)
                     // digits or a calculation: their forms need no model,
                     // so the list opens whole before the engine answers
-                    || self.cfg.numbers_enabled && crate::numbers::stands_alone(&reading);
+                    || self.cfg.numbers_enabled && crate::numbers::stands_alone(&reading)
+                    || sign;
                 // A prefix list is not a conversion of the frozen whole reading.
                 let candidates = if ready && dynamic {
                     let fresh = self

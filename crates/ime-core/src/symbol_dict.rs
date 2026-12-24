@@ -71,7 +71,7 @@ impl SymbolDict {
     pub fn builtin() -> Self {
         let map = TABLE
             .lines()
-            .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+            .filter(|l| !l.trim().is_empty() && (!l.starts_with('#') || l.starts_with("#\t")))
             .filter_map(|l| {
                 let mut f = l.split('\t');
                 let (reading, place, symbols) = (f.next()?, f.next()?, f.next()?);
@@ -135,6 +135,24 @@ impl SymbolDict {
         Ok(())
     }
 
+    fn entry(&self, reading: &str) -> Option<&Entry> {
+        self.map.get(reading).or_else(|| {
+            let half = |c: char| match c {
+                'ー' => '-',
+                c => crate::postprocess::to_half(c),
+            };
+            self.map.get(&reading.chars().map(half).collect::<String>())
+        })
+    }
+
+    pub fn leads(&self, reading: &str) -> bool {
+        reading.chars().all(|c| c.is_ascii_punctuation())
+            && self
+                .map
+                .get(reading)
+                .is_some_and(|e| e.place == Place::First)
+    }
+
     /// `candidates` (after `kana_candidates::arrange`) with the symbols
     /// `reading` names inserted, or unchanged when it names none.
     pub fn insert(&self, reading: &str, candidates: Vec<String>) -> Vec<String> {
@@ -143,7 +161,7 @@ impl SymbolDict {
                 .iter()
                 .find_map(|mark| self.map.get(reading.strip_suffix(mark)?))
         };
-        let (e, place) = match self.map.get(reading) {
+        let (e, place) = match self.entry(reading) {
             Some(e) => (e, e.place),
             None => match marked() {
                 Some(e) => (e, Place::First),
@@ -153,7 +171,7 @@ impl SymbolDict {
         let symbol_first = candidates.first().is_some_and(|c| e.has(c));
         let mut out: Vec<String> = candidates.into_iter().filter(|c| !e.has(c)).collect();
         let at = match place {
-            Place::First if symbol_first => 0,
+            Place::First if symbol_first || self.leads(reading) => 0,
             Place::First => out.len().min(1),
             Place::After => {
                 // right after the kana forms, which `arrange` put 3rd / 4th (or
@@ -278,6 +296,24 @@ mod tests {
         }
         let c = v(&["記号", "マーク"]);
         assert_eq!(builtin().insert("まーく", c.clone()), c);
+    }
+
+    #[test]
+    fn signs_typed_as_they_are_have_the_sign_they_draw() {
+        let dict = builtin();
+        for (typed, sign) in [("->", "→"), ("=>", "⇒"), (">=", "≧"), ("<=>", "⇔")] {
+            assert!(dict.leads(typed), "{typed}");
+            assert_eq!(dict.insert(typed, v(&[typed]))[0], sign, "{typed}");
+        }
+        for (typed, sign) in [("(c)", "©"), ("#", "＃"), ("「", "『"), ("ー", "―")] {
+            assert!(!dict.leads(typed), "{typed}");
+            let got = dict.insert(typed, v(&[typed]));
+            assert_eq!(got[..2], v(&[typed, sign])[..], "{typed}");
+        }
+        assert!(!dict.leads("やじるし") && !dict.leads("a->b"));
+        assert_eq!(dict.insert("（c）", v(&["(c)", "（c）"]))[2], "©");
+        assert_eq!(dict.insert("<-＞", v(&["<->"]))[1], "↔");
+        assert_eq!(dict.insert("ー＞", v(&["ー＞"]))[1], "→");
     }
 
     #[test]
