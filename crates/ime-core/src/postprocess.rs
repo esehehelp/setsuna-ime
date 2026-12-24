@@ -933,6 +933,47 @@ pub fn drawn_out_in_hiragana(
     candidates
 }
 
+pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let half = |c: char| to_half(c).to_ascii_lowercase();
+    let typed: String = reading.chars().map(half).collect();
+    let Some(top) = candidates.first().filter(|_| typed.contains('か')) else {
+        return candidates;
+    };
+    let mut said: Vec<char> = top.chars().collect();
+    let no_digit = |c: &&char| !half(**c).is_ascii_digit();
+    for i in 1..said.len() {
+        let (before, word, after) = (&said[..i], said[i], &said[i + 1..]);
+        let left = half(before[i - 1]);
+        if !(crate::reading_align::is_kanji(word) || word == 'カ') || !left.is_ascii_alphanumeric()
+        {
+            continue;
+        }
+        let day = word == '日';
+        let counted = before.iter().rev().find(no_digit);
+        let model =
+            left.is_ascii_digit() && counted.is_some_and(|&c| half(c).is_ascii_alphabetic());
+        let right = after.first().map(|&c| half(c));
+        let or = match right.filter(char::is_ascii_alphanumeric) {
+            Some(right) if typed.contains(&format!("{left}か{right}")) => {
+                let next = after.iter().find(no_digit);
+                let particle = next.is_none_or(|c| "でをにがはのともか、。？?".contains(*c));
+                !day || model || right.is_ascii_alphabetic() || particle && counted != Some(&'月')
+            }
+            Some(_) => false,
+            None => day && model && typed.contains(&format!("{left}か")),
+        };
+        if or {
+            said[i] = 'か';
+        }
+    }
+    let said: String = said.into_iter().collect();
+    if said != *top {
+        candidates.retain(|c| *c != said);
+        candidates.insert(0, said);
+    }
+    candidates
+}
+
 pub fn counters_after_digits(reading: &str, context: &str, candidates: Vec<String>) -> Vec<String> {
     let digit = |c: Option<char>| c.is_some_and(|c| to_half(c).is_ascii_digit());
     let counted = |text: &str, i: usize| {
@@ -2707,6 +2748,35 @@ mod tests {
         ] {
             assert_eq!(first(reading, context, top), top);
         }
+    }
+
+    #[test]
+    fn a_ka_between_two_values_is_or() {
+        let first = |reading: &str, top: &str| {
+            super::or_between_values(reading, vec![top.to_string()])[0].clone()
+        };
+        for (reading, top, want) in [
+            ("1か2", "1課2", "1か2"),
+            ("3か4", "3日4", "3か4"),
+            ("3か4で", "3日4で", "3か4で"),
+            ("A4かA3", "A4日A3", "A4かA3"),
+            ("A4か", "A4日", "A4か"),
+            ("USBかHDMI", "USB化HDMI", "USBかHDMI"),
+            ("USBか", "USB化", "USB化"),
+            ("3Dか", "3D化", "3D化"),
+            ("2か", "2日", "2日"),
+            ("2か3じ", "2日3時", "2日3時"),
+            ("12がつ3か4", "12月3日4", "12月3日4"),
+            ("2かかん", "2日間", "2日間"),
+            ("1だい2かい", "1台2回", "1台2回"),
+        ] {
+            assert_eq!(first(reading, top), want, "{reading}");
+        }
+        let list = ["1課2", "1か2", "1カ2"].map(str::to_string).to_vec();
+        assert_eq!(
+            super::or_between_values("1か2", list),
+            ["1か2", "1課2", "1カ2"]
+        );
     }
 
     #[test]
