@@ -6539,6 +6539,46 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
 }
 
 #[test]
+fn a_kana_typed_three_times_is_not_shortened() {
+    use super::ranking::repeats_as_typed;
+    let read = |typed: &str, fixed: &str, list: &[&str]| {
+        let mut result = EngineResult {
+            reading: typed.into(),
+            corrected_reading: Some(fixed.into()),
+            candidates: list.iter().map(|c| c.to_string()).collect(),
+            scores: (0..list.len()).map(|i| -(i as f32)).collect(),
+            ..Default::default()
+        };
+        repeats_as_typed(&mut result);
+        assert_eq!(result.scores.len(), result.candidates.len());
+        (result.candidates, result.corrected_reading.is_some())
+    };
+    let list = |cands: &[&str]| cands.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        read("がががが", "がが", &["がが", "ガガガガ", "がががが"]),
+        (list(&["ガガガガ", "がががが"]), false)
+    );
+    assert_eq!(
+        read("がががが", "がが", &["がが"]),
+        (list(&["がががが"]), false)
+    );
+    assert_eq!(
+        read("やったあああ", "やったあ", &["やったあ", "やったあああ"]),
+        (list(&["やったあああ"]), false)
+    );
+    for (typed, fixed) in [
+        ("おおおきい", "おおさか"),
+        ("ででも", "でも"),
+        ("かんじ", "かんし"),
+    ] {
+        assert_eq!(
+            read(typed, fixed, &[fixed, typed]),
+            (list(&[fixed, typed]), true)
+        );
+    }
+}
+
+#[test]
 fn a_long_mark_typed_once_is_no_slip() {
     use super::ranking::is_worth_correcting;
     for (typed, fixed, slip) in [

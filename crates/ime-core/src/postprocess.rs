@@ -370,6 +370,20 @@ fn digit_runs(s: &str) -> Vec<String> {
 }
 
 /// A kanji numeral of a number below 万: a digit, 十, 百 or 千.
+fn places_and_tens(chars: &[char]) -> bool {
+    chars.iter().enumerate().any(|(i, &c)| {
+        let figures = || chars[..i].iter().rev().take_while(|&&f| is_kanji_figure(f));
+        "十百千".contains(c) && figures().any(|&f| f == '〇') && figures().any(|&f| f != '〇')
+    })
+}
+
+fn is_kanji_figure(c: char) -> bool {
+    matches!(
+        c,
+        '〇' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九'
+    )
+}
+
 fn is_kanji_numeral(c: char) -> bool {
     matches!(
         c,
@@ -402,6 +416,11 @@ fn breaks_a_number(candidate: &str, zero_read: bool) -> bool {
         (w[0].is_ascii_digit() && is_kanji_numeral(w[1]) && w[1] != '千')
             || (is_kanji_numeral(w[0]) && w[1].is_ascii_digit())
     });
+    let mixed = mixed
+        || places_and_tens(&chars)
+        || chars.windows(3).enumerate().any(|(i, w)| {
+            numeral(w[0]) && w[1] == '重' && numeral(w[2]) && chars.get(i + 3) != Some(&'重')
+        });
     // a run of digits that starts with 0 (not a decimal's digits)
     let zero = !zero_read
         && chars.iter().enumerate().any(|(i, &c)| {
@@ -1020,8 +1039,28 @@ fn number_for_kana(better: &[char], candidate: &[char]) -> bool {
         && !rest.first().is_some_and(|&c| COUNTERS.contains(c))
 }
 
+fn zero_said(reading: &[char]) -> bool {
+    [['ぜ', 'ろ'], ['れ', 'い'], ['ま', 'る']]
+        .iter()
+        .any(|zero| reading.windows(2).any(|w| w == zero))
+}
+
+fn figures_for_places(s: &mut [char]) {
+    for run in s.chunk_by_mut(|&a, &b| is_kanji_figure(a) && is_kanji_figure(b)) {
+        if run.contains(&'〇') && run.iter().any(|&c| c != '〇') {
+            for c in run {
+                let at = "〇一二三四五六七八九".chars().position(|k| k == *c);
+                *c = at.map_or(*c, |n| char::from(b'0' + n as u8));
+            }
+        }
+    }
+}
+
 fn misreads_digits(candidate: &str, reading: &[char], typed: bool) -> bool {
-    let s: Vec<char> = candidate.chars().map(to_half).collect();
+    let mut s: Vec<char> = candidate.chars().map(to_half).collect();
+    if !typed && !zero_said(reading) {
+        figures_for_places(&mut s);
+    }
     if particle_after_count(&s, reading) {
         return true;
     }
@@ -2377,6 +2416,59 @@ mod tests {
             misread("じゃっかんじゅうさんさい", &["若干13歳", "若干103歳"]),
             ["若干13歳"]
         );
+    }
+
+    #[test]
+    fn kanji_figures_that_are_another_number_are_dropped() {
+        assert_eq!(
+            misread(
+                "ひゃくごえん",
+                &["百五円", "105円", "一〇〇五円", "一〇五円"]
+            ),
+            ["百五円", "105円", "一〇五円"]
+        );
+        assert_eq!(
+            misread("ななじゅうごめーとる", &["75メートル", "七〇五メートル"]),
+            ["75メートル"]
+        );
+        for (reading, kept) in [
+            ("にせんにじゅうろくねん", "二〇二六年"),
+            ("はつか", "二〇日"),
+            ("まるまるさん", "〇〇さん"),
+            ("いちまるいち", "一〇一"),
+            ("100えん", "一〇〇円"),
+            ("じゅうまんえん", "一〇万円"),
+        ] {
+            assert_eq!(misread(reading, &[kept]), [kept]);
+        }
+    }
+
+    #[test]
+    fn ten_is_no_layer_between_two_numerals() {
+        assert_eq!(
+            numbers(
+                "ななじゅうごめーとる",
+                &[
+                    "75メートル",
+                    "7重5メートル",
+                    "7重五メートル",
+                    "七重五メートル"
+                ]
+            ),
+            ["75メートル"]
+        );
+        assert_eq!(
+            numbers("にひゃくごじゅうえん", &["二百五十円", "二〇〇五十円"]),
+            ["二百五十円"]
+        );
+        for (reading, kept) in [
+            ("にじゅうさんじゅう", "二重三重"),
+            ("にじゅうそう", "二重窓"),
+            ("まるまるひゃっかてん", "〇〇百貨店"),
+            ("せんきゅうひゃくきゅうじゅうねん", "一九九〇年"),
+        ] {
+            assert_eq!(numbers(reading, &[kept]), [kept]);
+        }
     }
 
     #[test]

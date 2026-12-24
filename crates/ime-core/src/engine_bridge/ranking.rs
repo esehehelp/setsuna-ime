@@ -428,19 +428,60 @@ fn drop_far_below_top(result: &mut EngineResult) {
         .enumerate()
         .map(|(i, &s)| i == 0 || s >= top - NO_LEXICON_MARGIN)
         .collect();
-    let mut k = keep.iter();
-    result.candidates.retain(|_| *k.next().unwrap());
-    let mut k = keep.iter();
-    result.scores.retain(|_| *k.next().unwrap());
-    if result.reading_pos.len() == n {
-        let mut k = keep.iter();
-        result.reading_pos.retain(|_| *k.next().unwrap());
+    keep_only(result, &keep);
+}
+
+fn keep_only(result: &mut EngineResult, keep: &[bool]) {
+    fn retain<T>(list: &mut Vec<T>, keep: &[bool]) {
+        if list.len() == keep.len() {
+            let mut k = keep.iter();
+            list.retain(|_| *k.next().unwrap());
+        }
     }
+    retain(&mut result.scores, keep);
+    retain(&mut result.reading_pos, keep);
+    retain(&mut result.candidates, keep);
 }
 
 fn long_marks(reading: &str) -> usize {
     let marks = reading.split(|c| c != 'ー').filter(|run| !run.is_empty());
     marks.count()
+}
+
+fn shortens_a_repeat(reading: &str, fixed: &str) -> bool {
+    let chars: Vec<char> = reading.chars().collect();
+    let once = |text: &str| {
+        let mut kana: Vec<char> = text.chars().collect();
+        kana.dedup();
+        kana
+    };
+    fixed.chars().count() < chars.len()
+        && chars.windows(3).any(|w| w[0] == w[1] && w[1] == w[2])
+        && once(reading) == once(fixed)
+}
+
+pub(super) fn repeats_as_typed(result: &mut EngineResult) {
+    let shortened = result
+        .corrected_reading
+        .as_deref()
+        .is_some_and(|fixed| shortens_a_repeat(&result.reading, fixed));
+    if !shortened {
+        return;
+    }
+    result.corrected_reading = None;
+    let reading: Vec<char> = result.reading.chars().collect();
+    let typed: Vec<bool> = result
+        .candidates
+        .iter()
+        .map(|c| crate::reading_align::spells_out(c, &reading))
+        .collect();
+    let top = result.scores.first().copied();
+    keep_only(result, &typed);
+    if result.candidates.is_empty() {
+        result.candidates.push(result.reading.clone());
+        result.scores = top.into_iter().collect();
+        result.reading_pos.clear();
+    }
 }
 
 pub(super) fn is_worth_correcting(
@@ -500,6 +541,7 @@ impl EngineBridge {
     }
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
+        repeats_as_typed(result);
         let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
         let worth = is_worth_correcting(lexicon, result);
         if !worth {
