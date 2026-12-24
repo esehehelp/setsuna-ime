@@ -29,6 +29,8 @@ const TABLE: &str = include_str!("../data/symbols.tsv");
 /// go at the end of the list.
 const FILE_INLINE: usize = 4;
 
+const MARKS: &[&str] = &["まーく", "のまーく", "きごう", "のきごう"];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     First,
@@ -136,12 +138,21 @@ impl SymbolDict {
     /// `candidates` (after `kana_candidates::arrange`) with the symbols
     /// `reading` names inserted, or unchanged when it names none.
     pub fn insert(&self, reading: &str, candidates: Vec<String>) -> Vec<String> {
-        let Some(e) = self.map.get(reading) else {
-            return candidates;
+        let marked = || {
+            MARKS
+                .iter()
+                .find_map(|mark| self.map.get(reading.strip_suffix(mark)?))
+        };
+        let (e, place) = match self.map.get(reading) {
+            Some(e) => (e, e.place),
+            None => match marked() {
+                Some(e) => (e, Place::First),
+                None => return candidates,
+            },
         };
         let symbol_first = candidates.first().is_some_and(|c| e.has(c));
         let mut out: Vec<String> = candidates.into_iter().filter(|c| !e.has(c)).collect();
-        let at = match e.place {
+        let at = match place {
             Place::First if symbol_first => 0,
             Place::First => out.len().min(1),
             Place::After => {
@@ -249,6 +260,24 @@ mod tests {
         assert_eq!(got, v(&["アルファ", "或ファ", "あるふぁ", "α", "Α"]));
         let got = builtin().insert("しぐま", v(&["シグマ", "仕熊", "しぐま"]));
         assert_eq!(&got[3..], &v(&["σ", "Σ", "ς"])[..]);
+    }
+
+    #[test]
+    fn the_mark_or_the_sign_of_a_thing_is_its_symbol() {
+        for (reading, word, symbol) in [
+            ("ほしまーく", "星マーク", "☆"),
+            ("えんのまーく", "円のマーク", "￥"),
+            ("しぐまきごう", "シグマ記号", "σ"),
+            ("まるいち", "丸一", "①"),
+            ("まる3", "丸3", "③"),
+            ("だいなりいこーる", "大なりイコール", "≧"),
+            ("かっこわらい", "カッコ笑い", "（笑）"),
+        ] {
+            let got = builtin().insert(reading, v(&[word, reading]));
+            assert_eq!(got[..2], v(&[word, symbol])[..], "{reading}");
+        }
+        let c = v(&["記号", "マーク"]);
+        assert_eq!(builtin().insert("まーく", c.clone()), c);
     }
 
     #[test]

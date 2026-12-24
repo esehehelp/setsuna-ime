@@ -52,17 +52,17 @@
 かける	after	×
 わる	after	÷
 いこーる	after	＝ ≒ ≠
-ぷらす	after	＋
+ぷらす	after	＋ +
 まいなす	after	－ ±
-ぱーせんと	after	％
-あっと	after	＠
-あんど	after	＆
-しゃーぷ	after	＃ ♯
+ぱーせんと	after	％ %
+あっと	after	＠ @
+あんど	after	＆ &
+しゃーぷ	after	＃ # ♯
 から	after	～ 〜
 てん	after	、 ・ …
 てんてん	after	… ‥
-えん	after	￥
-どる	after	＄
+えん	after	￥ ¥
+どる	after	＄ $
 ゆーろ	after	€
 ぽんど	after	£
 ど	after	° ℃
@@ -102,3 +102,221 @@
 ぷさい	after	ψ Ψ
 ぷしー	after	ψ Ψ
 おめが	after	ω Ω
+まるばつ	first	○× ○ ×
+ばってん	first	× ✕
+くろまる	first	●
+しろまる	first	○
+にじゅうまる	first	◎
+くろほし	first	★
+しろほし	first	☆
+くろさんかく	first	▲
+しろさんかく	first	△
+ぎゃくさんかく	first	▽ ▼
+くろしかく	first	■
+しろしかく	first	□
+ひしがた	after	◇ ◆
+だいや	after	◆ ◇ ♦
+すぺーど	after	♠ ♤
+くらぶ	after	♣ ♧
+とらんぷ	after	♠ ♥ ♦ ♣
+すみかっこ	first	【】 【 】
+だいかっこ	first	［］ [] ［ ］
+ちゅうかっこ	first	｛｝ {} ｛ ｝
+しょうかっこ	first	（） () （ ）
+かっこわらい	first	（笑） (笑)
+かっこわら	first	（笑） (笑)
+かっこなき	first	（泣） (泣)
+かっこあせ	first	（汗） (汗)
+かっこばく	first	（爆） (爆)
+かっこかぶ	first	（株） ㈱
+かっこゆう	first	（有） ㈲
+わら	after	（笑） (笑)
+わらい	after	（笑） (笑)
+かぶ	after	㈱
+まるひ	first	㊙
+りょうやじるし	first	↔ ⇔
+じょうげやじるし	first	↕
+にじゅうやじるし	first	⇒ ⇐ ⇔
+ななめやじるし	first	↗ ↘ ↖ ↙
+ふとやじるし	first	➡ ⬅ ⬆ ⬇
+しろやじるし	first	⇨ ⇦ ⇧ ⇩
+みぎ	after	→
+ひだり	after	←
+うえ	after	↑
+した	after	↓
+ならば	after	⇒
+どうち	after	⇔ ≡
+ちるだ	first	～ ~
+なみせん	after	〜 ～
+なみ	after	〜 ～
+はいふん	first	- ‐
+だっしゅ	after	― — –
+ぼうせん	after	― ─
+よこせん	after	─ ―
+たてせん	after	│ ｜
+たてぼう	first	｜ |
+ぱいぷ	after	｜ |
+しゃせん	after	／ ＼
+けいせん	after	─ │ ┌ ┐ └ ┘ ├ ┤ ┬ ┴ ┼
+あんだーばー	first	＿ _
+あんだーすこあ	first	＿ _
+あすたりすく	first	＊ * ※
+あんぱさんど	first	＆ &
+こんま	after	， ,
+ぴりおど	after	． .
+くてん	after	。
+とうてん	after	、
+なかぽち	first	・
+なかぽつ	first	・
+さんてんりーだ	first	…
+さんてん	after	…
+びっくりまーく	first	！ !
+かんたんふ	first	！ !
+はてなまーく	first	？ ?
+ぎもんふ	first	？ ?
+はてな	after	？ ?
+くえすちょん	after	？ ?
+いんようふ	first	“” ‘’ " '
+だぶるくおーと	first	” " “
+だぶるくぉーと	first	” " “
+しんぐるくおーと	first	’ ' ‘
+しんぐるくぉーと	first	’ ' ‘
+ばっくくおーと	first	`
+くりかえし	after	々 ゝ ゞ 〃
+おどりじ	first	々 ゝ ゞ 〃
+のま	after	々
+のまてん	first	〃
+こめ	after	※
+せっし	after	℃
+かし	after	℉
+どしー	first	℃
+どえふ	first	℉
+ぱーみる	first	‰
+せんと	after	¢
+うぉん	after	₩
+へいほうめーとる	after	㎡ m²
+りっぽうめーとる	after	㎥ m³
+へいべい	after	㎡
+りゅうべい	after	㎥
+へいほう	after	²
+りっぽう	after	³
+にじょう	after	²
+さんじょう	after	³
+にのじょう	first	²
+さんのじょう	first	³
+まいくろ	after	μ
+おんぐすとろーむ	first	Å
+にぶんのいち	after	½ 1/2
+さんぶんのいち	after	⅓ 1/3
+さんぶんのに	after	⅔ 2/3
+よんぶんのいち	after	¼ 1/4
+よんぶんのさん	after	¾ 3/4
+ろーますうじ	after	Ⅰ Ⅱ Ⅲ Ⅳ Ⅴ Ⅵ Ⅶ Ⅷ Ⅸ Ⅹ
+なんばー	after	№ No.
+だいなりいこーる	first	≧ ≥
+しょうなりいこーる	first	≦ ≤
+ほぼひとしい	first	≒ ≈ ≃
+ひとしくない	first	≠
+にあいこーる	first	≒ ≈
+いじょう	after	≧
+いか	after	≦
+きんじ	after	≒ ≈
+たす	after	＋ +
+ひく	after	－ −
+るーと	after	√
+へいほうこん	after	√
+せきぶん	after	∫ ∬
+へんびぶん	after	∂
+なぶら	first	∇
+さめーしょん	first	Σ ∑
+そうわ	after	Σ ∑
+ゆえに	after	∴
+なぜなら	after	∵
+なぜならば	after	∵
+かくど	after	∠ °
+すいちょく	after	⊥
+へいこう	after	∥
+ごうどう	after	≡
+そうじ	after	∽
+しゅうごう	after	∈ ∋ ⊂ ⊃ ∪ ∩ ∅
+ぞくする	after	∈
+くうしゅうごう	first	∅
+かつ	after	∧
+または	after	∨
+ひてい	after	¬
+すべての	after	∀
+そんざいする	after	∃
+せくしょん	after	§
+だがー	first	† ‡
+おんせん	after	♨
+ゆうびんばんごう	after	〒
+でんわばんごう	after	℡
+こぴーらいと	after	©
+ちょさくけん	after	©
+とうろくしょうひょう	after	®
+とれーどまーく	after	™
+ちぇっくまーく	first	✓ ✔ ☑
+ちぇっく	after	✓ ✔
+おす	after	♂
+めす	after	♀
+だんせい	after	♂
+じょせい	after	♀
+せいべつ	after	♂ ♀
+まるいち	first	①
+まる1	first	①
+まるに	after	②
+まる2	first	②
+まるさん	first	③
+まる3	first	③
+まるよん	first	④
+まる4	first	④
+まるご	after	⑤
+まる5	first	⑤
+まるろく	first	⑥
+まる6	first	⑥
+まるなな	first	⑦
+まる7	first	⑦
+まるはち	first	⑧
+まる8	first	⑧
+まるきゅう	first	⑨
+まる9	first	⑨
+まるじゅう	first	⑩
+まる10	first	⑩
+まるじゅういち	first	⑪
+まる11	first	⑪
+まるじゅうに	first	⑫
+まる12	first	⑫
+まるじゅうさん	first	⑬
+まる13	first	⑬
+まるじゅうよん	first	⑭
+まる14	first	⑭
+まるじゅうご	first	⑮
+まる15	first	⑮
+まるじゅうろく	first	⑯
+まる16	first	⑯
+まるじゅうなな	first	⑰
+まる17	first	⑰
+まるじゅうはち	first	⑱
+まる18	first	⑱
+まるじゅうきゅう	first	⑲
+まる19	first	⑲
+まるにじゅう	first	⑳
+まる20	first	⑳
+まるし	after	④
+まるしち	first	⑦
+まるく	after	⑨
+まるぜろ	first	⓪
+まる0	first	⓪
+ちゅういまーく	first	⚠
+・・・	first	…
+。。。	first	…
+、、、	first	…
+...	after	…
+＋ー	after	±
+！＝	after	≠
+1/2	after	½
+1/3	after	⅓
+2/3	after	⅔
+1/4	after	¼
+3/4	after	¾
+ーー	after	― —

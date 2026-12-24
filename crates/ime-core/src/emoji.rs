@@ -15,6 +15,19 @@ const WORDS_BEFORE: usize = 7;
 
 const EMOJI_BEFORE_KAOMOJI: usize = 9;
 
+const KAOMOJI_INLINE: usize = 2;
+
+const COMMON: &str = "\
+    ⭐️ 🌟 ✨️ 🌙 🌕️ ☀️ ☁️ 🌤️ ☔️ 🌧️ ⛄️ ❄️ ⚡️ 🌈 🌊 🔥 💧 💦 🌸 🌹 🌻 🌷 🌺 💐 🍀 🐱 🐈️ 🐶 🐕️ 🐰 🐻 🐼 🐵 🐴 🐦️ 🐤 \
+    🍎 🍊 🍇 🍓 🍌 🍑 🍅 🥕 🍆 🍉 🍙 🍚 🍞 🍣 🍕 🍔 🍰 🎂 🍺 🍻 ☕️ 🍵 🍷 🍶 \
+    🚗 🚙 🚌 🚃 🚄 🚲️ ✈️ 🚀 🏠️ 🏢 🏫 🏥 ⏰️ ⌚️ ⏳️ 📱 💻️ 📷️ 📞 ☎️ ✉️ 📧 📚️ 📖 📝 💴 🎁 🎉 🎊 🎄 🎅 🎵 🎶 🎤 🎸 🎹 ⚽️ ⚾️ 🏀 🎾 🏃 🚶 \
+    ❤️ 💕 💖 💗 💔 💙 💚 💛 🧡 💜 🖤 🤍 ➡️ ⬅️ ⬆️ ⬇️ ✅️ ☑️ ⭕️ ❌️ ❗️ ❓️ ‼️ ⁉️ ⚠️ 💯 💡 💢 💤 \
+    ✋️ 👍️ 👎️ 👌 ✌️ ✊️ 👊 👏 🙏 👋 🙌 💪 👉️ 👈️ 👆️ 👇️ 🤝 🙇 🙆 🙅 👀";
+
+const FACES: &str = "😊 😭 😢 😂 🤣 😍 🥰 😀 😄 😁 😆 😅 😉 😋 😎 🤔 🥺 😡 😠 😱 😲 😳 😴 😪 🥱 😘 😜 😇 😏 😔 😞 😓 😰 😨 💀 👻 🤖";
+
+const IN_ORDER: &[&str] = &["えと", "じゅうにし", "せいざ"];
+
 const ALSO: &[(&str, &[&str])] = &[
     ("わらい", &["にこにこ"]),
     ("わら", &["にこにこ"]),
@@ -57,6 +70,78 @@ const ALSO: &[(&str, &[&str])] = &[
     ("ぎもん", &["はてな"]),
     ("おけ", &["おっけー"]),
     ("おわった", &["おわた"]),
+    ("がんばる", &["ちからこぶ"]),
+    ("がんばれ", &["ちからこぶ"]),
+    ("がんばろう", &["ちからこぶ"]),
+    ("ふぁいと", &["ちからこぶ"]),
+    ("すき", &["はーと"]),
+    ("だいすき", &["はーと"]),
+    ("らぶらぶ", &["はーと"]),
+    ("ちゅー", &["ちゅっ"]),
+    ("きす", &["ちゅっ"]),
+    ("はずかしい", &["てれ"]),
+    ("いらいら", &["むか", "ぷんぷん"]),
+    ("むかつく", &["むか", "ぷんぷん"]),
+    ("しくしく", &["なく"]),
+    ("えーん", &["なく"]),
+    ("たのしい", &["わーい"]),
+    ("てへぺろ", &["てへ", "ぺろっ", "ぺろ"]),
+    ("てへっ", &["てへ"]),
+    ("ぐっじょぶ", &["ぐっど", "いいね"]),
+    ("ちら", &["ちらっ"]),
+    ("にや", &["にやり", "にやにや"]),
+    ("ふふ", &["ふふふ", "うふふ"]),
+    ("すやすや", &["すやぁ", "ねる"]),
+    ("ぱくぱく", &["もぐもぐ"]),
+    ("じゃあね", &["ばいばい"]),
+    ("ばいばーい", &["ばいばい"]),
+    ("おやすー", &["おやすみ"]),
+    ("おめ", &["おめでとう"]),
+    ("おめでと", &["おめでとう"]),
+    ("あけおめ", &["おめでとう"]),
+    ("ことよろ", &["よろしく"]),
+    ("えええ", &["えー", "びっくり"]),
+    ("がくがく", &["がくぶる"]),
+    ("ぶるぶる", &["がくぶる"]),
+    ("ぎゃー", &["きゃー"]),
+    ("ぽかん", &["ぽかーん"]),
+    ("じー", &["じとー"]),
+    ("じーっ", &["じとー"]),
+    ("むー", &["むっ"]),
+    ("ぶーぶー", &["ぶー"]),
+    ("やだ", &["やだやだ"]),
+    ("いやだ", &["やだやだ"]),
+    ("わからん", &["わからない"]),
+    ("しらん", &["しらない"]),
+    ("あわあわ", &["あせ"]),
+    ("あたふた", &["あせ"]),
+    ("つらい", &["しくしく", "なく"]),
+    ("つら", &["しくしく", "なく"]),
+    ("しんどい", &["つかれた"]),
+    ("おつです", &["ぺこり"]),
+    ("おつかれさまです", &["ぺこり"]),
+    ("がんばって", &["ちからこぶ"]),
+    ("がんばった", &["ちからこぶ"]),
+    ("がんばります", &["ちからこぶ"]),
+    ("ありがと", &["ありがとう"]),
+    ("さんくす", &["ありがとう"]),
+    ("あざす", &["ありがとう"]),
+    ("ごめんね", &["ごめん"]),
+    ("ぱちぱちぱち", &["ぱちぱち"]),
+    ("わーいわーい", &["わーい"]),
+    ("いえーい", &["いえい", "ぴーす"]),
+    ("いぇーい", &["いえい", "ぴーす"]),
+    ("よっしゃ", &["よし"]),
+    ("よっしゃー", &["よし"]),
+    ("ひらめいた", &["ぴこーん"]),
+    ("はー", &["はぁ"]),
+    ("はあ", &["はぁ"]),
+    ("ふう", &["ふぅ"]),
+    ("おどる", &["だんす"]),
+    ("ぎゅー", &["はぐ"]),
+    ("ぎゅっ", &["はぐ"]),
+    ("ちゅ", &["ちゅっ"]),
+    ("うーむ", &["うーん"]),
 ];
 
 /// Particles a reading of an emoji may end in.
@@ -128,12 +213,33 @@ fn named_or_alike(reading: &str) -> Vec<(&'static str, bool)> {
     found
 }
 
+fn common_first(reading: &str, found: &mut [(&'static str, bool)]) {
+    let common = if matches!(reading, "かお" | "えもじ") {
+        [FACES, COMMON]
+    } else {
+        [COMMON, FACES]
+    };
+    let place = |emoji: &str| {
+        common
+            .iter()
+            .flat_map(|c| c.split_whitespace())
+            .position(|c| c == emoji)
+    };
+    found.sort_by_cached_key(|&(symbol, kaomoji)| {
+        (!kaomoji)
+            .then(|| place(symbol))
+            .flatten()
+            .unwrap_or(usize::MAX)
+    });
+}
+
 fn all(kaomoji: bool) -> Vec<String> {
-    rows()
+    let mut found: Vec<_> = rows()
         .filter_map(symbol)
         .filter(|&(_, k)| k == kaomoji)
-        .map(|(s, _)| s.to_string())
-        .collect()
+        .collect();
+    common_first("えもじ", &mut found);
+    found.into_iter().map(|(s, _)| s.to_string()).collect()
 }
 
 /// The emoji and kaomoji of `reading`: (put among the first, at the end).
@@ -155,6 +261,9 @@ pub fn candidates(reading: &str) -> (Vec<String>, Vec<String>) {
             particle = p;
         }
     }
+    if !IN_ORDER.contains(&reading) {
+        common_first(reading, &mut found);
+    }
     let of = |kaomoji: bool| {
         found
             .iter()
@@ -175,10 +284,21 @@ pub fn candidates(reading: &str) -> (Vec<String>, Vec<String>) {
 
 /// `candidates` with the emoji of `reading` in.
 pub fn insert(reading: &str, candidates: Vec<String>) -> Vec<String> {
-    let (inline, end) = self::candidates(reading);
-    if inline.is_empty() && end.is_empty() {
+    let (emoji, end) = self::candidates(reading);
+    if emoji.is_empty() && end.is_empty() {
         return candidates;
     }
+    let mut faces = named_or_alike(reading)
+        .into_iter()
+        .filter(|&(face, kaomoji)| kaomoji && !candidates.iter().any(|c| c == face))
+        .map(|(face, _)| face.to_string())
+        .take(KAOMOJI_INLINE);
+    let mut inline = Vec::with_capacity(INLINE + KAOMOJI_INLINE);
+    for e in emoji {
+        inline.push(e);
+        inline.extend(faces.next());
+    }
+    inline.extend(faces);
     let mut out: Vec<String> = candidates
         .into_iter()
         .filter(|c| !inline.contains(c))
@@ -191,7 +311,11 @@ pub fn insert(reading: &str, candidates: Vec<String>) -> Vec<String> {
         .iter()
         .rposition(|c| kana.contains(c))
         .map_or(0, |i| i + 1);
-    let at = after_kana.max(out.len().min(WORDS_BEFORE));
+    let mut at = after_kana.max(out.len().min(WORDS_BEFORE));
+    let is_a_sign = |c: &String| !c.chars().any(char::is_alphanumeric);
+    while out.get(at).is_some_and(is_a_sign) {
+        at += 1;
+    }
     out.splice(at..at, inline);
     for c in end {
         if !out.contains(&c) {
@@ -230,6 +354,69 @@ mod tests {
         let out = insert("て", list(&["て", "手", "照", "テ"]));
         assert_eq!(out[..4], ["て", "手", "照", "テ"]);
         assert_eq!(out.iter().filter(|c| *c == "手").count(), 1);
+    }
+
+    #[test]
+    fn a_kaomoji_or_two_go_with_the_first_emoji() {
+        let words = [
+            "ごめん",
+            "ゴメン",
+            "御免",
+            "五面",
+            "5面",
+            "御面",
+            "後免",
+            "後面",
+        ];
+        let out = insert("ごめん", list(&words));
+        assert_eq!(out[..7], words[..7]);
+        assert!(out[7..11].iter().any(|c| c.contains("m(")), "{out:?}");
+        assert!(out.iter().position(|c| c == "後面").unwrap() < 12);
+        let out = insert("わら", list(&["わら", "ワラ", "（笑）", "藁"]));
+        assert_eq!(out[..4], ["わら", "ワラ", "（笑）", "藁"]);
+        assert_eq!(out.iter().filter(|c| *c == "（笑）").count(), 1);
+    }
+
+    #[test]
+    fn every_other_reading_is_one_with_a_symbol() {
+        for (i, (reading, others)) in ALSO.iter().enumerate() {
+            assert!(ALSO[..i].iter().all(|(r, _)| r != reading), "{reading}");
+            assert!(others.iter().all(|o| !named(o).is_empty()), "{reading}");
+        }
+    }
+
+    #[test]
+    fn plain_signs_stay_before_the_emoji() {
+        let words = [
+            "星", "干し", "ほし", "欲し", "干", "乾し", "ホシ", "☆", "★", "保し",
+        ];
+        let out = insert("ほし", list(&words));
+        assert_eq!(out[..10], [&words[..9], &["⭐️"]].concat()[..]);
+    }
+
+    #[test]
+    fn the_emoji_in_common_use_go_first() {
+        for emoji in COMMON.split_whitespace().chain(FACES.split_whitespace()) {
+            assert!(
+                rows().filter_map(symbol).any(|s| s == (emoji, false)),
+                "{emoji}"
+            );
+        }
+        for (reading, first) in [
+            ("つき", "🌙"),
+            ("ひ", "🔥"),
+            ("ほし", "⭐️"),
+            ("くるま", "🚗"),
+            ("かお", "😊"),
+            ("はーと", "❤️"),
+            ("みぎ", "➡️"),
+            ("すき", "❤️"),
+            ("がんばる", "💪"),
+            ("えと", "🐭"),
+        ] {
+            assert_eq!(candidates(reading).0[0], first, "{reading}");
+        }
+        assert_eq!(candidates("えもじ").1[0], "😊");
     }
 
     #[test]
