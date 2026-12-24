@@ -208,7 +208,7 @@ const COPULA: [&str; 9] = [
     "だ", "で", "な", "に", "なら", "だっ", "です", "でし", "だろ",
 ];
 const ARU: [&str; 6] = ["あっ", "ある", "あり", "あれ", "あら", "あろ"];
-const STANDS_ALONE: [&str; 39] = [
+const STANDS_ALONE: [&str; 43] = [
     "全部",
     "全て",
     "すべて",
@@ -248,6 +248,10 @@ const STANDS_ALONE: [&str; 39] = [
     "概ね",
     "それぞれ",
     "ごめん",
+    "いくつ",
+    "その後",
+    "一通り",
+    "随時",
 ];
 const GOES_WITH_IT: [&str; 11] = [
     "自体", "自身", "同士", "専用", "関連", "関係", "相応", "相当", "次第", "限定", "単体",
@@ -259,6 +263,81 @@ fn stands_before(prev: &Word, w: &Word) -> bool {
         && (w.pos == "代名詞" || w.pos == "名詞" && w.surface.chars().count() > 1)
         && !w.surface.starts_with('以')
         && !GOES_WITH_IT.contains(&w.surface.as_str())
+}
+
+const NAI: [&str; 8] = [
+    "ない",
+    "なく",
+    "なかっ",
+    "なけれ",
+    "なさ",
+    "無い",
+    "無く",
+    "無かっ",
+];
+const AFTER_NI: [&str; 11] = [
+    "つい",
+    "つき",
+    "おけ",
+    "おける",
+    "おい",
+    "よる",
+    "よっ",
+    "より",
+    "よれ",
+    "とっ",
+    "とり",
+];
+const ASKING: [&str; 11] = [
+    "何",
+    "なに",
+    "なん",
+    "いつ",
+    "どこ",
+    "誰",
+    "だれ",
+    "どれ",
+    "どっち",
+    "いくつ",
+    "いくら",
+];
+const AFTER_ASKING: [&str; 6] = ["か", "も", "でも", "とか", "とも", "かしら"];
+
+fn leans_on_what_is_before(words: &[Word], k: usize) -> bool {
+    let (prev, w) = (&words[k - 1], &words[k]);
+    let (s, before) = (w.surface.as_str(), prev.surface.as_str());
+    let earlier = k.checked_sub(2).map(|i| &words[i]);
+    let particle = prev.pos == "助詞" || prev.pos == "助動詞";
+    let not_so = || {
+        prev.pos == "形容詞"
+            || particle && before == "じゃ"
+            || prev.pos == "助動詞" && before == "で"
+    };
+    let not_quite = || {
+        particle
+            && matches!(before, "は" | "も")
+            && earlier.is_some_and(|e| {
+                matches!(e.surface.as_str(), "で" | "じゃ")
+                    || matches!(e.pos.as_str(), "形容詞" | "助動詞") && e.surface.ends_with('く')
+            })
+    };
+    let dependent = w.pos2 == "非自立可能";
+    match w.pos.as_str() {
+        "形状詞" => w.pos2 == "助動詞語幹",
+        "副詞" => s == "そう" && prev.pos2 == "接続助詞" && matches!(before, "て" | "で"),
+        "形容詞" => dependent && NAI.contains(&s) && (not_so() || not_quite()),
+        "動詞" => {
+            dependent && ARU.contains(&s) && not_quite()
+                || dependent && prev.pos == "接尾辞" && matches!(before, "化" | "視")
+                || prev.pos == "助詞" && before == "に" && AFTER_NI.contains(&s)
+                || matches!(before, "そう" | "こう" | "どう" | "ああ")
+                    && matches!(s, "いう" | "いっ" | "ゆう")
+                || before == "も"
+                    && (s.starts_with("しれ") || s.starts_with("知れ"))
+                    && earlier.is_some_and(|e| e.surface == "か")
+        }
+        _ => false,
+    }
 }
 
 /// Whether a segment starts at `w`, after `prev`.
@@ -283,7 +362,10 @@ fn starts_segment(prev: &Word, w: &Word) -> bool {
     if !OWN.contains(&pos) {
         return false;
     }
-    if pos2 == "非自立可能" && (prev.pos2 == "接続助詞" || noun(&prev.pos) || prev.pos == "動詞")
+    let asked = matches!(prev.surface.as_str(), "何を" | "何が" | "何も");
+    if pos2 == "非自立可能"
+        && !asked
+        && (prev.pos2 == "接続助詞" || noun(&prev.pos) || prev.pos == "動詞")
     {
         return false;
     }
@@ -325,7 +407,7 @@ fn is_numeral(c: char) -> bool {
 /// The words each segment after the first starts at.
 fn segment_starts(words: &[Word]) -> Vec<usize> {
     (1..words.len())
-        .filter(|&k| starts_segment(&words[k - 1], &words[k]))
+        .filter(|&k| !leans_on_what_is_before(words, k) && starts_segment(&words[k - 1], &words[k]))
         .collect()
 }
 
@@ -341,7 +423,15 @@ pub fn particles(words: &[Word]) -> Vec<usize> {
         let nominal = matches!(prev.pos.as_str(), "名詞" | "代名詞" | "接尾辞" | "記号")
             && !(prev.pos == "接尾辞" && prev.pos2 != "名詞的");
         let attached = w.pos == "助詞" || w.pos == "助動詞" && COPULA.contains(&w.surface.as_str());
-        if !taken && nominal && attached {
+        let any_of_them = ASKING.contains(&prev.surface.as_str())
+            && (AFTER_ASKING.contains(&w.surface.as_str())
+                || words.get(k + 1).is_some_and(|n| {
+                    matches!(
+                        (w.surface.as_str(), n.surface.as_str()),
+                        ("で", "も") | ("と", "か")
+                    )
+                }));
+        if !taken && nominal && attached && !any_of_them {
             out.push(w.start);
             taken = true;
         }
@@ -531,6 +621,54 @@ mod tests {
         ] {
             assert_eq!(count(spec), 1, "{spec}");
         }
+    }
+
+    #[test]
+    fn what_only_leans_starts_no_segment() {
+        let count = |spec: &str| segment_starts(&words(spec)).len() + 1;
+        let nai = "ない/ない/形容詞/非自立可能";
+        let sou = "そう/そう/形状詞/助動詞語幹";
+        for spec in [
+            format!("面白/おもしろ/形容詞/一般 {sou}"),
+            "効い/きい/動詞/一般 て/て/助詞/接続助詞 そう/そう/副詞".to_string(),
+            "動く/うごく/動詞/一般 よう/よう/形状詞/助動詞語幹 に/に/助動詞".to_string(),
+            format!("良く/よく/形容詞/非自立可能 {nai}"),
+            format!("不要/ふよう/形状詞/一般 じゃ/じゃ/助動詞 {nai}"),
+            format!("回線/かいせん/名詞/普通名詞 で/で/助詞/格助詞 は/は/助詞/係助詞 {nai}"),
+            format!("正しく/ただしく/形容詞/一般 は/は/助詞/係助詞 {nai}"),
+            "点/てん/名詞/普通名詞 に/に/助詞/格助詞 つい/つい/動詞/一般 て/て/助詞/接続助詞"
+                .to_string(),
+            "天職/てんしょく/名詞/普通名詞 か/か/助詞/副助詞 も/も/助詞/係助詞 \
+             しれ/しれ/動詞/一般 ない/ない/助動詞"
+                .to_string(),
+            "関数/かんすう/名詞/普通名詞 化/か/接尾辞/名詞的 し/し/動詞/非自立可能".to_string(),
+            "そう/そう/副詞 いう/いう/動詞/一般".to_string(),
+        ] {
+            assert_eq!(count(&spec), 1, "{spec}");
+        }
+        for spec in [
+            format!("差/さ/名詞/普通名詞 が/が/助詞/格助詞 {nai}"),
+            format!("差/さ/名詞/普通名詞 は/は/助詞/係助詞 {nai}"),
+            "駅/えき/名詞/普通名詞 に/に/助詞/格助詞 着い/つい/動詞/一般".to_string(),
+            "これ/これ/代名詞 も/も/助詞/係助詞 しれ/しれ/動詞/一般".to_string(),
+            "何を/なにを/代名詞 やっ/やっ/動詞/非自立可能".to_string(),
+        ] {
+            assert_eq!(count(&spec), 2, "{spec}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_asks_keeps_its_particle() {
+        let apart = |spec: &str| particles(&words(spec));
+        for spec in [
+            "何/なに/代名詞 か/か/助詞/副助詞",
+            "いつ/いつ/代名詞 で/で/助詞/格助詞 も/も/助詞/係助詞",
+            "なん/なん/代名詞 と/と/助詞/格助詞 か/か/助詞/副助詞",
+        ] {
+            assert!(apart(spec).is_empty(), "{spec}");
+        }
+        assert_eq!(apart("何/なに/代名詞 が/が/助詞/格助詞"), vec![1]);
+        assert_eq!(apart("これ/これ/代名詞 も/も/助詞/係助詞"), vec![2]);
     }
 
     #[test]
