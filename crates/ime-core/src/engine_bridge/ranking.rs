@@ -633,6 +633,7 @@ impl EngineBridge {
             return main;
         };
         alt.main = main.clone();
+        let ends_english = alt.ends_english;
         // the user's words of the other reading first, all of them (よろ:
         // ten registered, read yoro after English: all ten offered)
         let (mine, rest): (Vec<&String>, Vec<&String>) = alt
@@ -672,7 +673,10 @@ impl EngineBridge {
         // reading's chosen before (IMEの for IMENo) comes first as one of
         // the mixed reading's would, which `finish_list` reranked alone
         let reading = self.composing.hiragana().to_string();
-        list = self.rerank_learned(&reading, list);
+        let ranked = self.rerank_learned(&reading, list.clone());
+        if ends_english || ranked.first().is_none_or(|first| !main.contains(first)) {
+            list = ranked;
+        }
         if let Some(hidden) = self.hidden.as_mut() {
             let left = hidden.filter(&reading, list.clone());
             if !left.is_empty() {

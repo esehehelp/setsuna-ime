@@ -763,8 +763,9 @@ impl Learning {
                     Some(f) if f == w.chosen => true,
                     Some(f) => f != w.span && !part_of_a_word(p, e),
                     None => {
-                        words::writes(&top, Some(ranges), p, e, &w.rejected)
-                            && !part_of_a_word(p, e)
+                        words::writes(&top, Some(ranges), p, e, &w.chosen)
+                            || words::writes(&top, Some(ranges), p, e, &w.rejected)
+                                && !part_of_a_word(p, e)
                     }
                 }
         };
@@ -1233,6 +1234,33 @@ mod tests {
             let mut cands = list(&[shown, first]);
             cands.extend((0..18).map(|i| format!("ほか{i}")));
             assert_eq!(l.rerank(reading, cands)[0], first, "{reading}");
+        }
+    }
+
+    #[test]
+    fn two_opposite_choices_leave_the_order_as_it_is() {
+        let t = TempFile::new("opposite");
+        let strong = LearningCfg {
+            strength: 0.9,
+            similarity_threshold: 0.65,
+            ..cfg()
+        };
+        let mut l = Learning::at(t.0.clone(), &strong);
+        l.record(
+            "のぶながとかにつかえるか",
+            "信長とかに仕えるか",
+            "信長とかに使えるか",
+        )
+        .unwrap();
+        l.record("つかえるはず", "使えるはず", "仕えるはず")
+            .unwrap();
+        for first in [
+            ["結構使える？", "結構仕える？"],
+            ["結構仕える？", "結構使える？"],
+        ] {
+            let mut cands = list(&first);
+            cands.extend((0..18).map(|i| format!("ほか{i}")));
+            assert_eq!(l.rerank("けっこうつかえる？", cands.clone()), cands);
         }
     }
 

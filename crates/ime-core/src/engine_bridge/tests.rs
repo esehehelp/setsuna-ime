@@ -5387,6 +5387,33 @@ fn a_slip_put_right_chosen_once_comes_first_after() {
 }
 
 #[test]
+fn a_list_already_ordered_by_the_choices_is_not_ordered_again() {
+    let dir =
+        std::env::temp_dir().join(format!("setsuna-bridge-ranked-once-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cfg = crate::config::LearningCfg::default();
+    let mut learning = Learning::at(dir.join("learning.jsonl"), &cfg);
+    learning.record("はし", "箸", "橋").unwrap();
+    let (mut bridge, _) = mixed_bridge();
+    bridge.set_learning(Some(learning));
+    type_str(&mut bridge, "hashi");
+    bridge.comp.alt = Some(AltList {
+        reading: None,
+        req_id: None,
+        awaited: false,
+        candidates: Vec::new(),
+        main: Vec::new(),
+        ends_english: false,
+        typed: "hashi".into(),
+        typed_early: false,
+        user_words: Vec::new(),
+    });
+    let list = bridge.shown_list(v(&["橋", "箸", "端"]));
+    assert_eq!(list, v(&["橋", "箸", "端", "hashi"]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn without_a_lexicon_the_candidates_far_below_the_top_go() {
     let (mut bridge, mock) = bridge_with_mock();
     type_str(&mut bridge, "kyou");
