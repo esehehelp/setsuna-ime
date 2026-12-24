@@ -816,8 +816,9 @@ impl EngineBridge {
             // (阿 吾 唖 for あ), after the first page
             let mut listed: std::collections::HashSet<String> =
                 arranged.iter().map(|c| c.nfkc().collect()).collect();
-            let chars: Vec<String> = lex
-                .char_words(reading)
+            let mut chars = lex.char_words(reading);
+            crate::kanji_readings::add(reading, &mut chars);
+            let chars: Vec<String> = chars
                 .into_iter()
                 .map(|(w, _)| w)
                 .filter(|w| listed.insert(w.nfkc().collect()))

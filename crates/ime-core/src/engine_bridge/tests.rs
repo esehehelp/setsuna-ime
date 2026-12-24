@@ -4029,6 +4029,30 @@ fn dictionary_words_are_listed_with_the_mixed_input_model_loaded() {
 }
 
 #[test]
+fn a_kanji_the_lexicon_has_only_in_compounds_is_listed_for_its_reading() {
+    let table = "層\tそう\t9.7\tnoun\n総\tそう\t10.0\tpref\n叟\tそう\t28.0\tpropn\n\
+                 送金\tそうきん\t11.7\tnoun\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-readings-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_lexicon(&crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    });
+    type_str(&mut bridge, "sou");
+    bridge.handle_space();
+    answer_scored(&mock, &["層", "総"], &[-0.5, -1.0]);
+    let (list, _) = shown(&bridge.apply_async_result()).unwrap();
+    let at = |k: &str| list.iter().position(|c| c == k);
+    assert_eq!(&list[..2], ["層", "総"], "{list:?}");
+    assert!(at("送").is_some() && at("売").is_none(), "{list:?}");
+    assert!(at("送") < at("叟"), "{list:?}");
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
 fn a_reading_of_one_kana_lists_its_one_char_words() {
     let mut table = String::from("亜\tあ\t12.7\tnoun\n亞\tあ\t16.7\tnoun\n");
     // dearer than WORD_MARGIN above 亜, and a kanji the engine gave

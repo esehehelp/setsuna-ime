@@ -26,6 +26,7 @@ pub mod external_dict;
 pub mod file_tail;
 pub mod hidden;
 pub mod kana_candidates;
+mod kanji_readings;
 pub mod keysym;
 pub mod learning;
 pub mod lexicon;

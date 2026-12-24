@@ -858,7 +858,32 @@ impl Learning {
             let c = candidates.remove(best);
             candidates.insert(0, c);
         }
+        if self.strength > 0.0 {
+            self.put_second_what_was_chosen(reading, &hits, &mut candidates);
+        }
         candidates
+    }
+
+    fn put_second_what_was_chosen(
+        &self,
+        reading: &str,
+        hits: &[(usize, f32)],
+        candidates: &mut [String],
+    ) {
+        let mut chosen: Vec<&Entry> = hits
+            .iter()
+            .map(|&(i, _)| &self.entries[i])
+            .filter(|e| e.reading_text == reading)
+            .collect();
+        chosen.sort_by_key(|e| std::cmp::Reverse(e.last));
+        let mut to = 1;
+        for e in chosen {
+            let at = candidates.iter().position(|c| *c == e.chosen_text);
+            if let Some(at) = at.filter(|&at| at >= to) {
+                candidates[to..=at].rotate_right(1);
+                to += 1;
+            }
+        }
     }
 }
 
@@ -1599,6 +1624,25 @@ mod tests {
             },
         );
         assert_eq!(off.rerank(reading, shown.clone())[0], shown[0]);
+    }
+
+    #[test]
+    fn a_short_word_chosen_from_far_down_is_listed_second_after() {
+        let t = TempFile::new("second");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let shown = list(&[
+            "倍", "バイ", "ばい", "杯", "梅", "枚", "敗", "唄", "売", "媒", "買",
+        ]);
+        l.record("ばい", "買", "倍").unwrap();
+        let got = l.rerank("ばい", shown.clone());
+        assert_eq!(got[..3], ["倍", "買", "バイ"]);
+        l.record("ばい", "売", "倍").unwrap();
+        let got = l.rerank("ばい", shown.clone());
+        assert_eq!(got[..4], ["売", "買", "倍", "バイ"]);
+        assert_eq!(got.len(), shown.len());
+        assert_eq!(l.rerank("ばいん", shown.clone()), shown);
+        assert!(l.forget("ばい", "売").unwrap());
+        assert_eq!(l.rerank("ばい", shown.clone())[..3], ["倍", "買", "バイ"]);
     }
 
     #[test]
