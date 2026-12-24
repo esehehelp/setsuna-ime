@@ -1422,10 +1422,13 @@ impl Lexicon {
             let mut o: Vec<(Vec<char>, f32)> = if c == '々' && i > 0 {
                 options[i - 1].clone()
             } else {
-                self.get(c.encode_utf8(&mut [0; 4]))
+                let words = self.get(c.encode_utf8(&mut [0; 4]));
+                let own = words.iter().map(|e| (e.reading.chars().collect(), e.cost));
+                let in_compounds = crate::kanji_readings::of(c)
                     .iter()
-                    .map(|e| (e.reading.chars().collect(), e.cost))
-                    .collect()
+                    .filter(|(r, _)| words.iter().all(|e| e.reading != *r))
+                    .map(|(r, cost)| (r.chars().collect(), *cost));
+                own.chain(in_compounds).collect()
             };
             let base = o.clone();
             for (w, cost) in &base {
@@ -2549,12 +2552,23 @@ mod tests {
         for (text, reading) in [
             ("大人", "おとな"),
             ("今日", "きょう"),
-            ("継承", "けいしょう"),
+            ("検察", "けんさつ"),
             ("続", "ぞく"),
         ] {
             assert_eq!(split(text, reading), None, "{text}");
         }
         assert_eq!(lex.split_run("今日", "きょう"), Some(vec![0, 0]));
+    }
+
+    #[test]
+    fn a_reading_a_kanji_has_in_compounds_only_places_it() {
+        let table = "回\tかい\t9.0\tsuff\n今\tいま\t9.0\tnoun\n日\tひ\t9.0\tnoun\n\
+                     提示\tていじ\t9.0\tnoun\n撤回\tてっかい\t9.0\tnoun\n\
+                     今日\tきょう\t9.0\tnoun\n";
+        let lex = Lexicon::from_table(table);
+        assert_eq!(lex.split_reading("提示", "ていじ"), Some(vec![0, 2]));
+        assert_eq!(lex.split_reading("撤回", "てっかい"), Some(vec![0, 2]));
+        assert_eq!(lex.split_reading("今日", "きょう"), None);
     }
 
     #[test]

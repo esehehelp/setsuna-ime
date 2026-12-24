@@ -19,6 +19,22 @@ fn table() -> &'static HashMap<&'static str, Vec<(&'static str, f32)>> {
     })
 }
 
+pub fn of(kanji: char) -> &'static [(&'static str, f32)] {
+    static KANJI: OnceLock<HashMap<char, Vec<(&str, f32)>>> = OnceLock::new();
+    let map = KANJI.get_or_init(|| {
+        let mut map: HashMap<char, Vec<(&str, f32)>> = HashMap::new();
+        for (&reading, kanji) in table() {
+            for (kanji, cost) in kanji {
+                for c in kanji.chars() {
+                    map.entry(c).or_default().push((reading, *cost));
+                }
+            }
+        }
+        map
+    });
+    map.get(&kanji).map_or(&[], Vec::as_slice)
+}
+
 pub fn add(reading: &str, words: &mut Vec<(String, f32)>) {
     for &(kanji, cost) in table().get(reading).into_iter().flatten() {
         if !words.iter().any(|(w, _)| w == kanji) {
