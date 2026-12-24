@@ -116,6 +116,16 @@ pub(super) fn derive(reading: &str, chosen: &str, rejected: &str) -> Vec<Word> {
     out
 }
 
+pub(super) fn changed(chosen: &str, rejected: &str) -> Vec<String> {
+    let a: Vec<char> = chosen.chars().collect();
+    let b: Vec<char> = rejected.chars().collect();
+    hunks(&a, &b)
+        .into_iter()
+        .filter(|&(a0, a1, b0, b1)| a0 < a1 && b0 < b1)
+        .flat_map(|(a0, a1, b0, b1)| [a[a0..a1].iter().collect(), b[b0..b1].iter().collect()])
+        .collect()
+}
+
 pub(super) fn opposite(w: &Word) -> Word {
     Word {
         chosen: w.rejected.clone(),

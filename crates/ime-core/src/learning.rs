@@ -180,6 +180,7 @@ struct Forms {
     rejected: Vector,
     /// `1 − cos(chosen, rejected)`, floored so it never divides by ~0.
     span: f32,
+    changed: Vec<String>,
 }
 
 impl Entry {
@@ -192,8 +193,19 @@ impl Entry {
                 chosen,
                 rejected,
                 span,
+                changed: words::changed(&self.chosen_text, &self.rejected_text),
             }
         })
+    }
+
+    fn is_about(&self, reading: &str, shown: &str) -> bool {
+        let learned = self.reading_text.as_str();
+        let chars = learned.chars().count();
+        let same_word = reading == learned
+            || chars >= WORD_GOING_ON && reading.starts_with(learned)
+            || chars >= SAME_READING && reading.contains(learned);
+        let changed = &self.forms().changed;
+        same_word || changed.is_empty() || changed.iter().any(|part| shown.contains(part.as_str()))
     }
 }
 
@@ -204,6 +216,7 @@ struct WordEntry {
 }
 
 const SAME_READING: usize = 5;
+const WORD_GOING_ON: usize = 3;
 
 /// A learned choice, by index.
 enum Learned {
@@ -766,7 +779,8 @@ impl Learning {
                 (!places.is_empty()).then_some((w, places))
             })
             .collect();
-        let hits = self.alike(reading);
+        let mut hits = self.alike(reading);
+        hits.retain(|&(i, _)| self.entries[i].is_about(reading, &candidates[0]));
         if hits.is_empty() && word_hits.is_empty() {
             return candidates;
         }
@@ -1185,6 +1199,41 @@ mod tests {
         assert_eq!(l.rerank("はなにをする？", cands.clone()), cands);
         l.record("はなに", "葉なに", "は何に").unwrap();
         assert_eq!(l.rerank("はなにをする？", cands)[0], "葉なにをする？");
+    }
+
+    #[test]
+    fn a_similar_choice_is_no_reason_where_another_word_is_shown() {
+        let t = TempFile::new("another-word");
+        let strong = LearningCfg {
+            strength: 0.9,
+            similarity_threshold: 0.65,
+            ..cfg()
+        };
+        let mut l = Learning::at(t.0.clone(), &strong);
+        l.record("だい", "第", "代").unwrap();
+        l.record("こうか", "こうか", "効果").unwrap();
+        l.record("せいせい", "生成", "正々").unwrap();
+        l.record("さちりはじめている", "サチり始めている", "散り始めている")
+            .unwrap();
+        for kept in [
+            ("だいめい", list(&["題名", "第名", "だいめい"])),
+            ("むこうか", list(&["無効化", "無効果", "むこうか"])),
+            ("こうふか", list(&["高負荷", "こうふか"])),
+        ] {
+            assert_eq!(l.rerank(kept.0, kept.1.clone()), kept.1);
+        }
+        for (reading, shown, first) in [
+            ("せいせいを", "精製を", "生成を"),
+            (
+                "ちょっとさちりはじめている",
+                "ちょっとさちり始めている",
+                "ちょっとサチり始めている",
+            ),
+        ] {
+            let mut cands = list(&[shown, first]);
+            cands.extend((0..18).map(|i| format!("ほか{i}")));
+            assert_eq!(l.rerank(reading, cands)[0], first, "{reading}");
+        }
     }
 
     #[test]
