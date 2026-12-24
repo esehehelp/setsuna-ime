@@ -2575,6 +2575,9 @@ impl MixedModel {
                 continue;
             }
             let len = k + 1;
+            if len <= 2 && matches!(chars, ['x', 'a' | 'i' | 'u' | 'e' | 'o', ..]) {
+                continue;
+            }
             let mut cost = done
                 + self.piece_cost(&piece, growing && len == chars.len())
                 + p.symbol * joiners as f64;
@@ -5433,6 +5436,25 @@ pub(crate) mod tests {
             ("next", "next"),
         ] {
             assert_eq!(typing(typed), shown);
+        }
+    }
+
+    #[test]
+    fn the_shipped_model_reads_x_and_a_vowel_as_a_small_kana() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, read) in [
+            ("xa", "ぁ"),
+            ("xi", "ぃ"),
+            ("xo", "ぉ"),
+            ("xu", "ぅ"),
+            ("maaxa", "まあぁ"),
+            ("xiaomi", "xiaomi"),
+            ("xenon", "xenon"),
+            ("Xi", "Xi"),
+            ("la", "la"),
+        ] {
+            assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
         }
     }
 
