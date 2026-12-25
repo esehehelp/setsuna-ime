@@ -2424,6 +2424,42 @@ fn katakana_the_lexicon_finds_needless_gives_way_to_kanji() {
 }
 
 #[test]
+fn a_katakana_word_gives_way_to_a_far_commoner_kanji_word() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "文句\tもんく\t11.8\tnoun\nモンク\tもんく\t15.1\tnoun\n合戦\tがっせん\t12.0\tnoun\n\
+         立地\tりっち\t12.0\tnoun\nリッチ\tりっち\t13.6\tnoun\n出す\tだす\t7.0\tverb\n\
+         と\tと\t3.0\tpart\nダスト\tだすと\t13.0\tnoun\nを\tを\t2.0\tpart\n",
+    );
+    for order in [Order::Quick, Order::Whole] {
+        for (reading, list, want) in [
+            ("もんく", [("モンク", -0.2), ("文句", -2.6)], "文句"),
+            (
+                "もんくがっせん",
+                [("モンク合戦", -1.3), ("文句合戦", -2.8)],
+                "文句合戦",
+            ),
+            (
+                "もんくを",
+                [("モンクを", -0.1), ("文句を", -2.9)],
+                "モンクを",
+            ),
+            ("りっち", [("リッチ", -0.5), ("立地", -0.9)], "リッチ"),
+            ("だすと", [("ダスト", -0.5), ("出すと", -2.2)], "ダスト"),
+        ] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: list.iter().map(|(c, _)| c.to_string()).collect(),
+                scores: list.iter().map(|&(_, s)| s).collect(),
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::Slip);
+            assert_eq!(r.candidates[0], want, "{reading} {order:?}");
+        }
+    }
+}
+
+#[test]
 fn a_reading_put_right_takes_the_first_place_only_from_a_slip_of_the_keys() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let table =
