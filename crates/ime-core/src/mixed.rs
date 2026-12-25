@@ -932,6 +932,7 @@ impl MixedModel {
         let spans = self.word_over_a_cut(typed, before, fin, lexicon, spans, cost);
         let spans = self.particle_in_a_word(typed, spans);
         let spans = letter_before_a_digraph(typed, spans);
+        let spans = no_before_a_sequel(typed, spans);
         let spans = match lexicon {
             Some(lexicon) => {
                 let spans = self.kana_words(lexicon, typed, fin, spans);
@@ -4095,6 +4096,31 @@ fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
     spans
 }
 
+fn no_before_a_sequel(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
+    let chars: Vec<char> = typed.chars().collect();
+    for i in (1..spans.len()).rev() {
+        let (en, ja) = (spans[i - 1], spans[i]);
+        let cut = ja.start;
+        let sequel = en.lang == Lang::En
+            && ja.lang == Lang::Ja
+            && en.end == cut
+            && chars[cut..].starts_with(&['s', 'u', 'z', 'u'])
+            && chars[en.start..cut].ends_with(&['n', 'o', 't']);
+        if sequel {
+            spans[i].start = cut - 3;
+            spans[i - 1].end = cut - 3;
+            if en.start == cut - 3 {
+                spans.remove(i - 1);
+                if i >= 2 && spans[i - 2].lang == Lang::Ja && spans[i - 2].end == cut - 3 {
+                    spans[i - 1].start = spans[i - 2].start;
+                    spans.remove(i - 2);
+                }
+            }
+        }
+    }
+    spans
+}
+
 fn cuts_a_word(lexicon: &Lexicon, typed: &[char], english: Span) -> bool {
     let len = english.end - english.start;
     let run = typed.iter().take_while(|c| c.is_ascii_lowercase()).count();
@@ -5693,6 +5719,24 @@ pub(crate) mod tests {
         }
         assert_eq!(read("Ani", None, false), "Ani");
         assert_eq!(read("Bni", None, false), "Bに");
+    }
+
+    #[test]
+    fn a_sequel_spelt_with_zu_does_not_begin_with_not() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, want) in [
+            ("notsuzuki", "のつずき"),
+            ("notsuzukiwo", "のつずきを"),
+            ("pagenotsuzuki", "pageのつずき"),
+            ("NOTsuzuki", "NOTすずき"),
+            ("petsuzuki", "petすずき"),
+            ("not", "not"),
+        ] {
+            let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), None);
+            let read = render_parts(&chars, &spans, true, &HashMap::new());
+            assert_eq!(read.0 + &read.1, want, "{typed}");
+        }
     }
 
     #[test]

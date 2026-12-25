@@ -31,6 +31,7 @@ const WORD_SHORTEST: usize = 3;
 const WORD_COST: f32 = 17.0;
 const SPELT_BETTER: f32 = 1.0;
 const VOICING_PLAIN: f64 = 9.5;
+const SPELLINGS: usize = 12;
 const VOWELS: [char; 5] = ['あ', 'い', 'う', 'え', 'お'];
 const AFTER_N: [char; 5] = ['な', 'に', 'ぬ', 'ね', 'の'];
 const N_WORD_COST: f32 = 14.2;
@@ -256,6 +257,33 @@ fn hard_to_do(chars: &[char], at: usize) -> bool {
     }
 }
 
+fn is_one_word_spelt_so(lexicon: &Lexicon, typed: &str, swapped: &str) -> bool {
+    let words = lexicon.words(typed, SPELLINGS);
+    let first = |words: &[(String, f32)]| words.first().map(|(word, _)| word.clone());
+    let Some(word) = first(&words) else {
+        return false;
+    };
+    word.chars().any(crate::reading_align::is_kanji)
+        && words.iter().all(|(word, _)| word != typed)
+        && first(&lexicon.convert(swapped, 1)) == Some(word)
+}
+
+fn shrinks(lexicon: Option<&Lexicon>, chars: &[char], at: usize) -> bool {
+    if at == 0 || chars[at - 1..=at] != ['ち', 'じ'] {
+        return false;
+    }
+    let from = at.saturating_sub(WORD_BEFORE);
+    let mut part = chars[from..chars.len().min(at + WORD_BEFORE)].to_vec();
+    let text = |part: &[char]| {
+        let reading: String = part.iter().collect();
+        let best = lexicon?.convert(&reading, 1).pop()?;
+        best.0.contains('縮').then_some(best.0)
+    };
+    let typed = text(&part);
+    part[at - from] = 'ぢ';
+    typed.is_some() && typed == text(&part)
+}
+
 fn is_a_word_as_typed(
     lexicon: &Lexicon,
     chars: &[char],
@@ -285,6 +313,15 @@ fn is_a_word_as_typed(
             });
         }
     }
+    let (length, start) = longest;
+    if chars[at] == 'ず' && length > 0 {
+        let mut part = chars[start..start + length].to_vec();
+        let typed: String = part.iter().collect();
+        part[at - start] = swapped;
+        if is_one_word_spelt_so(lexicon, &typed, &part.iter().collect::<String>()) {
+            return false;
+        }
+    }
     let ahead = if chars[at] == 'づ' {
         -SPELT_BETTER
     } else {
@@ -302,14 +339,20 @@ pub fn voicing_with(
     margin: f64,
 ) -> Option<String> {
     let mut chars: Vec<char> = kana.chars().collect();
+    let mut changed = false;
+    for i in 0..chars.len() {
+        if shrinks(lexicon, &chars, i) {
+            chars[i] = 'ぢ';
+            changed = true;
+        }
+    }
     let at: Vec<usize> = (0..chars.len())
         .filter(|&i| matches!(chars[i], 'ず' | 'づ'))
         .collect();
     if at.is_empty() || chars.len() == 1 {
-        return None;
+        return changed.then(|| chars.into_iter().collect());
     }
     let swap = |c: char| if c == 'ず' { 'づ' } else { 'ず' };
-    let mut changed = false;
     let mut settled = vec![false; at.len()];
     for (&i, settled) in at.iter().zip(&mut settled) {
         if hard_to_do(&chars, i) {
@@ -539,6 +582,33 @@ mod tests {
         {
             assert_eq!(put(right), None, "{right}");
         }
+    }
+
+    #[test]
+    fn a_misspelling_the_dictionary_has_is_read_as_the_word() {
+        let m = lm();
+        let lexicon = Lexicon::from_table(
+            "三日月\tみかずき\t15.6\tnoun\n三日月\tみかづき\t17.4\tnoun\n\
+             雷\tいかずち\t12.6\tnoun\nいかずち\tいかずち\t19.1\tnoun\n\
+             雷\tいかづち\t16.4\tnoun\n\
+             縮む\tちじむ\t16.6\tverb\n縮む\tちぢむ\t14.3\tverb\n\
+             縮まる\tちじまる\t16.8\tverb\n縮まる\tちぢまる\t14.5\tverb\n\
+             差\tさ\t9.0\tnoun\nが\tが\t3.0\tparticle\nまで\tまで\t5.0\tparticle\n\
+             知事\tちじ\t11.0\tnoun\n一時\tいちじ\t9.0\tnoun\n\
+             間近\tまじか\t11.9\tnoun\n間近\tまぢか\t9.9\tnoun\n",
+        );
+        let put = |k: &str| voicing_with(k, &m, Some(&lexicon), VOICING_FIX);
+        for (typed, meant) in [
+            ("みかずき", "みかづき"),
+            ("ちじむ", "ちぢむ"),
+            ("さがちじまる", "さがちぢまる"),
+        ] {
+            assert_eq!(put(typed).as_deref(), Some(meant), "{typed}");
+        }
+        for typed in ["いかずち", "ちじまで", "いちじまで", "まじか", "ちじ"] {
+            assert_eq!(put(typed), None, "{typed}");
+        }
+        assert_eq!(voicing("ちじむ", &m, VOICING_FIX), None);
     }
 
     #[test]
