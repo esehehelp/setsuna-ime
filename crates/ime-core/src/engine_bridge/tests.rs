@@ -6804,7 +6804,7 @@ fn what_a_rule_moved_down_is_not_kept_on_screen() {
 
 #[test]
 fn what_the_lexicon_gave_up_is_not_kept_on_screen() {
-    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\n仮\tか\t20.0\tnoun\n\
+    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\n仮\tか\t20.0\tnoun\n字\tじ\t9.0\tnoun\n\
                  の\tの\t3.0\tparticle\n";
     let path = std::env::temp_dir().join(format!(
         "setsuna-bridge-given-up-{}.lexicon",
@@ -6823,7 +6823,8 @@ fn what_the_lexicon_gave_up_is_not_kept_on_screen() {
     bridge.apply_async_result();
     assert_eq!(bridge.live_preedit(), "仮事の");
     type_str(&mut bridge, "no");
-    answer_scored(&mock, &["仮事のの", "家事のの"], &[-0.5, -1.0]);
+    let third = ["仮字のの", "仮事のの", "家事のの"];
+    answer_scored(&mock, &third, &[-0.5, -0.7, -1.0]);
     bridge.apply_async_result();
     assert_eq!(bridge.live_preedit(), "家事のの");
     let _ = std::fs::remove_file(&path);

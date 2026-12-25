@@ -333,9 +333,11 @@ impl EngineBridge {
             return None;
         }
         let engines = self.comp.unfinished.as_ref();
-        let given_up = engines.and_then(|r| r.candidates.first());
+        let engines_first = engines.and_then(|r| r.candidates.first());
+        if engines_first.is_some_and(|c| c != top && scores.contains_key(c)) {
+            return None;
+        }
         list.iter()
-            .filter(|c| Some(*c) != given_up)
             .find(|c| {
                 scores
                     .get(*c)
