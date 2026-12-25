@@ -84,6 +84,12 @@ impl EngineBridge {
                 0.8 * self.live_rtt_ms + 0.2 * ms
             };
         }
+        if let Some((id, typed)) = self.comp.done_out.take() {
+            if id == result.req_id {
+                return self.show_done_converted(&typed, result);
+            }
+            self.comp.done_out = (id > result.req_id).then_some((id, typed));
+        }
         // live typing: the preview shows the first candidate, which the
         // lexicon's costs never change; the whole list, which waits for them,
         // is made when it is wanted (`finish_list_now`): at the frontend's

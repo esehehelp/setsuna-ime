@@ -476,6 +476,7 @@ const ROMAJI_LONG_WORD: f32 = 2.8;
 const ROMAJI_BRAND: u32 = 100;
 const ROMAJI_FAR_MORE: u32 = 8;
 const ROMAJI_LONG_VOWEL: u32 = 40;
+const CUT_WORD: f32 = 11.0;
 const ROMAJI_PHRASE_SEEN: u32 = 20;
 const ROMAJI_PHRASE: f64 = 4.2;
 const ROMAJI_INSIDE: f64 = 5.6;
@@ -1770,7 +1771,10 @@ impl MixedModel {
                         s.start > 0 && chars[s.start - 1].is_ascii_alphabetic()
                             || chars.get(s.end).is_some_and(char::is_ascii_alphabetic),
                     )
-                    || begun(s))
+                    || begun(s)
+                    || spans.get(k + 1).is_some_and(|next| {
+                        next.start == s.end && cuts_a_word(lexicon, &chars[s.start..next.end], s)
+                    }))
         };
         let mut out: Vec<Span> = Vec::with_capacity(spans.len());
         let mut after_turned = false;
@@ -1831,10 +1835,12 @@ impl MixedModel {
         if n < 3 {
             return false;
         }
-        if let Some((word, cost)) = lexicon.words(&kana, 1).first() {
-            if word.is_ascii() {
-                return false;
-            }
+        let words = lexicon.words(&kana, 4);
+        let as_typed = |w: &str| w.is_ascii() && w.eq_ignore_ascii_case(&text);
+        if words.first().is_some_and(|(w, _)| as_typed(w)) {
+            return false;
+        }
+        if let Some((word, cost)) = words.iter().find(|(w, _)| !w.is_ascii()).or(words.first()) {
             let own = word
                 .chars()
                 .any(|c| matches!(c, 'ぁ'..='ん') || crate::reading_align::is_kanji(c));
@@ -3814,6 +3820,32 @@ fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
     spans
 }
 
+fn cuts_a_word(lexicon: &Lexicon, typed: &[char], english: Span) -> bool {
+    let len = english.end - english.start;
+    let run = typed.iter().take_while(|c| c.is_ascii_lowercase()).count();
+    if len < 3 || run <= len || typed[len..].starts_with(&['k', 'a', 'r', 'a']) {
+        return false;
+    }
+    let mut kana = String::new();
+    let mut within = 0;
+    for u in romaji_units(&typed[..run], false) {
+        let UnitKind::Kana(k) = &u.kind else {
+            break;
+        };
+        if u.start < len {
+            within = kana.len() + k.len();
+        }
+        kana.push_str(k);
+    }
+    let mut found = false;
+    lexicon.reading_prefixes(&kana, |bytes, surface, entry| {
+        found |= bytes > within
+            && entry.cost <= CUT_WORD
+            && surface.starts_with(crate::reading_align::is_kanji);
+    });
+    found
+}
+
 fn whole_kana(word: &[char]) -> Option<String> {
     let mut kana = String::new();
     for u in romaji_units(word, true) {
@@ -5679,6 +5711,30 @@ pub(crate) mod tests {
         let spans = m.segment_with(no, None, true, Some(&lexicon));
         assert_eq!(render(no, &spans, true), "すももももの");
         assert_eq!(spans.len(), 1);
+    }
+
+    #[test]
+    fn an_english_word_does_not_cut_a_common_japanese_one() {
+        let m = model_with("midi\t900\t900\nmad\t900\t900\nandoroido\t9\t0\nheroku\t289\t0\n");
+        let lexicon = Lexicon::from_table(
+            "身近\tみぢか\t8.2\tadjn\n間近\tまぢか\t9.9\tnoun\nミヂカ\tみぢか\t8.0\tnoun\n\
+             Android\tあんどろいど\t11.2\tnoun\nアンドロイド\tあんどろいど\t11.9\tnoun\n\
+             Heroku\tへろく\t15.9\tname\nヘロク\tへろく\t15.9\tname\n\
+             に\tに\t3.0\tpart\nか\tか\t4.0\tpart\nで\tで\t3.0\tpart\nの\tの\t3.0\tpart\n",
+        );
+        for (typed, want) in [
+            ("midika", "みぢか"),
+            ("midikani", "みぢかに"),
+            ("madikani", "まぢかに"),
+            ("midikara", "midiから"),
+            ("midide", "midiで"),
+            ("midino", "midiの"),
+            ("andoroido", "あんどろいど"),
+            ("heroku", "heroku"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
     }
 
     fn shown(model: &MixedModel, typed: &str, before: Option<&str>) -> String {

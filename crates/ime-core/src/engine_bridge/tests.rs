@@ -1103,6 +1103,67 @@ fn a_pause_after_a_model_number_or_a_value_shows_the_particle() {
 }
 
 #[test]
+fn a_pause_shows_the_conversion_of_what_enter_reads() {
+    let typed = || {
+        let (mut bridge, mock) = bridge_with_mock();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        bridge.set_mixed(
+            Some(std::sync::Arc::new(
+                crate::mixed::MixedModel::load(&dir).unwrap(),
+            )),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing::default(),
+        );
+        bridge.cfg.live_conversion = true;
+        type_str(&mut bridge, "henkousiteok");
+        mock.set_result("へんこうしてお", &["変更してお"]);
+        bridge.apply_async_result();
+        assert_eq!(bridge.live_preedit(), "変更しておk");
+        assert_eq!(pause(&mut bridge), None);
+        assert_eq!(
+            mock.dispatched_readings().last().map(String::as_str),
+            Some("へんこうしてOK")
+        );
+        (bridge, mock)
+    };
+    let answered = || {
+        let (mut bridge, mock) = typed();
+        mock.set_result("へんこうしてOK", &["変更してOK"]);
+        let shown = preedit(&bridge.apply_async_result());
+        assert_eq!(shown.as_deref(), Some("変更してOK"));
+        assert_eq!(bridge.live_preedit(), "変更してOK");
+        (bridge, mock)
+    };
+    let (mut bridge, mock) = answered();
+    mock.set_result("へんこうしてOK", &["変更してOK"]);
+    assert_eq!(commits(&bridge.handle_enter().actions), ["変更してOK"]);
+
+    let (mut bridge, _mock) = answered();
+    let out = bridge.handle_char('u');
+    assert_eq!(preedit(&out.actions).as_deref(), Some("変更しておく"));
+
+    let (mut bridge, _mock) = answered();
+    let out = bridge.handle_backspace();
+    assert_eq!(preedit(&out.actions).as_deref(), Some("変更してお"));
+
+    let (mut bridge, mock) = typed();
+    bridge.handle_char('u');
+    mock.set_result("へんこうしてOK", &["変更してOK"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "変更しておく");
+
+    let (mut bridge, mock) = typed();
+    for _ in 0..2 {
+        bridge.handle_backspace();
+    }
+    type_str(&mut bridge, "hokahad");
+    assert!(bridge.composing.reads_otherwise_when_done());
+    let sent = mock.dispatched_readings().len();
+    pause(&mut bridge);
+    assert_eq!(mock.dispatched_readings().len(), sent);
+}
+
+#[test]
 fn a_pause_on_the_n_of_a_short_reading_shows_it_as_kana() {
     let (mut bridge, _mock) = bridge_with_mock();
     bridge.cfg.live_conversion = true;
@@ -5972,6 +6033,8 @@ fn composition_state_clear_resets_all_transient_fields() {
         }),
         done_due: Some(Instant::now()),
         done_shown: Some(("kaizen".into(), "改善".into())),
+        done_out: Some((1, "kaizen".into())),
+        done_converted: Some(("かいぜん".into(), "改善".into())),
         live_out: Some((1, "きょう".into())),
         last_segment_due: true,
         list_scores: HashMap::from([("今日".into(), -1.0)]),
@@ -6012,6 +6075,8 @@ fn composition_state_clear_resets_all_transient_fields() {
     assert!(comp.live_pick.is_none());
     assert!(comp.done_due.is_none());
     assert!(comp.done_shown.is_none());
+    assert!(comp.done_out.is_none());
+    assert!(comp.done_converted.is_none());
     assert!(comp.live_out.is_none());
     assert!(!comp.last_segment_due);
     assert!(comp.list_scores.is_empty());

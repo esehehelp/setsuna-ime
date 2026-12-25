@@ -234,6 +234,8 @@ pub(super) struct CompositionState {
     pub(super) live_pick: Option<LivePick>,
     pub(super) done_due: Option<Instant>,
     pub(super) done_shown: Option<(String, String)>,
+    pub(super) done_out: Option<(u64, String)>,
+    pub(super) done_converted: Option<(String, String)>,
     /// The request and the reading of the last live conversion asked for
     /// (`dispatch_live`), while it is on its way: what `settle_live` waits
     /// for and Space does not ask for again. Gone once a result of it or of

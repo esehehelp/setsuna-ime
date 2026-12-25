@@ -29,6 +29,8 @@ impl EngineBridge {
         // the input changed or is converted: the kana Escape showed go
         self.comp.kana_shown = false;
         self.comp.done_shown = None;
+        self.comp.done_out = None;
+        self.comp.done_converted = None;
         let unsure = !self.composing.pending_romaji().is_empty()
             || self.composing.ends_in_letters_typed_as_a_word();
         self.comp.done_due = (!force && unsure).then(|| {
@@ -472,18 +474,17 @@ impl EngineBridge {
         let Phase::Composing { candidates } = &self.phase else {
             return Vec::new();
         };
-        if !self.cfg.live_conversion
-            || self.input_mode != super::InputMode::Hiragana
-            || self.composing.is_ascii_mode()
-            || !self.composing.cursor_at_end()
-            || self.comp.kana_shown
-        {
+        if !self.shows_what_is_done() {
             return Vec::new();
         }
         let done = if self.composing.reads_otherwise_when_done() {
-            Some(self.composing.clone().commit())
+            let read = Some(self.composing.clone().commit())
                 .filter(|t| !t.chars().any(crate::reading_align::is_kana))
-                .or_else(|| self.letters_and_their_kana())
+                .or_else(|| self.letters_and_their_kana());
+            if read.is_none() {
+                self.convert_what_is_done();
+            }
+            read
         } else if self.composing.n_pending()
             && self.comp.list_reading == self.composing.live_reading()
         {
@@ -501,6 +502,63 @@ impl EngineBridge {
         };
         self.comp.done_shown = Some((self.composing.raw().to_string(), done.clone()));
         vec![Action::UpdatePreedit { text: done }]
+    }
+
+    fn shows_what_is_done(&self) -> bool {
+        matches!(self.phase, Phase::Composing { .. })
+            && self.cfg.live_conversion
+            && self.input_mode == super::InputMode::Hiragana
+            && !self.composing.is_ascii_mode()
+            && self.composing.cursor_at_end()
+            && !self.comp.kana_shown
+    }
+
+    fn convert_what_is_done(&mut self) {
+        let reading = self.composing.clone().commit_reading();
+        let typed_out = match self.composing.pending_romaji() {
+            "" => reading.ends_with(crate::reading_align::is_kana),
+            "k" => reading
+                .to_ascii_lowercase()
+                .strip_suffix("ok")
+                .is_some_and(|before| before.ends_with(['て', 'で', 'は', 'ら', 'も'])),
+            _ => false,
+        };
+        if !typed_out || self.too_short(&reading) {
+            return;
+        }
+        let Some(client) = &self.client else {
+            return;
+        };
+        let req_id = self.next_req_id();
+        let context = without_what_is_typed_again(&self.ctx.context, &reading);
+        client.dispatch(req_id, &context, &reading);
+        self.comp.done_out = Some((req_id, self.composing.raw().to_string()));
+    }
+
+    pub(super) fn show_done_converted(
+        &mut self,
+        typed: &str,
+        mut result: crate::engine_client::EngineResult,
+    ) -> Vec<Action> {
+        if typed != self.composing.raw() || !self.shows_what_is_done() {
+            return Vec::new();
+        }
+        self.order_engine_result(&mut result);
+        let raw = std::mem::take(&mut result.candidates);
+        let corrected = result.corrected_reading.as_deref();
+        let list = self.finish_list(&result.reading, corrected, raw, true);
+        let Some(top) = list.into_iter().next() else {
+            return Vec::new();
+        };
+        let mut done = self.composing.clone();
+        done.commit_reading();
+        let text = format!("{top}{}", done.commit_live_tail());
+        if text == self.live_preedit() {
+            return Vec::new();
+        }
+        self.comp.done_converted = Some((result.reading, top));
+        self.comp.done_shown = Some((typed.to_string(), text.clone()));
+        vec![Action::UpdatePreedit { text }]
     }
 
     fn kana_when_done(&self) -> Option<(String, String)> {
@@ -530,7 +588,10 @@ impl EngineBridge {
     pub(super) fn letters_of_the_particle_shown(&self) -> usize {
         let kana = |t: &str| t.ends_with(|c| matches!(c, 'ぁ'..='ん'));
         let typed = self.composing.live_reading();
-        if !self.done_shown().is_some_and(kana) || kana(&typed) {
+        if !self.done_shown().is_some_and(kana)
+            || kana(&typed)
+            || self.comp.done_converted.is_some()
+        {
             return 0;
         }
         let Some((letters, _)) = self.kana_when_done() else {
@@ -556,15 +617,18 @@ impl EngineBridge {
     }
 
     pub(super) fn take_done(&mut self) {
-        let shown = self.done_shown().is_some() && self.composing.n_pending();
+        let any = self.done_shown().is_some();
+        let shown = any && self.composing.n_pending();
         self.comp.done_shown = None;
-        if !shown || self.composing.reads_otherwise_when_done() {
+        let converted = self.comp.done_converted.take().filter(|_| any);
+        if converted.is_none() && (!shown || self.composing.reads_otherwise_when_done()) {
             return;
         }
         let Phase::Composing { candidates } = &self.phase else {
             return;
         };
-        let Some(top) = candidates.first().cloned() else {
+        let first = || candidates.first().cloned();
+        let Some(top) = converted.map(|(_, top)| top).or_else(first) else {
             return;
         };
         let reading = self.composing.commit_reading();
