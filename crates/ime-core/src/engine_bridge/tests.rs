@@ -2264,7 +2264,7 @@ fn a_casual_negative_goes_before_a_noun_that_costs_as_much() {
          期間\tきかん\t9.0\tnoun\n聞かん\tきかん\t14.4\tverb\n\
          民\tみん\t11.0\tnoun\n見ん\tみん\t11.5\tverb\n\
          込めん\tこめん\t16.0\tverb\nコメント\tこめんと\t8.0\tnoun\n\
-         塗らん\tぬらん\t17.0\tverb\n\
+         塗らん\tぬらん\t17.0\tverb\nわたせん\tわたせん\t13.0\tverb\n要らん\tいらん\t16.0\tverb\n\
          研鑽\tけんさん\t14.0\tnoun\n研\tけん\t11.0\tnoun\nさん\tさん\t5.0\tverb\n",
     );
     for (reading, top, other, first) in [
@@ -2285,6 +2285,31 @@ fn a_casual_negative_goes_before_a_noun_that_costs_as_much() {
                 reading: reading.into(),
                 candidates: vec![top.into(), other.into()],
                 scores: vec![-0.5, -5.0],
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::AsTyped);
+            assert_eq!(r.candidates[0], first, "{reading} {order:?}");
+        }
+    }
+    for (reading, list, scores, first) in [
+        (
+            "わたせんから",
+            ["渡船から", "わたせんから", "渡せんから"],
+            [-0.2, -4.3, -4.9],
+            "渡せんから",
+        ),
+        (
+            "いらん",
+            ["イラン", "いらん", "要らん"],
+            [-0.2, -2.5, -4.0],
+            "いらん",
+        ),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: list.map(String::from).to_vec(),
+                scores: scores.to_vec(),
                 ..Default::default()
             };
             order_candidates_with(Some(&lex), &mut r, order, Mend::AsTyped);

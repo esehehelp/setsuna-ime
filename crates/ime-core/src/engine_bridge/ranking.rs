@@ -116,6 +116,8 @@ const NEGATIVE_WITHIN: f32 = 7.5;
 const NEGATIVE_OVER: f32 = 1.0;
 const NEGATIVE_IN_KANA_OVER: f32 = -3.0;
 const NEEDLESS_OVER: f32 = 3.0;
+const IN_KANJI_WITHIN: f32 = 4.0;
+const KANA_NEGATIVES: &[&str] = &["いらん", "くれん"];
 
 const SLIP_GAP: f64 = 8.0;
 const SLIP_WORTH: f32 = 5.0;
@@ -308,17 +310,19 @@ fn with_its_negative(
     }
     let cut = is_cut_before_de(lex, &candidates[top]);
     let typing = lex.ends_in_a_loanword_begun(&candidates[top]);
-    order
+    let near = |i: usize| i != top && i < model.len() && model[top] - model[i] <= NEGATIVE_WITHIN;
+    let said: Vec<(usize, &str, f32)> = order
         .iter()
         .copied()
-        .filter(|&i| i != top && i < model.len() && model[top] - model[i] <= NEGATIVE_WITHIN)
-        .filter(|&i| {
-            let Some(verb) = negative_in(lex, &candidates[i]) else {
-                return false;
-            };
-            let needless = negative_said(&candidates[i]).is_some_and(|(word, more)| {
-                word.ends_with("いらん") && !["の", "と", "から"].contains(&more)
-            });
+        .filter(|&i| near(i))
+        .filter_map(|i| Some((i, negative_in(lex, &candidates[i])?, costs[i]?)))
+        .collect();
+    let &(first, verb, _) = said
+        .iter()
+        .filter(|(i, verb, cost)| {
+            let needless = verb.ends_with("いらん")
+                && negative_said(&candidates[*i])
+                    .is_some_and(|(_, more)| !["の", "と", "から"].contains(&more));
             if typing && !needless {
                 return false;
             }
@@ -327,9 +331,18 @@ fn with_its_negative(
                 0 => NEGATIVE_IN_KANA_OVER,
                 _ => NEGATIVE_OVER,
             };
-            costs[i].is_some_and(|c| c <= at_top + over)
+            *cost <= at_top + over
         })
-        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+        .max_by(|a, b| model[a.0].total_cmp(&model[b.0]))?;
+    if kanji_in(verb) > 0 || KANA_NEGATIVES.iter().any(|v| verb.ends_with(v)) {
+        return Some(first);
+    }
+    let worth = |&(i, _, cost): &(usize, &str, f32)| model[i] - cost / 2.0;
+    said.iter()
+        .filter(|(i, verb, _)| kanji_in(verb) > 0 && model[first] - model[*i] <= IN_KANJI_WITHIN)
+        .max_by(|a, b| worth(a).total_cmp(&worth(b)))
+        .map(|(i, _, _)| *i)
+        .or(Some(first))
 }
 
 pub(super) fn casual_ends(reading: &str) -> usize {
