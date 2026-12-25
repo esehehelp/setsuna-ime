@@ -760,7 +760,43 @@ impl MixedModel {
                 return typing;
             }
         }
-        self.words_shown_whole(typed, before, fin, lexicon, done)
+        let done = self.words_shown_whole(typed, before, fin, lexicon, done);
+        self.words_after_a_sign(typed, fin, lexicon, done)
+    }
+
+    fn words_after_a_sign(
+        &self,
+        typed: &str,
+        fin: bool,
+        lexicon: Option<&Lexicon>,
+        spans: Vec<Span>,
+    ) -> Vec<Span> {
+        let chars: Vec<char> = typed.chars().collect();
+        let mut english = Vec::new();
+        for start in 1..chars.len() {
+            if !opens_a_word(&chars[..start])
+                || !chars[start].is_ascii_alphabetic()
+                || in_english(&spans, start)
+            {
+                continue;
+            }
+            let end = (start..chars.len())
+                .find(|&i| !chars[i].is_ascii_alphanumeric() && !".-_".contains(chars[i]))
+                .unwrap_or(chars.len());
+            let word: String = chars[start..end].iter().collect();
+            let alone = self.segment_once(&word, None, fin || end < chars.len(), lexicon);
+            if alone.first().is_some_and(|s| {
+                s.lang == Lang::En && s.start == 0 && s.end >= SHORTEST_AFTER_A_SIGN
+            }) {
+                english.extend(
+                    alone
+                        .iter()
+                        .filter(|s| s.lang == Lang::En)
+                        .map(|s| (start + s.start, start + s.end)),
+                );
+            }
+        }
+        protect_ranges(&english, spans)
     }
 
     fn words_shown_whole(
@@ -4687,6 +4723,16 @@ fn ends_in(text: &[char], end: &str) -> bool {
     end.chars().rev().all(|c| letters.next() == Some(&c))
 }
 
+const SHORTEST_AFTER_A_SIGN: usize = 3;
+
+fn opens_a_word(upto: &[char]) -> bool {
+    match upto {
+        [.., before, '\''] => !before.is_ascii_alphabetic(),
+        [.., sign] => sign.is_ascii_punctuation() && !".-_@".contains(*sign),
+        [] => false,
+    }
+}
+
 fn starts_in(text: &[char], start: &str) -> bool {
     let mut letters = text.iter();
     start.chars().all(|c| letters.next() == Some(&c))
@@ -6768,6 +6814,36 @@ pub(crate) mod tests {
         ] {
             assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
         }
+    }
+
+    #[test]
+    fn an_english_word_after_a_sign_is_read_as_at_the_start_of_a_line() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for word in ["include", "abstract", "online", "image"] {
+            let alone = cased(&m, word, None);
+            assert_eq!(alone, word);
+            for sign in ["#", "\"", "(", "[", "<", "=", "+", "&", ":", ";", "!", "%"] {
+                let shown = cased(&m, &format!("kekka{sign}{word}"), None);
+                assert!(shown.ends_with(word), "{shown}");
+            }
+        }
+        for (typed, read) in [
+            ("dnd!hand", "DND!hand"),
+            ("opera/print", "opera/print"),
+            ("kin'youbi", "きんようび"),
+            ("sou,abstractwoyomu", "そう、abstractをよむ"),
+        ] {
+            assert_eq!(cased(&m, typed, None), read, "{typed}");
+        }
+        for word in ["sakana", "hatake", "onegai", "daijoubu"] {
+            let alone = cased(&m, word, None);
+            for sign in ["#", "\"", "=", "/", ":", "~"] {
+                let shown = cased(&m, &format!("kekka{sign}{word}"), None);
+                assert!(shown.ends_with(&alone), "{shown}");
+            }
+        }
+        assert_eq!(cased(&m, "/sakamoto", None), "／sakamoto");
     }
 
     #[test]
