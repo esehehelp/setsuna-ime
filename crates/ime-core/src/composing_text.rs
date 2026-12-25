@@ -424,6 +424,48 @@ impl ComposingText {
         &self.raw
     }
 
+    pub(crate) fn raw_len(&self) -> usize {
+        self.raw.chars().count()
+    }
+
+    pub(crate) fn raw_before_last(&self) -> Option<char> {
+        self.raw.chars().rev().nth(1)
+    }
+
+    pub(crate) fn takes_romaji_at_the_end(&self) -> bool {
+        self.mixed.is_some()
+            && self.mode == InputMode::Hiragana
+            && !self.ascii_mode_active
+            && self.cursor == self.raw_len()
+            && crate::romaji_table::active().is_none()
+    }
+
+    pub(crate) fn remove_raw(&mut self, at: usize) {
+        let same = self.typed_raw.chars().count() == self.raw_len();
+        let without = |text: &str| -> String {
+            let kept = text.chars().enumerate().filter(|(i, _)| *i != at);
+            kept.map(|(_, c)| c).collect()
+        };
+        self.raw = without(&self.raw);
+        self.typed_raw = if same {
+            without(&self.typed_raw)
+        } else {
+            crate::char_forms::romaji_of(&self.raw)
+        };
+        self.cursor = self.cursor.min(self.raw_len());
+        self.recompute(false);
+    }
+
+    pub(crate) fn extra_of_a_pair(&self, first: usize) -> Option<usize> {
+        let model = &self.mixed.as_ref()?.model;
+        let raw: Vec<char> = self.raw.chars().collect();
+        let of_a_word = |c: &char| c.is_ascii_lowercase() || *c == '-';
+        let other = raw[..first].iter().rposition(|c| !of_a_word(c));
+        let from = other.map_or(0, |i| i + 1);
+        crate::typo::extra_of_a_pair(&raw[from..], first - from, model)
+            .map(|second| first + usize::from(second))
+    }
+
     /// Switch the input mode while preserving any uncommitted buffer and
     /// re-rendering it according to `mode`.
     pub fn set_mode(&mut self, mode: InputMode) {

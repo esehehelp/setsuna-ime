@@ -32,6 +32,8 @@ const WORD_COST: f32 = 17.0;
 const SPELT_BETTER: f32 = 1.0;
 const VOICING_PLAIN: f64 = 9.5;
 const SPELLINGS: usize = 12;
+const PAIR_READS_BETTER: f64 = 8.0;
+const PAIR_TOLD_APART: f64 = 2.0;
 const VOWELS: [char; 5] = ['あ', 'い', 'う', 'え', 'お'];
 const AFTER_N: [char; 5] = ['な', 'に', 'ぬ', 'ね', 'の'];
 const N_WORD_COST: f32 = 14.2;
@@ -392,6 +394,18 @@ pub fn voicing_with(
         }
     }
     changed.then(|| chars.into_iter().collect())
+}
+
+pub(crate) fn extra_of_a_pair(typed: &[char], first: usize, lm: &MixedModel) -> Option<bool> {
+    let cost = |left_out: Option<usize>| {
+        let kept = typed.iter().enumerate();
+        let kept = kept.filter(|(i, _)| Some(*i) != left_out).map(|(_, c)| *c);
+        lm.typed_cost(&kept.collect::<String>())
+    };
+    let (first, second) = (cost(Some(first)), cost(Some(first + 1)));
+    let sure = (first - second).abs() >= PAIR_TOLD_APART
+        && cost(None) - first.min(second) >= PAIR_READS_BETTER;
+    sure.then_some(second < first)
 }
 
 fn has_an_n_too_few(typed: &str) -> bool {

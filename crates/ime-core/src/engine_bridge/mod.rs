@@ -30,6 +30,7 @@ mod async_jobs;
 mod commands;
 mod handlers;
 mod live_cache;
+mod presses;
 mod ranking;
 mod reconvert;
 mod segment_edit;
@@ -230,6 +231,7 @@ pub struct EngineBridge {
     >,
     translated_at: Option<std::time::Instant>,
     unanswered: bool,
+    presses: presses::Presses,
 }
 
 impl EngineBridge {
@@ -255,6 +257,7 @@ impl EngineBridge {
             analyses: Default::default(),
             translated_at: None,
             unanswered: false,
+            presses: Default::default(),
             rewriter: None,
             lexicon: None,
             symbol_dict: frontend

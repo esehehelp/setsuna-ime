@@ -6,7 +6,7 @@ use std::rc::Rc;
 use windows::core::*;
 use windows::Win32::Foundation::{BOOL, E_FAIL, FALSE, LPARAM, TRUE, WPARAM};
 use windows::Win32::UI::TextServices::*;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{GetMessageTime, PostMessageW};
 
 use crate::keymap::{classify_vk, Mods, OnOff};
 use crate::placement::Rect;
@@ -42,9 +42,10 @@ impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
     fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
         setsuna_core::diagnostics::log(format!(
-            "OnKeyDown vk={} pic={}",
+            "OnKeyDown vk={} pic={} at={}",
             key_for_log(vk),
-            pic.is_some()
+            pic.is_some(),
+            unsafe { GetMessageTime() } as u32
         ));
         self.guarded("OnKeyDown", pic, Ok(FALSE), || self.key_down(pic, vk))
     }
@@ -213,7 +214,10 @@ impl SetsunaTextService_Impl {
                     // modifier was held at the time of the keypress.
                     inner.engine.handle_shifted_alpha(c)
                 }
-                KeyKind::Char(c) => inner.engine.handle_char(c),
+                KeyKind::Char(c) => {
+                    inner.engine.key_came_at(unsafe { GetMessageTime() } as u32);
+                    inner.engine.handle_char(c)
+                }
                 KeyKind::Backspace => inner.engine.handle_backspace(),
                 KeyKind::Enter => inner.engine.handle_enter(),
                 KeyKind::Escape => inner.engine.handle_escape(),

@@ -3426,6 +3426,10 @@ impl MixedModel {
         self.name_weight_of(word)
     }
 
+    pub(crate) fn typed_cost(&self, typed: &str) -> f64 {
+        self.segment_masked(typed, None, false, None).1
+    }
+
     /// −ln P of `kana` as a reading by the kana model (start and end
     /// included): how Japanese-like it reads (typo correction's judge).
     pub fn kana_cost(&self, kana: &str) -> f64 {

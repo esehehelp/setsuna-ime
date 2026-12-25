@@ -404,7 +404,7 @@ impl EngineBridge {
         self.ctx.passing
     }
 
-    pub fn handle_char(&mut self, c: char) -> KeyOutcome {
+    pub(super) fn take_char(&mut self, c: char) -> KeyOutcome {
         if self.passes(c) {
             return not_consumed();
         }
@@ -466,6 +466,7 @@ impl EngineBridge {
             }
         }
         self.composing.input_char(c);
+        self.drop_the_extra_key();
         let candidates = self.dispatch_live();
         let preedit = self.live_preedit();
         self.phase = Phase::Composing { candidates };

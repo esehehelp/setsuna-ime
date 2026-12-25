@@ -5712,6 +5712,100 @@ fn zu_for_du_converts_as_du_and_the_reading_typed_comes_too() {
     assert_eq!(mock.dispatched_readings().last().unwrap(), "つずく");
 }
 
+fn type_at(bridge: &mut EngineBridge, keys: &[(&str, u32)]) {
+    let mut at = u32::MAX - 500;
+    for (key, after) in keys {
+        for (i, c) in key.chars().enumerate() {
+            at = at.wrapping_add(if i == 0 { *after } else { 90 });
+            bridge.key_came_at(at);
+            bridge.handle_char(c);
+        }
+    }
+}
+
+#[test]
+fn of_two_keys_hit_together_the_extra_one_is_left_out() {
+    for (keys, want) in [
+        (&[("soreru", 90), ("0", 90), ("-", 0)][..], "それるー"),
+        (&[("soreru", 90), ("-", 90), ("0", 15)], "それるー"),
+        (&[("dakena", 90), (",", 90), (".", 16)], "だけな、"),
+        (&[("dakena", 90), (".", 90), (",", 0)], "だけな。"),
+        (&[("bendasi", 90), ("m", 90), (",", 15)], "べんだし、"),
+        (
+            &[("intanetto", 90), ("f", 90), ("g", 0), ("a", 90)],
+            "いんたねっとが",
+        ),
+        (
+            &[("intanetto", 90), ("g", 90), ("f", 0), ("a", 90)],
+            "いんたねっとが",
+        ),
+        (
+            &[("ki", 90), ("t", 90), ("r", 0), ("eiruyo", 90)],
+            "きているよ",
+        ),
+    ] {
+        let (mut bridge, _) = voicing_bridge();
+        type_at(&mut bridge, keys);
+        assert_eq!(bridge.composing.full_reading(), want, "{keys:?}");
+    }
+}
+
+#[test]
+fn keys_typed_one_after_the_other_are_all_kept() {
+    for (keys, want) in [
+        (
+            &[("reberu", 90), ("0", 90), ("-", 60), ("5", 90)][..],
+            "れべる0-5",
+        ),
+        (&[("era-", 90), ("0", 40), ("ken", 90)], "えらー0けん"),
+        (&[("reberu", 0), ("0", 0), ("-", 0)], "れべる0-"),
+        (
+            &[("so", 90), ("k", 90), ("o", 0), ("madedesu", 90)],
+            "そこまでです",
+        ),
+        (
+            &[("so", 90), ("s", 90), ("a", 15), ("kudesu", 90)],
+            "そさくです",
+        ),
+    ] {
+        let (mut bridge, _) = voicing_bridge();
+        type_at(&mut bridge, keys);
+        assert_eq!(bridge.composing.full_reading(), want, "{keys:?}");
+    }
+    let (mut bridge, _) = voicing_bridge();
+    let mut at = 0;
+    for c in "reberu0-".chars() {
+        at += 5;
+        bridge.key_came_at(at);
+        bridge.handle_char(c);
+    }
+    assert_eq!(bridge.composing.full_reading(), "れべる0-");
+    let (mut bridge, _) = voicing_bridge();
+    bridge.cfg.typo_correction = false;
+    type_at(&mut bridge, &[("soreru", 90), ("0", 90), ("-", 0)]);
+    assert_eq!(bridge.composing.full_reading(), "それる0-");
+}
+
+#[test]
+fn a_pair_that_reads_well_either_way_is_kept() {
+    let (mut bridge, _) = voicing_bridge();
+    type_at(
+        &mut bridge,
+        &[("intanetto", 90), ("h", 90), ("g", 0), ("a", 90)],
+    );
+    assert_eq!(bridge.composing.full_reading(), "いんたねっとhが");
+}
+
+#[test]
+fn a_key_taken_back_leaves_no_pair_behind() {
+    let (mut bridge, _) = voicing_bridge();
+    type_at(&mut bridge, &[("intanetto", 90), ("h", 90), ("g", 0)]);
+    bridge.handle_backspace();
+    bridge.handle_backspace();
+    type_at(&mut bridge, &[("ga", 90)]);
+    assert_eq!(bridge.composing.full_reading(), "いんたねっとが");
+}
+
 #[test]
 fn a_stray_letter_does_not_turn_the_text_converted_back_to_kana() {
     let (mut bridge, mock) = voicing_bridge();
