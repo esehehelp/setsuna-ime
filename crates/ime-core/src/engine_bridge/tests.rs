@@ -2182,6 +2182,39 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
 }
 
 #[test]
+fn an_adjective_and_its_ending_go_before_a_noun_that_costs_more() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "高い\tたかい\t7.0\tadj\n高石\tたかいし\t14.8\tpropn\nし\tし\t3.4\tpart\n\
+         濃い\tこい\t10.5\tadj\n小石\tこいし\t13.9\tnoun\n\
+         赤い\tあかい\t9.0\tadj\n子\tね\t12.0\tnoun\nね\tね\t4.0\tpart\n\
+         恋\tこい\t11.0\tnoun\nと\tと\t3.0\tpart\n\
+         多\tおお\t9.0\tadj\n大杉\tおおすぎ\t14.9\tpropn\nすぎ\tすぎ\t4.0\tsuff\n\
+         上\tうえ\t9.0\tnoun\n上杉\tうえすぎ\t10.0\tpropn\n",
+    );
+    for (reading, top, other, first) in [
+        ("たかいし", "高石", "高いし", "高いし"),
+        ("たかいし。", "高石。", "高いし。", "高いし。"),
+        ("こいし", "小石", "濃いし", "小石"),
+        ("あかいね", "赤い子", "赤いね", "赤いね"),
+        ("こいと", "恋と", "濃いと", "恋と"),
+        ("おおすぎ", "大杉", "多すぎ", "多すぎ"),
+        ("うえすぎ", "上杉", "上すぎ", "上杉"),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: vec![top.into(), other.into()],
+                scores: vec![-0.5, -4.0],
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::AsTyped);
+            assert_eq!(r.candidates[0], first, "{reading} {order:?}");
+        }
+    }
+}
+
+#[test]
 fn katakana_the_lexicon_finds_needless_gives_way_to_kanji() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let lex = crate::lexicon::Lexicon::from_table(

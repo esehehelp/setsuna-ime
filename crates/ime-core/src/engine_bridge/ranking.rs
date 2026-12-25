@@ -43,6 +43,8 @@ const KATAKANA_WITHIN: f32 = 6.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
     Verb,
+    Adjective,
+    Stem,
     Noun,
     Te,
     De,
@@ -79,6 +81,13 @@ const ENDINGS: &[Ending] = &[
     ending("だけ", After::Noun, 0.3, 5.0),
     ending("より", After::Noun, 0.3, 5.0),
     ending("なの", After::Noun, 0.3, 5.0),
+    ending("から", After::Adjective, -1.0, 4.5),
+    ending("かも", After::Adjective, -2.0, 4.5),
+    ending("し", After::Adjective, -1.1, 4.5),
+    ending("と", After::Adjective, -1.0, 4.5),
+    ending("か", After::Adjective, -2.0, 5.5),
+    ending("ね", After::Adjective, 0.3, 5.0),
+    ending("すぎ", After::Stem, -0.5, 4.5),
     ending("ね", After::Verb, 0.3, 7.5),
     ending("か", After::Verb, 0.3, 7.5),
     ending("よ", After::Verb, 0.3, 7.5),
@@ -170,6 +179,8 @@ fn said_ending(text: &str) -> Option<(&'static Ending, &str)> {
             last.is_some_and(|c| "うくぐすつぬぶむる".contains(c)) && word.chars().nth(1).is_some();
         match e.after {
             After::Verb => verb,
+            After::Adjective => last == Some('い') && word.chars().nth(1).is_some(),
+            After::Stem => last.is_some_and(crate::reading_align::is_kanji),
             After::Noun => {
                 verb || last
                     .is_some_and(|c| crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ー'))
