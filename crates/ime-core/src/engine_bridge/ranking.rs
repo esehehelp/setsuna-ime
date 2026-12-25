@@ -537,6 +537,7 @@ pub(super) fn order_candidates_with(
 }
 
 const TYPED_AT: usize = 8;
+const COUNT_AT: usize = 2;
 
 /// The engine's candidates more than `NO_LEXICON_MARGIN` below its top
 /// dropped, the top kept (the reading and its katakana come after, from
@@ -855,6 +856,9 @@ impl EngineBridge {
             list.extend(late.iter().cloned());
         }
         list.extend(other_late.iter().cloned());
+        if let Some(count) = crate::mixed::count_in_a_short_unit(&alt.typed) {
+            list.insert(list.len().min(COUNT_AT), count);
+        }
         if alt.typed_early {
             list.insert(list.len().min(TYPED_AT), alt.typed.clone());
         } else {

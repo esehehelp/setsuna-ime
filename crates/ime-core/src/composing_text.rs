@@ -727,6 +727,7 @@ impl ComposingText {
             spans
                 .last()
                 .is_some_and(|span| (english(span) || phrase_colon) && span.end == len)
+                && !crate::mixed::ends_in_a_unit_after_japanese(chars, spans)
         })
         .unwrap_or(false)
     }

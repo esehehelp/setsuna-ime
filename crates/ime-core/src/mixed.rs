@@ -3314,6 +3314,12 @@ impl MixedModel {
         } else {
             0
         };
+        if casing.names != NameCase::Off {
+            spans = with_volts(&chars, &spans);
+            for span in spans.iter().filter(|s| s.lang == Lang::En) {
+                unit_case(&mut chars, &spans, span);
+            }
+        }
         for (k, span) in spans.iter().enumerate().filter(|(_, s)| s.lang == Lang::En) {
             // a unit after a number stays (100km, 173cm, m2), and so does
             // what follows a dot (sitemap1.xml)
@@ -4702,6 +4708,115 @@ fn number_unit(word: &str, prefix: bool) -> bool {
     let fits =
         |u: &str| u == letters || prefix && u.len() > letters.len() && u.starts_with(letters);
     UNITS.iter().any(|u| fits(u)) || CASED_UNITS.iter().any(|u| fits(u))
+}
+
+const UNIT_CASE: &[&str] = &[
+    "V", "kV", "mV", "uV", "uA", "kW", "mW", "uW", "Wh", "kWh", "mAh", "Hz", "kHz", "MHz", "GHz",
+    "uF", "nF", "pF", "mH", "uH", "dB", "dBm", "KB", "MB", "GB", "TB", "Mbps", "Gbps", "kPa",
+    "MPa", "hPa",
+];
+
+const SHORT_UNITS: &[(&str, &str)] = &[
+    ("a", "A"),
+    ("w", "W"),
+    ("k", "K"),
+    ("c", "℃"),
+    ("f", "F"),
+    ("h", "H"),
+    ("ma", "mA"),
+    ("ah", "Ah"),
+];
+
+fn is_in_a_number(c: &char) -> bool {
+    c.is_ascii_digit() || matches!(c, '.' | ',')
+}
+
+fn ends_in_a_count(chars: &[char], spans: &[Span], at: usize) -> bool {
+    let before = &chars[..at];
+    let last = before.iter().rposition(|c| !is_in_a_number(c));
+    let ends_a_kana = |i: usize| {
+        matches!(chars[i], 'a' | 'i' | 'u' | 'e' | 'o' | 'n')
+            && spans
+                .iter()
+                .any(|s| s.lang == Lang::Ja && (s.start..s.end).contains(&i))
+    };
+    before.last().is_some_and(char::is_ascii_digit)
+        && last.is_none_or(|i| !chars[i].is_ascii_alphabetic() || ends_a_kana(i))
+}
+
+fn unit_case(chars: &mut [char], spans: &[Span], span: &Span) {
+    let digits = chars[span.start..span.end]
+        .iter()
+        .take_while(|c| is_in_a_number(c))
+        .count();
+    let start = span.start + digits;
+    let typed: String = chars[start..span.end].iter().collect();
+    let unit = UNIT_CASE.iter().find(|u| u.to_ascii_lowercase() == typed);
+    if let Some(unit) = unit.filter(|_| ends_in_a_count(chars, spans, start)) {
+        for (c, u) in chars[start..span.end].iter_mut().zip(unit.chars()) {
+            *c = u;
+        }
+    }
+}
+
+pub(crate) fn ends_in_a_unit_after_japanese(chars: &[char], spans: &[Span]) -> bool {
+    let Some((last, before)) = spans.split_last().filter(|(s, _)| s.lang == Lang::En) else {
+        return false;
+    };
+    let digits = chars[last.start..last.end]
+        .iter()
+        .take_while(|c| is_in_a_number(c))
+        .count();
+    let word: String = chars[last.start + digits..last.end].iter().collect();
+    let lower = word.to_ascii_lowercase();
+    let is_a_unit = UNITS.contains(&lower.as_str())
+        || UNIT_CASE.iter().any(|u| u.to_ascii_lowercase() == lower);
+    is_a_unit
+        && ends_in_a_count(chars, spans, last.start + digits)
+        && before.iter().any(|s| {
+            s.lang == Lang::Ja && chars[s.start..s.end].iter().any(char::is_ascii_alphabetic)
+        })
+}
+
+pub(crate) fn count_in_a_short_unit(typed: &str) -> Option<String> {
+    let letters = typed.trim_start_matches(|c| is_in_a_number(&c));
+    let number = &typed[..typed.len() - letters.len()];
+    let unit = SHORT_UNITS
+        .iter()
+        .find(|(keys, _)| *keys == letters)
+        .map(|(_, unit)| unit)?;
+    number
+        .ends_with(|c: char| c.is_ascii_digit())
+        .then(|| format!("{number}{unit}"))
+}
+
+fn with_volts(chars: &[char], spans: &[Span]) -> Vec<Span> {
+    let goes_on = |c: &char| matches!(c, 'a' | 'i' | 'u' | 'e' | 'o' | 'y' | 'v' | '0'..='9');
+    let is_a_unit = |i: usize| {
+        chars[i] == 'v'
+            && !chars.get(i + 1).is_some_and(goes_on)
+            && ends_in_a_count(chars, spans, i)
+    };
+    let mut out = Vec::with_capacity(spans.len());
+    for mut span in spans.iter().copied() {
+        for i in span.start..span.end {
+            if span.lang == Lang::Ja && is_a_unit(i) {
+                if span.start < i {
+                    out.push(Span { end: i, ..span });
+                }
+                out.push(Span {
+                    lang: Lang::En,
+                    start: i,
+                    end: i + 1,
+                });
+                span.start = i + 1;
+            }
+        }
+        if span.start < span.end {
+            out.push(span);
+        }
+    }
+    out
 }
 
 fn letters_by_a_slash(typed: &str, fin: bool) -> bool {
@@ -6394,6 +6509,32 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_count_in_a_short_unit_is_offered_and_a_unit_after_japanese_converts() {
+        let offered = |typed: &str| count_in_a_short_unit(typed);
+        assert_eq!(offered("5a").as_deref(), Some("5A"));
+        assert_eq!(offered("1.5w").as_deref(), Some("1.5W"));
+        assert_eq!(offered("20c").as_deref(), Some("20℃"));
+        assert_eq!(offered("100ma").as_deref(), Some("100mA"));
+        assert_eq!(offered("a"), None);
+        assert_eq!(offered("5ai"), None);
+        assert_eq!(offered("v5a"), None);
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, want) in [
+            ("memoriha16gb", true),
+            ("sensaha3.3v", true),
+            ("nagasaha30cm", true),
+            ("16gb", false),
+            ("use 16gb", false),
+            ("korehagoogle", false),
+        ] {
+            let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), None);
+            let ends = ends_in_a_unit_after_japanese(&chars, &spans);
+            assert_eq!(ends, want, "{typed}");
+        }
+    }
+
     /// The shipped model's weights of 2026-11-24: a two-letter word a slip
     /// would leave a letter of, a number's unit, romaji and an initial run
     /// together, a laugh, a word written `iOS`; and `max` read as English
@@ -6426,8 +6567,17 @@ pub(crate) mod tests {
             ("5kotae", "5こたえ"),
             ("10kwo", "10kを"),
             ("4.7kwotukau", "4.7kをつかう"),
-            ("5kwijou", "5kwいじょう"),
-            ("5kwwotukau", "5kwをつかう"),
+            ("5kwijou", "5kWいじょう"),
+            ("5kwwotukau", "5kWをつかう"),
+            ("5vno12v", "5Vの12V"),
+            ("sensaha3.3v", "せんさは3.3V"),
+            ("5vododeru", "5ゔぉどでる"),
+            ("memoriha16gb", "めもりは16GB"),
+            ("50hzde", "50Hzで"),
+            ("10uf", "10uF"),
+            ("3mm", "3mm"),
+            ("ver3v", "ver3v"),
+            ("wifi5ghz", "wifi5ghz"),
             ("5Vkara3.3V", "5Vから3.3V"),
             ("5Vno12V", "5Vの12V"),
             ("12Vto5V", "12Vと5V"),
