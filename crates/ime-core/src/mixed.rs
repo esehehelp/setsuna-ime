@@ -368,7 +368,9 @@ const BEFORE_A_CUT_WORD: &[&str] = &[
     "の", "しい", "を", "は", "が", "も", "に", "で", "と", "へ", "や", "る",
 ];
 const CUT_WORD_WITHIN: f64 = 10.0;
-const WORD_BEFORE_A_CUT: f32 = 9.0;
+const SHORT_WORD_BEFORE_A_CUT: f32 = 9.0;
+const WORD_BEFORE_A_CUT: f32 = 11.5;
+const WORD_OVER_AN_EDGE: f32 = 12.0;
 const LETTER_NUMBER_WORD: u32 = 10;
 const FILE_ENGLISH: u32 = 20;
 const NOUN_WITHIN: f32 = 1.5;
@@ -2018,15 +2020,16 @@ impl MixedModel {
                         .known_among(begun[word.len()], &word)
                         .filter(|&f| f >= p.kana_word_floor);
                     let (ka, kb) = (at[i], at[j]);
+                    let before = |b: &&str| ends_in(&kana[..ka], b);
+                    let long = b - a >= LONG_WORD;
+                    let opens = if ka == 0 {
+                        a == 0 || !chars[a - 1].is_ascii_alphanumeric()
+                    } else {
+                        BEFORE_A_NOUN.iter().any(before) || long && WORD_AFTER.iter().any(before)
+                    };
+                    let after_a_word = || opens || stands_after_a_word(lexicon, &kana, ka, kb);
                     let stands = |as_ja: f64| {
-                        let before = |b: &&str| ends_in(&kana[..ka], b);
-                        let opens = if ka == 0 {
-                            a == 0 || !chars[a - 1].is_ascii_alphanumeric()
-                        } else {
-                            BEFORE_A_NOUN.iter().any(before)
-                                || b - a >= LONG_WORD && WORD_AFTER.iter().any(before)
-                        };
-                        if !opens {
+                        if !opens && (ka == 0 || !long) {
                             return false;
                         }
                         let rest = &chars[b..span.end];
@@ -2065,7 +2068,8 @@ impl MixedModel {
                                     lexicon,
                                     &word,
                                     &kana[ka..kb].iter().collect::<String>(),
-                                )))
+                                ))
+                            && after_a_word())
                     {
                         continue;
                     }
@@ -2133,6 +2137,7 @@ impl MixedModel {
                     if by <= 0.0
                         && stands(as_ja)
                         && self.is_no_word_in_kana(lexicon, &word, &spelled, &right)
+                        && after_a_word()
                     {
                         by = f64::MIN_POSITIVE;
                     }
@@ -2366,8 +2371,9 @@ impl MixedModel {
                 mask[a..b].fill(Some(Lang::En));
                 let (read, whole) = self.segment_masked(typed, before, fin, Some(&mask));
                 let gap = whole - cost;
+                let digraph = matches!(chars[b - 1], 'c' | 's') && chars.get(b) == Some(&'h');
                 if best.as_ref().is_none_or(|(least, _, _)| gap < *least)
-                    && (gap <= limit && stands_alone(&chars, fin, &read, (from..=a, b))
+                    && (gap <= limit && !digraph && stands_alone(&chars, fin, &read, (from..=a, b))
                         || gap <= CUT_WORD_WITHIN
                             && stands_between_words(&chars, fin, lexicon, &read, (a, b)))
                 {
@@ -2417,7 +2423,10 @@ impl MixedModel {
                         break;
                     }
                     let digraph = matches!(chars[b - 1], 'c' | 's') && chars.get(b) == Some(&'h');
-                    if !digraph && seen(a, b) >= known && whole_kana(&chars[a..b]).is_none() {
+                    if !(digraph && inside)
+                        && seen(a, b) >= known
+                        && whole_kana(&chars[a..b]).is_none()
+                    {
                         found.push((if inside { from } else { a }, a, b));
                     }
                 }
@@ -3918,10 +3927,12 @@ fn stands_between_words(
     opens
         && spans.get(at + 1).and_then(kana).is_some_and(|k| {
             let run = &chars[b..];
+            let inside = |c: char| "んーゃゅょぁぃぅぇぉ".contains(c);
             PARTICLES
                 .iter()
                 .chain(PARTICLES_AFTER_A_KNOWN_WORD)
                 .any(|p| starts_in(run, p))
+                && !k.chars().nth(1).is_some_and(inside)
                 || SURU.iter().any(|s| k.starts_with(s))
         })
 }
@@ -3929,13 +3940,32 @@ fn stands_between_words(
 fn ends_a_word(kana: &str, lexicon: Option<&Lexicon>) -> bool {
     BEFORE_A_CUT_WORD.iter().any(|b| kana.ends_with(b))
         || lexicon.is_some_and(|l| {
-            kana.char_indices().rev().take(6).skip(1).any(|(at, _)| {
-                let words = l.words(&kana[at..], 1);
-                words
-                    .first()
-                    .is_some_and(|(_, cost)| *cost <= WORD_BEFORE_A_CUT)
+            let ends = kana.char_indices().rev().zip(1..=6).skip(1);
+            ends.into_iter().any(|((at, _), n)| {
+                let most = if n == 2 {
+                    SHORT_WORD_BEFORE_A_CUT
+                } else {
+                    WORD_BEFORE_A_CUT
+                };
+                is_a_word_within(l, &kana[at..], most)
             })
         })
+}
+
+fn stands_after_a_word(lexicon: &Lexicon, kana: &[char], from: usize, to: usize) -> bool {
+    let text = |a: usize, b: usize| kana[a..b].iter().collect::<String>();
+    let crossed = |at: usize| {
+        (at.saturating_sub(4)..at).any(|a| {
+            (at + 1..=(at + 4).min(kana.len()))
+                .any(|b| is_a_word_within(lexicon, &text(a, b), WORD_OVER_AN_EDGE))
+        })
+    };
+    ends_a_word(&text(0, from), Some(lexicon)) && !crossed(from) && !crossed(to)
+}
+
+fn is_a_word_within(lexicon: &Lexicon, kana: &str, most: f32) -> bool {
+    let words = lexicon.words(kana, 1);
+    words.first().is_some_and(|(_, cost)| *cost <= most)
 }
 
 fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -6671,6 +6701,27 @@ pub(crate) mod tests {
             ("imanorisknosettei", "いまのriskのせってい"),
             ("watasiha", "わたしは"),
             ("bunsyoutmo", "ぶんしょうtも"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn an_english_word_kana_can_spell_stands_after_a_whole_word() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let lexicon = Lexicon::from_table(
+            "多分\tたぶん\t11.3\tadv\n最近\tさいきん\t8.7\tnoun\nだ\tだ\t3.0\taux\n\
+             の\tの\t2.0\tpart\nに\tに\t2.0\tpart\nを\tを\t2.0\tpart\nは\tは\t2.0\tpart\n\
+             これ\tこれ\t6.1\tpron\n後\tあと\t8.4\tnoun\nと\tと\t2.0\tpart\nなんか\tなんか\t9.0\tadv\n\
+             から\tから\t3.0\tpart\n今\tいま\t7.7\tnoun\n時\tし\t9.0\tnoun\nドウ\tどう\t7.0\tadv\n",
+        );
+        for (typed, want) in [
+            ("tabunsafariwo", "たぶんsafariを"),
+            ("saikinnorangeni", "さいきんorangeに"),
+            ("karakoreatonannka", "からこれあとなんか"),
+            ("tabunncmoshadou", "たぶんcmosはどう"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
