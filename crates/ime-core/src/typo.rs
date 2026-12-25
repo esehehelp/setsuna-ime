@@ -23,6 +23,7 @@ use crate::mixed::MixedModel;
 /// are swapped: names (鹿角 かづの, 兎束 うづか, 牛頭 ごず) and a reading
 /// starting inside a word (づけた).
 pub const VOICING_FIX: f64 = 2.0;
+const VOICING_FIRST: f64 = 8.5;
 /// Short of `VOICING_FIX`, the reading with them swapped is converted too,
 /// its candidates after the first (気づく for きずく, 横綱 for よこずな).
 pub const VOICING_OFFER: f64 = 0.5;
@@ -242,6 +243,11 @@ pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
     for _ in 0..2 {
         let mut again = false;
         for &i in &at {
+            let margin = if i == 0 && chars[0] == 'づ' {
+                margin.max(VOICING_FIRST)
+            } else {
+                margin
+            };
             chars[i] = swap(chars[i]);
             let swapped = lm.kana_cost(&chars.iter().collect::<String>());
             if cost - swapped >= margin {
@@ -277,6 +283,32 @@ mod tests {
             voicing("つずく", &m, VOICING_SURE).as_deref(),
             Some("つづく")
         );
+    }
+
+    #[test]
+    fn a_word_that_follows_another_keeps_its_first_du() {
+        let m = lm();
+        for k in [
+            "づける",
+            "づらい",
+            "づくり",
+            "づかい",
+            "づき",
+            "づめ",
+            "づきあい",
+            "づつみ",
+        ] {
+            assert_eq!(voicing(k, &m, VOICING_FIX), None, "{k}");
+            assert_eq!(voicing(k, &m, VOICING_OFFER), None, "{k}");
+        }
+        for (typed, meant) in [
+            ("づっと", "ずっと"),
+            ("づつ", "ずつ"),
+            ("づれる", "ずれる"),
+            ("づいぶん", "ずいぶん"),
+        ] {
+            assert_eq!(voicing(typed, &m, VOICING_FIX).as_deref(), Some(meant));
+        }
     }
 
     #[test]

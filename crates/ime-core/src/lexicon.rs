@@ -297,6 +297,12 @@ pub const CLASSES: [&str; 17] = [
 ];
 /// The class of a prefix.
 const PREFIX: usize = 12;
+const KNOWN_WORD: f32 = 14.0;
+const KNOWN_WORD_KANA: usize = 3;
+const AFTER_A_KNOWN_WORD: &[&str] = &[
+    "が", "を", "は", "に", "で", "と", "も", "の", "へ", "か", "ね", "よ", "から", "まで", "けど",
+    "ので", "のは", "なら", "とき",
+];
 
 fn pad8(n: usize) -> usize {
     n.div_ceil(8) * 8
@@ -921,6 +927,23 @@ impl Lexicon {
                 found
             }
         }
+    }
+
+    pub fn is_a_known_word(&self, reading: &str) -> bool {
+        let mut ends: Vec<usize> = Vec::new();
+        self.reading_prefixes(reading, |len, _, e| {
+            let content = matches!(
+                CLASSES.get(usize::from(e.class)).copied(),
+                Some("noun" | "propn" | "verb" | "adj" | "adjn" | "adv")
+            );
+            if content && e.cost <= KNOWN_WORD && !ends.contains(&len) {
+                ends.push(len);
+            }
+        });
+        ends.into_iter().any(|len| {
+            reading[..len].chars().count() >= KNOWN_WORD_KANA
+                && (len == reading.len() || AFTER_A_KNOWN_WORD.contains(&&reading[len..]))
+        })
     }
 
     /// The words a dictionary IME lists for a reading of one word, maybe

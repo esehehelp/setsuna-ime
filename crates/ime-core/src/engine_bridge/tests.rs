@@ -6617,6 +6617,24 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
     );
     assert!(is_worth_correcting(Some(&lexicon), &slip));
     assert!(is_worth_correcting(None, &kept));
+
+    let lexicon = crate::lexicon::Lexicon::from_table(
+        "出会う\tであう\t11.3\tverb\nマスタ\tますた\t12.0\tnoun\n珍\tまれな\t18.0\tnoun\n\
+         です\tです\t2.0\taux\nました\tました\t2.0\taux\nが\tが\t2.0\tpart\nう\tう\t2.0\taux\n",
+    );
+    for (typed, fixed, slip) in [
+        ("であう", "です", false),
+        ("ますたが", "ましたが", false),
+        ("ますたう", "ました", true),
+        ("まれな", "です", true),
+    ] {
+        let result = result(typed, fixed, &[(fixed, -0.1), (typed, -0.2)]);
+        assert_eq!(
+            is_worth_correcting(Some(&lexicon), &result),
+            slip,
+            "{typed}"
+        );
+    }
 }
 
 #[test]

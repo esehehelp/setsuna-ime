@@ -513,6 +513,9 @@ pub(super) fn is_worth_correcting(
     let Some(lexicon) = lexicon.filter(|l| !l.partial()) else {
         return true;
     };
+    if lexicon.is_a_known_word(&result.reading) {
+        return false;
+    }
     let cost = |reading: &str| lexicon.convert(reading, 1).first().map(|(_, cost)| *cost);
     match (cost(&result.reading), cost(fixed)) {
         (Some(typed), Some(fixed)) => typed - fixed >= SLIP_WORTH,
