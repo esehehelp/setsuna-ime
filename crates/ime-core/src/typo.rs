@@ -10,6 +10,7 @@
 //! (`voicing`): つずく is converted as つづく.
 
 use crate::composing_text::{romaji_units, UnitKind};
+use crate::lexicon::Lexicon;
 use crate::mixed::MixedModel;
 
 /// How much better (−ln P by the kana model) the reading with ず and づ
@@ -24,6 +25,12 @@ use crate::mixed::MixedModel;
 /// starting inside a word (づけた).
 pub const VOICING_FIX: f64 = 2.0;
 const VOICING_FIRST: f64 = 8.5;
+const WORD_BEFORE: usize = 5;
+const WORD_LONGEST: usize = 9;
+const WORD_SHORTEST: usize = 3;
+const WORD_COST: f32 = 17.0;
+const SPELT_BETTER: f32 = 1.0;
+const VOICING_PLAIN: f64 = 9.5;
 /// Short of `VOICING_FIX`, the reading with them swapped is converted too,
 /// its candidates after the first (気づく for きずく, 横綱 for よこずな).
 pub const VOICING_OFFER: f64 = 0.5;
@@ -229,6 +236,66 @@ pub fn shift_slips(typed: &str) -> Option<String> {
 /// kana model, by `margin` or more; `None` when none is. Only ず/づ: じ/ぢ
 /// would make 間近's まぢか まじか, as the kana model has it.
 pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
+    voicing_with(kana, lm, None, margin)
+}
+
+fn hard_to_do(chars: &[char], at: usize) -> bool {
+    match chars[at + 1..] {
+        ['ら', 'い' | 'く' | 'さ', ..] | ['ら', 'か', 'っ', ..] => {
+            chars[at] == 'づ'
+                || at > 0
+                    && chars[at + 2] != 'さ'
+                    && "いきしちにひみりぎじびえけせてねへめれげぜべ".contains(chars[at - 1])
+        }
+        _ => false,
+    }
+}
+
+fn is_a_word_as_typed(
+    lexicon: &Lexicon,
+    chars: &[char],
+    at: usize,
+    swapped: char,
+    better: f64,
+) -> bool {
+    let mut longest = (0, 0);
+    let mut costs = [f32::INFINITY; 2];
+    for start in at.saturating_sub(WORD_BEFORE)..=at {
+        let end = chars.len().min(start + WORD_LONGEST);
+        for (side, c) in [chars[at], swapped].into_iter().enumerate() {
+            let mut part = chars[start..end].to_vec();
+            part[at - start] = c;
+            let part: String = part.into_iter().collect();
+            lexicon.reading_prefixes(&part, |bytes, _, entry| {
+                let span = (part[..bytes].chars().count(), start);
+                let covers = span.0 >= WORD_SHORTEST && start + span.0 > at;
+                if !covers || entry.cost > WORD_COST || span < longest {
+                    return;
+                }
+                if span > longest {
+                    longest = span;
+                    costs = [f32::INFINITY; 2];
+                }
+                costs[side] = costs[side].min(entry.cost);
+            });
+        }
+    }
+    let ahead = if chars[at] == 'づ' {
+        -SPELT_BETTER
+    } else {
+        SPELT_BETTER
+    };
+    costs[0].is_finite()
+        && costs[0] + ahead <= costs[1]
+        && (longest.1 == 0 || better < VOICING_PLAIN)
+}
+
+pub fn voicing_with(
+    kana: &str,
+    lm: &MixedModel,
+    lexicon: Option<&Lexicon>,
+    margin: f64,
+) -> Option<String> {
     let mut chars: Vec<char> = kana.chars().collect();
     let at: Vec<usize> = (0..chars.len())
         .filter(|&i| matches!(chars[i], 'ず' | 'づ'))
@@ -237,12 +304,20 @@ pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
         return None;
     }
     let swap = |c: char| if c == 'ず' { 'づ' } else { 'ず' };
-    let mut cost = lm.kana_cost(kana);
     let mut changed = false;
+    let mut settled = vec![false; at.len()];
+    for (&i, settled) in at.iter().zip(&mut settled) {
+        if hard_to_do(&chars, i) {
+            *settled = true;
+            changed |= chars[i] == 'ず';
+            chars[i] = 'づ';
+        }
+    }
+    let mut cost = lm.kana_cost(&chars.iter().collect::<String>());
     // two passes: a swap can change how a ず/づ beside it reads
     for _ in 0..2 {
         let mut again = false;
-        for &i in &at {
+        for (&i, settled) in at.iter().zip(&mut settled).filter(|(_, s)| !**s) {
             let margin = if i == 0 && chars[0] == 'づ' {
                 margin.max(VOICING_FIRST)
             } else {
@@ -250,11 +325,17 @@ pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
             };
             chars[i] = swap(chars[i]);
             let swapped = lm.kana_cost(&chars.iter().collect::<String>());
-            if cost - swapped >= margin {
+            let gain = cost - swapped;
+            let better = gain >= margin;
+            chars[i] = swap(chars[i]);
+            if better
+                && lexicon.is_some_and(|l| is_a_word_as_typed(l, &chars, i, swap(chars[i]), gain))
+            {
+                *settled = true;
+            } else if better {
+                chars[i] = swap(chars[i]);
                 cost = swapped;
                 again = true;
-            } else {
-                chars[i] = swap(chars[i]);
             }
         }
         changed |= again;
@@ -308,6 +389,41 @@ mod tests {
             ("づいぶん", "ずいぶん"),
         ] {
             assert_eq!(voicing(typed, &m, VOICING_FIX).as_deref(), Some(meant));
+        }
+    }
+
+    #[test]
+    fn a_word_spelt_with_du_stays_and_a_slip_is_still_put_right() {
+        let m = lm();
+        let lexicon = Lexicon::from_table(
+            "命綱\tいのちづな\t14.7\tnoun\n絆\tずな\t15.0\tnoun\n\
+             会津\tあいづ\t12.0\tpropn\n合図\tあいず\t11.5\tnoun\n\
+             島津\tしまづ\t14.2\tpropn\n唐津\tからづ\t14.0\tpropn\n\
+             訪れ\tおとずれ\t9.0\tverb\n訪れ\tおとづれ\t11.3\tverb\n",
+        );
+        let put = |k: &str| voicing_with(k, &m, Some(&lexicon), VOICING_FIX);
+        for right in [
+            "いのちづな",
+            "あいづ",
+            "しまづが",
+            "きめづらい",
+            "すすめづらく",
+        ] {
+            assert_eq!(put(right), None, "{right}");
+        }
+        for (typed, meant) in [
+            ("おとづれる", "おとずれる"),
+            ("わからづ", "わからず"),
+            ("まづ", "まず"),
+            ("つずく", "つづく"),
+            ("きめずらい", "きめづらい"),
+            ("みわけずらい", "みわけづらい"),
+        ] {
+            assert_eq!(put(typed).as_deref(), Some(meant), "{typed}");
+        }
+        for right in ["めずらしい", "きめずに", "ひきずらない", "いちずらしい"]
+        {
+            assert_eq!(put(right), None, "{right}");
         }
     }
 

@@ -609,10 +609,15 @@ impl ComposingText {
         let voiced = self.voiced(typed.clone());
         if voiced != typed {
             // not where all of it is sure (つずく: no word)
-            let sure = crate::typo::voicing(&typed, &mixed.model, crate::typo::VOICING_SURE);
+            let sure = self.voicing_at(&typed, mixed, crate::typo::VOICING_SURE);
             return (sure.as_ref() != Some(&voiced)).then_some(typed);
         }
-        crate::typo::voicing(&typed, &mixed.model, crate::typo::VOICING_OFFER)
+        self.voicing_at(&typed, mixed, crate::typo::VOICING_OFFER)
+    }
+
+    fn voicing_at(&self, kana: &str, mixed: &MixedInput, margin: f64) -> Option<String> {
+        let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
+        crate::typo::voicing_with(kana, &mixed.model, lexicon, margin)
     }
 
     pub fn typo_alt(&self) -> Option<String> {
@@ -639,9 +644,9 @@ impl ComposingText {
     /// `text` with ず and づ as the kana model reads them, when it does.
     fn voiced(&self, text: String) -> String {
         match self.mixed.as_ref().filter(|_| self.voicing) {
-            Some(mixed) => {
-                crate::typo::voicing(&text, &mixed.model, crate::typo::VOICING_FIX).unwrap_or(text)
-            }
+            Some(mixed) => self
+                .voicing_at(&text, mixed, crate::typo::VOICING_FIX)
+                .unwrap_or(text),
             None => text,
         }
     }
