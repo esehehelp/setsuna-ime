@@ -616,6 +616,20 @@ impl EngineBridge {
         }
     }
 
+    pub(super) fn keep_what_is_done(&mut self) {
+        let Some(text) = self.done_shown().map(str::to_string) else {
+            return;
+        };
+        if self.composing.reads_otherwise_when_done() {
+            let mut done = self.composing.clone();
+            let reading = done.commit_reading();
+            let tail = done.commit_live_tail();
+            let top = text.strip_suffix(&tail).unwrap_or(&text).to_string();
+            self.comp.done_converted = Some((reading, top));
+        }
+        self.take_done();
+    }
+
     pub(super) fn take_done(&mut self) {
         let any = self.done_shown().is_some();
         let shown = any && self.composing.n_pending();

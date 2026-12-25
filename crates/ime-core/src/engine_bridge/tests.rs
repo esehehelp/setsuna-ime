@@ -1074,6 +1074,10 @@ fn a_pause_on_a_capital_and_a_particle_shows_the_particle() {
     let (mut bridge, _mock) = typed();
     bridge.handle_backspace();
     assert_eq!(bridge.composing.live_reading(), "かいぎAn");
+
+    let (mut bridge, _mock) = typed();
+    pause(&mut bridge);
+    assert_eq!(commits(&bridge.flush_shown().actions), ["会議Aに"]);
 }
 
 #[test]
@@ -1161,6 +1165,13 @@ fn a_pause_shows_the_conversion_of_what_enter_reads() {
     let sent = mock.dispatched_readings().len();
     pause(&mut bridge);
     assert_eq!(mock.dispatched_readings().len(), sent);
+
+    let (mut bridge, _mock) = answered();
+    assert_eq!(commits(&bridge.flush_shown().actions), ["変更してOK"]);
+    assert!(bridge.composing.is_empty());
+
+    let (mut bridge, _mock) = typed();
+    assert_eq!(commits(&bridge.flush_shown().actions), ["変更しておk"]);
 }
 
 #[test]

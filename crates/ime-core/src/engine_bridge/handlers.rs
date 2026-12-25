@@ -878,6 +878,7 @@ impl EngineBridge {
     pub fn flush_shown(&mut self) -> KeyOutcome {
         // the list the preview went without, whole for this key
         self.finish_list_now(true);
+        self.keep_what_is_done();
         self.commit_composition(false)
     }
 
