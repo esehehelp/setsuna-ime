@@ -757,11 +757,56 @@ impl MixedModel {
             if shifted_word_and_particle(typed, &typing)
                 .is_some_and(|word| cut_inside(typed, &done, word))
             {
-                return typing;
+                return self.names_and_endings(typed, fin, typing);
             }
         }
         let done = self.words_shown_whole(typed, before, fin, lexicon, done);
-        self.words_after_a_sign(typed, fin, lexicon, done)
+        let done = self.words_after_a_sign(typed, fin, lexicon, done);
+        self.names_and_endings(typed, fin, done)
+    }
+
+    fn names_and_endings(&self, typed: &str, fin: bool, mut spans: Vec<Span>) -> Vec<Span> {
+        let chars: Vec<char> = typed.chars().collect();
+        for start in 0..chars.len() {
+            if !chars[start].is_ascii_uppercase()
+                || start > 0 && chars[start - 1].is_ascii_alphanumeric()
+            {
+                continue;
+            }
+            let end = (start + 1..chars.len())
+                .find(|&i| !chars[i].is_ascii_lowercase())
+                .unwrap_or(chars.len());
+            let word: String = chars[start..end]
+                .iter()
+                .map(char::to_ascii_lowercase)
+                .collect();
+            let Some(name) = name_before_an_ending(&word) else {
+                continue;
+            };
+            let (ja, en) = self.tables.prefix_counts(&word);
+            if self.knows(&word) || !fin && end == chars.len() && ja + en > 0 {
+                continue;
+            }
+            let cut = start + name;
+            let swallowed = spans
+                .iter()
+                .any(|s| s.lang == Lang::En && s.start == start && s.end >= end);
+            if !swallowed {
+                continue;
+            }
+            spans = protect_ranges(&[(start, cut), (cut, end)], spans);
+            for s in spans.iter_mut().filter(|s| s.start == cut) {
+                s.lang = Lang::Ja;
+            }
+            spans.dedup_by(|next, last| {
+                let one = last.lang == Lang::Ja && next.lang == Lang::Ja && last.end == next.start;
+                if one {
+                    last.end = next.end;
+                }
+                one
+            });
+        }
+        spans
     }
 
     fn words_after_a_sign(
@@ -4531,6 +4576,22 @@ fn starts_with_particle(chars: &[char], span: Span) -> bool {
     PARTICLES.iter().any(|p| rest.starts_with(p))
 }
 
+const ENDINGS_AFTER_A_NAME: &[&str] = &[
+    "nara", "demo", "dato", "datta", "deha", "kamo", "dake", "made", "kara", "nanode", "nanoni",
+    "toka", "nado", "tte", "datte", "saemo", "sae", "sika", "shika", "hodo", "gurai", "kurai",
+    "mitai", "mitaina", "rasii", "rashii", "desu", "darou", "dana", "dane", "dayo", "zyan", "jan",
+    "jann", "zyann", "natte", "nanoha", "nanoka", "nimo", "niha", "deno", "tono",
+];
+
+fn name_before_an_ending(word: &str) -> Option<usize> {
+    ENDINGS_AFTER_A_NAME
+        .iter()
+        .filter_map(|e| word.strip_suffix(e))
+        .map(str::len)
+        .filter(|&name| name >= SHOWN_WORD)
+        .min()
+}
+
 const SHOWN_WORD: usize = 3;
 const LONGEST_SHOWN_ALONE: usize = 5;
 const ENDINGS_AFTER_A_WORD: &[&str] = &["na", "ne", "yo"];
@@ -6861,6 +6922,27 @@ pub(crate) mod tests {
         ] {
             assert_eq!(shown(typed, true), read);
         }
+    }
+
+    #[test]
+    fn an_unknown_name_typed_with_shift_ends_before_the_ending_after_it() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, read) in [
+            ("Kaironara", "Kairoなら"),
+            ("Kairodatta", "Kairoだった"),
+            ("Ollamade", "Ollamaで"),
+            ("sorehaKaironara", "それはKairoなら"),
+            ("Hondayo", "Hondaよ"),
+            ("Geminiha", "Geminiは"),
+            ("Geminitekiniha", "Geminiてきには"),
+            ("Kairo", "Kairo"),
+            ("Canada", "Canada"),
+        ] {
+            assert_eq!(cased(&m, typed, None), read, "{typed}");
+        }
+        let spans = m.segment_with("Kaironara", None, false, None);
+        assert_eq!(render("Kaironara", &spans, false), "Kairoなら");
     }
 
     #[test]
