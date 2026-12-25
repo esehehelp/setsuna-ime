@@ -5867,14 +5867,16 @@ fn keys_typed_one_after_the_other_are_all_kept() {
         type_at(&mut bridge, keys);
         assert_eq!(bridge.composing.full_reading(), want, "{keys:?}");
     }
-    let (mut bridge, _) = voicing_bridge();
-    let mut at = 0;
-    for c in "reberu0-".chars() {
-        at += 5;
-        bridge.key_came_at(at);
-        bridge.handle_char(c);
+    for each in [5, 15, 20, 25, 32] {
+        let (mut bridge, _) = voicing_bridge();
+        let mut at = 0;
+        for c in "reberu0-".chars() {
+            at += each;
+            bridge.key_came_at(at);
+            bridge.handle_char(c);
+        }
+        assert_eq!(bridge.composing.full_reading(), "れべる0-", "{each} ms");
     }
-    assert_eq!(bridge.composing.full_reading(), "れべる0-");
     let (mut bridge, _) = voicing_bridge();
     bridge.cfg.typo_correction = false;
     type_at(&mut bridge, &[("soreru", 90), ("0", 90), ("-", 0)]);

@@ -23,7 +23,7 @@ pub(super) struct Presses {
 struct Press {
     key: char,
     at: u32,
-    apart: bool,
+    gap: u32,
     len: usize,
 }
 
@@ -75,12 +75,12 @@ fn extra(before: Option<char>, first: char, second: char) -> Extra {
 }
 
 impl Extra {
-    fn within(self, gap: u32) -> Self {
+    fn of_a_pair(self, gap: u32, gap_before: u32) -> Self {
         let most = match self {
             Extra::First | Extra::Second => TOGETHER_IF_ONE_IS_EXTRA_MS,
             Extra::Either | Extra::Neither => TOGETHER_MS,
         };
-        if gap <= most {
+        if gap <= most && gap_before > most {
             self
         } else {
             Extra::Neither
@@ -117,19 +117,20 @@ impl EngineBridge {
             && self.composing.takes_romaji_at_the_end();
         let len = self.composing.raw_len();
         let last = self.presses.last.take();
-        let apart = last.is_none_or(|p| at.wrapping_sub(p.at) > TOGETHER_MS);
+        let gap = last.map_or(u32::MAX, |p| at.wrapping_sub(p.at));
+        let apart = gap > TOGETHER_MS;
         self.presses.pair = self
             .presses
             .pair
             .filter(|pair| typing && apart && pair.len == len);
-        let with = last.filter(|p| typing && p.apart && p.len == len && are_near(p.key, c));
+        let with = last.filter(|p| typing && p.len == len && are_near(p.key, c));
         let extra = with.map_or(Extra::Neither, |p| {
-            extra(self.composing.raw_before_last(), p.key, c).within(at.wrapping_sub(p.at))
+            extra(self.composing.raw_before_last(), p.key, c).of_a_pair(gap, p.gap)
         });
         let key = Press {
             key: c,
             at,
-            apart,
+            gap,
             len,
         };
         match extra {
@@ -221,10 +222,11 @@ mod tests {
     #[test]
     fn a_key_that_can_only_be_a_slip_may_come_a_little_later() {
         for surely in [Extra::First, Extra::Second] {
-            assert_eq!(surely.within(32), surely);
-            assert_eq!(surely.within(40), Extra::Neither);
+            assert_eq!(surely.of_a_pair(32, 90), surely);
+            assert_eq!(surely.of_a_pair(40, 90), Extra::Neither);
+            assert_eq!(surely.of_a_pair(20, 20), Extra::Neither);
         }
-        assert_eq!(Extra::Either.within(16), Extra::Either);
-        assert_eq!(Extra::Either.within(32), Extra::Neither);
+        assert_eq!(Extra::Either.of_a_pair(16, 20), Extra::Either);
+        assert_eq!(Extra::Either.of_a_pair(32, 90), Extra::Neither);
     }
 }
