@@ -2,6 +2,7 @@ use super::state::consumed;
 use super::{EngineBridge, KeyOutcome, Phase};
 
 const TOGETHER_MS: u32 = 16;
+const TOGETHER_IF_ONE_IS_EXTRA_MS: u32 = 32;
 const KEYS_TO_TELL: usize = 4;
 const NEAR: f64 = 1.3;
 const ROWS: [(&str, f64); 4] = [
@@ -33,7 +34,7 @@ struct Pair {
     keys: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Extra {
     First,
     Second,
@@ -73,6 +74,20 @@ fn extra(before: Option<char>, first: char, second: char) -> Extra {
     }
 }
 
+impl Extra {
+    fn within(self, gap: u32) -> Self {
+        let most = match self {
+            Extra::First | Extra::Second => TOGETHER_IF_ONE_IS_EXTRA_MS,
+            Extra::Either | Extra::Neither => TOGETHER_MS,
+        };
+        if gap <= most {
+            self
+        } else {
+            Extra::Neither
+        }
+    }
+}
+
 impl EngineBridge {
     pub fn key_came_at(&mut self, ms: u32) {
         self.presses.came = Some(ms);
@@ -107,10 +122,9 @@ impl EngineBridge {
             .presses
             .pair
             .filter(|pair| typing && apart && pair.len == len);
-        let with =
-            last.filter(|p| typing && !apart && p.apart && p.len == len && are_near(p.key, c));
+        let with = last.filter(|p| typing && p.apart && p.len == len && are_near(p.key, c));
         let extra = with.map_or(Extra::Neither, |p| {
-            extra(self.composing.raw_before_last(), p.key, c)
+            extra(self.composing.raw_before_last(), p.key, c).within(at.wrapping_sub(p.at))
         });
         let key = Press {
             key: c,
@@ -202,5 +216,15 @@ mod tests {
         assert_eq!(extra(Some('i'), 'm', ','), Extra::First);
         assert_eq!(extra(Some('i'), ',', 'm'), Extra::Neither);
         assert_eq!(extra(Some('o'), 'g', 'h'), Extra::Either);
+    }
+
+    #[test]
+    fn a_key_that_can_only_be_a_slip_may_come_a_little_later() {
+        for surely in [Extra::First, Extra::Second] {
+            assert_eq!(surely.within(32), surely);
+            assert_eq!(surely.within(40), Extra::Neither);
+        }
+        assert_eq!(Extra::Either.within(16), Extra::Either);
+        assert_eq!(Extra::Either.within(32), Extra::Neither);
     }
 }
