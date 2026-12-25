@@ -96,15 +96,15 @@ const ENDINGS: &[Ending] = &[
     ending("さえ", After::Noun, -2.0, 5.0),
     ending("だわ", After::Noun, -2.0, 5.0),
     ending("やん", After::Noun, 0.3, 5.0),
-    ending("たび", After::Verb, 1.0, 5.0),
+    ending("たび", After::Verb, 3.0, 5.0),
     ending("もん", After::Verb, 0.3, 5.0),
-    ending("ねん", After::Verb, 4.0, 5.0),
+    ending("ねん", After::Verb, 8.0, 5.0),
     ending("っけ", After::Verb, 0.3, 5.0),
     ending("し", After::Verb, 0.3, 5.0),
     ending("やん", After::Verb, 0.3, 5.0),
     ending("わけ", After::Verb, 0.3, 5.0),
     ending("もん", After::Adjective, 0.3, 5.0),
-    ending("ねん", After::Adjective, 4.0, 5.0),
+    ending("ねん", After::Adjective, 8.0, 5.0),
     ending("やん", After::Adjective, 0.3, 5.0),
     ending("わけ", After::Adjective, 0.3, 5.0),
 ];
@@ -247,7 +247,7 @@ fn said_ending(text: &str) -> Option<(&'static Ending, &str)> {
 fn ends_as_said(candidates: &[String], top: usize, i: usize, model: &[f32]) -> bool {
     let shown = candidates[top].trim_end_matches(|c: char| !c.is_alphanumeric());
     i != top
-        && kanji_in(&candidates[i]) > 0
+        && (kanji_in(&candidates[i]) > 0 || in_katakana(&candidates[i]))
         && said_ending(&candidates[i])
             .is_some_and(|(e, said)| model[top] - model[i] <= e.within && !shown.ends_with(said))
 }
@@ -788,6 +788,9 @@ pub(super) fn is_worth_correcting(
         return false;
     }
     if fixed != result.reading && without_toku(fixed) == without_toku(&result.reading) {
+        return false;
+    }
+    if result.reading.ends_with("すら") && fixed.ends_with("する") {
         return false;
     }
     let Some(lexicon) = lexicon.filter(|l| !l.partial()) else {

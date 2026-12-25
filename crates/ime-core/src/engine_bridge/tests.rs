@@ -2263,6 +2263,8 @@ fn a_casual_ending_goes_before_a_word_that_costs_as_much() {
          守る\tまもる\t9.0\tverb\n門\tもん\t10.0\tnoun\nもん\tもん\t9.5\tpart\n\
          語る\tかたる\t9.0\tverb\n子\tし\t9.0\tnoun\nし\tし\t4.0\tpart\n\
          検討\tけんとう\t8.0\tnoun\nさえ\tさえ\t6.0\tpart\n\
+         マナー\tまなー\t9.0\tnoun\n\
+         新しい\tあたらしい\t8.0\tadj\n年\tねん\t8.0\tsuff\nねん\tねん\t15.0\tpart\n\
          南大門\tなんだいもん\t12.0\tpropn\n何\tなん\t6.0\tpron\nだい\tだい\t4.0\taux\n",
     );
     for (reading, top, other, first) in [
@@ -2272,6 +2274,8 @@ fn a_casual_ending_goes_before_a_word_that_costs_as_much() {
         ("まもるもん", "守る門", "守るもん", "守るもん"),
         ("かたるし", "語る子", "語るし", "語るし"),
         ("なんだいもん", "南大門", "何だいもん", "南大門"),
+        ("まなーだし", "マナー出し", "マナーだし", "マナーだし"),
+        ("あたらしいねん", "新しい年", "新しいねん", "新しいねん"),
     ] {
         for order in [Order::Quick, Order::Whole] {
             let mut r = EngineResult {
