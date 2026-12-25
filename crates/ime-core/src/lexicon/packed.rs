@@ -373,27 +373,34 @@ impl Fct {
     /// and its index, shortest first; `max` chars at most. The blocks that
     /// may hold strings starting with the chars so far narrow down as it
     /// goes.
-    fn prefixes(&self, b: &[u8], text: &str, max: usize, mut f: impl FnMut(usize, usize)) {
+    fn prefixes(
+        &self,
+        b: &[u8],
+        text: &str,
+        max: usize,
+        mut f: impl FnMut(usize, usize),
+    ) -> Option<usize> {
         let mut probe: Vec<u16> = Vec::new();
         let (mut blo, mut bhi) = (0, self.n.div_ceil(BLOCK));
         for (n, (i, c)) in text.char_indices().enumerate() {
             if n == max {
-                return;
+                return Some(i);
             }
+            let read = i + c.len_utf8();
             let Some(code) = self.code(b, c) else {
-                return;
+                return Some(read);
             };
             probe.push(code);
             let (at, seen) = self.lower_bound_in(b, &probe, blo, bhi);
             if at >= self.n {
-                return;
+                return Some(read);
             }
             let s = seen.unwrap_or_else(|| self.get(b, at));
             if !s.starts_with(&probe) {
-                return;
+                return Some(read);
             }
             if s == probe {
-                f(i + c.len_utf8(), at);
+                f(read, at);
             }
             // the strings past those that start with the probe
             let mut past = probe.clone();
@@ -402,6 +409,7 @@ impl Fct {
             blo = at / BLOCK;
             bhi = end.div_ceil(BLOCK).max(blo + 1).min(bhi);
         }
+        None
     }
 
     fn find(&self, b: &[u8], text: &str) -> Option<usize> {
@@ -747,7 +755,7 @@ impl Packed {
         text: &str,
         max: usize,
         mut f: impl FnMut(usize, &str, Entry<'static>),
-    ) {
+    ) -> Option<usize> {
         self.read.prefixes(b, text, max, |len, r| {
             let reading = &text[..len];
             for k in self.read_bv.select(b, r)..self.read_bv.select(b, r + 1) {
@@ -758,7 +766,7 @@ impl Packed {
                 let surface = self.surf.text(b, key);
                 f(len, &surface, entry);
             }
-        });
+        })
     }
 
     pub(super) fn has_reading(&self, b: &[u8], reading: &str) -> bool {

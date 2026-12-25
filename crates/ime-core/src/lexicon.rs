@@ -143,6 +143,7 @@ const FOLLOWERS: &[&str] = &["と", "が", "の", "は", "人", "時", "ます"]
 const HARDLY_FOLLOWS: f32 = 1.0;
 const LEFT_OPEN: f32 = 10.0;
 const SIGN: &str = "きごう";
+const LATEST_READINGS: usize = 4;
 /// The longest surface (and reading) looked up, in chars.
 const MAX_KEY_CHARS: usize = 24;
 /// The surfaces of one reading `convert` tries, the cheapest.
@@ -277,7 +278,7 @@ pub struct Lexicon {
     at: [usize; 8],
     /// A version 4 file's sections (`at` unused).
     packed: Option<packed::Packed>,
-    latest: Mutex<Option<Arc<ReadingWords>>>,
+    latest: Mutex<Vec<Arc<ReadingWords>>>,
     followers: OnceLock<Vec<u16>>,
 }
 
@@ -685,15 +686,14 @@ impl Lexicon {
         text: &str,
         max: usize,
         mut found: impl FnMut(usize, &str, Entry<'a>),
-    ) {
+    ) -> Option<usize> {
         let mut f = |len: usize, surface: &str, e: Entry<'a>| {
             if len != SIGN.len() || !text.starts_with(SIGN) || !is_a_sign(surface) {
                 found(len, surface, e);
             }
         };
         if let Some(p) = &self.packed {
-            p.reading_prefixes(&self.bytes, text, max, |len, s, e| f(len, s, e));
-            return;
+            return p.reading_prefixes(&self.bytes, text, max, |len, s, e| f(len, s, e));
         }
         let at = |k: usize| self.u32_in(5, k);
         let lower = |mut lo: usize, mut hi: usize, probe: &[u8]| {
@@ -710,7 +710,7 @@ impl Lexicon {
         let (mut lo, mut hi) = (0, self.entries);
         for (n, (i, c)) in text.char_indices().enumerate() {
             if n == max || lo == hi {
-                break;
+                return Some(i);
             }
             let prefix = &text.as_bytes()[..i + c.len_utf8()];
             lo = lower(lo, hi, prefix);
@@ -724,6 +724,7 @@ impl Lexicon {
                 k += 1;
             }
         }
+        None
     }
 
     /// Up to `n` conversions of `reading` (hiragana, as typed) by the
@@ -1329,23 +1330,52 @@ impl Lexicon {
 
     fn latest_words(&self, reading: &str) -> Option<Arc<ReadingWords>> {
         let latest = self.latest.lock().ok()?;
-        latest.as_ref().filter(|w| w.reading == reading).cloned()
+        latest.iter().find(|w| w.reading == reading).cloned()
     }
 
     pub fn reading_words(&self, reading: &str) -> Arc<ReadingWords> {
         if let Some(known) = self.latest_words(reading) {
             return known;
         }
+        let alike = |w: &ReadingWords| {
+            let same = w.reading.char_indices().zip(reading.chars());
+            same.take_while(|((_, a), b)| a == b)
+                .last()
+                .map_or(0, |((i, c), _)| i + c.len_utf8())
+        };
+        let before = self.latest.lock().ok().and_then(|latest| {
+            let nearest = latest.iter().max_by_key(|w| alike(w))?;
+            Some((alike(nearest), nearest.clone()))
+        });
         let mut words = ReadingWords {
             reading: reading.to_string(),
             surfaces: String::new(),
             at: Vec::new(),
+            read_to: Vec::new(),
             heads: Default::default(),
         };
-        for (start, _) in reading.char_indices() {
+        for (k, (start, _)) in reading.char_indices().enumerate() {
             let mut here: Vec<Known> = Vec::new();
+            if let Some((_, old)) = before.as_ref().filter(|(same, old)| {
+                old.read_to
+                    .get(k)
+                    .is_some_and(|to| to.is_some_and(|to| to <= *same))
+            }) {
+                for w in &old.at[k] {
+                    let from = words.surfaces.len();
+                    words.surfaces.push_str(old.surface(w));
+                    here.push(Known {
+                        from,
+                        to: words.surfaces.len(),
+                        ..*w
+                    });
+                }
+                words.at.push(here);
+                words.read_to.push(old.read_to[k]);
+                continue;
+            }
             let mut read = (0, 0);
-            self.reading_prefixes_of(&reading[start..], usize::MAX, |len, surface, e| {
+            let to = self.reading_prefixes_of(&reading[start..], usize::MAX, |len, surface, e| {
                 if read.0 != len {
                     read = (len, reading[start..start + len].chars().count());
                 }
@@ -1362,10 +1392,15 @@ impl Lexicon {
                 });
             });
             words.at.push(here);
+            words.read_to.push(to.map(|to| start + to));
         }
         let words = Arc::new(words);
         if let Ok(mut latest) = self.latest.lock() {
-            *latest = Some(words.clone());
+            latest.retain(|w| !reading.starts_with(&w.reading));
+            if latest.len() >= LATEST_READINGS {
+                latest.remove(0);
+            }
+            latest.push(words.clone());
         }
         words
     }
@@ -2091,6 +2126,7 @@ pub struct ReadingWords {
     reading: String,
     surfaces: String,
     at: Vec<Vec<Known>>,
+    read_to: Vec<Option<usize>>,
     heads: OnceLock<Vec<Heads>>,
 }
 
@@ -2288,6 +2324,58 @@ mod tests {
         assert_eq!(words("きごう"), ["記号", "キゴウ"]);
         assert_eq!(words("のま"), ["々"]);
         assert_eq!(lex.convert("きごう", 1)[0].0, "記号");
+    }
+
+    #[test]
+    fn a_reading_typed_on_or_back_has_the_words_of_one_read_afresh() {
+        let table = "記号\tきごう\t9.0\tnoun\n々\tきごう\t5.0\tsym\n木\tき\t8.0\tnoun\n\
+             気\tき\t7.0\tnoun\n号\tごう\t9.5\tnoun\n合う\tあう\t9.0\tverb\n\
+             動詞\tどうし\t9.0\tnoun\n同士\tどうし\t9.4\tnoun\n銅\tどう\t9.9\tnoun\n\
+             市\tし\t8.0\tnoun\n資料\tしりょう\t8.5\tnoun\n尻\tしり\t9.5\tnoun\n";
+        let rows: Vec<&str> = table.lines().map(str::trim).collect();
+        let flat = || Lexicon::from_table(&rows.join("\n"));
+        let small = || {
+            let packed = Lexicon::build_packed(&rows.join("\n"), None, None).unwrap();
+            Lexicon::from_bytes(Bytes::Owned(packed)).unwrap()
+        };
+        let words = |lex: &Lexicon, reading: &str| -> Vec<Vec<(String, usize, f32)>> {
+            let known = lex.reading_words(reading);
+            let of = |w: &Known| (known.surface(w).to_string(), w.chars, w.cost);
+            known
+                .at
+                .iter()
+                .map(|w| w.iter().map(of).collect())
+                .collect()
+        };
+        let typed = [
+            "き",
+            "きご",
+            "きごう",
+            "きごうど",
+            "きごうどう",
+            "きごうどうし",
+            "きごうどう",
+            "きごうどうしり",
+            "きごうどうしりょう",
+            "しりょう",
+            "きごうしりょう",
+            "き",
+            "",
+            "どうしり",
+            "どうしりょうき",
+            "どうしりょうきごう",
+            "どうしりょうきごうx",
+        ];
+        for lexicon in [&flat as &dyn Fn() -> Lexicon, &small] {
+            let kept = lexicon();
+            for reading in typed {
+                assert_eq!(
+                    words(&kept, reading),
+                    words(&lexicon(), reading),
+                    "{reading}"
+                );
+            }
+        }
     }
 
     #[test]
