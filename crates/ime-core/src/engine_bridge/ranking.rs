@@ -91,6 +91,22 @@ const ENDINGS: &[Ending] = &[
     ending("ね", After::Verb, 0.3, 7.5),
     ending("か", After::Verb, 0.3, 7.5),
     ending("よ", After::Verb, 0.3, 7.5),
+    ending("だし", After::Noun, -2.0, 5.0),
+    ending("すら", After::Noun, -2.0, 5.0),
+    ending("さえ", After::Noun, -2.0, 5.0),
+    ending("だわ", After::Noun, -2.0, 5.0),
+    ending("やん", After::Noun, 0.3, 5.0),
+    ending("たび", After::Verb, 1.0, 5.0),
+    ending("もん", After::Verb, 0.3, 5.0),
+    ending("ねん", After::Verb, 4.0, 5.0),
+    ending("っけ", After::Verb, 0.3, 5.0),
+    ending("し", After::Verb, 0.3, 5.0),
+    ending("やん", After::Verb, 0.3, 5.0),
+    ending("わけ", After::Verb, 0.3, 5.0),
+    ending("もん", After::Adjective, 0.3, 5.0),
+    ending("ねん", After::Adjective, 4.0, 5.0),
+    ending("やん", After::Adjective, 0.3, 5.0),
+    ending("わけ", After::Adjective, 0.3, 5.0),
 ];
 const AFTER_TOKU: &[&str] = &["", "から", "けど", "ので", "か", "ね", "よ", "わ"];
 const TE_STEMS: &str = "っいしえけせてねへめれげぜでべぺきちにみりぎじび見出寝着来得";
@@ -203,7 +219,9 @@ fn said_ending(text: &str) -> Option<(&'static Ending, &str)> {
             last.is_some_and(|c| "うくぐすつぬぶむる".contains(c)) && word.chars().nth(1).is_some();
         match e.after {
             After::Verb => verb,
-            After::Adjective => last == Some('い') && word.chars().nth(1).is_some(),
+            After::Adjective => {
+                last == Some('い') && word.chars().nth(1).is_some() && !word.ends_with("だい")
+            }
             After::Stem => last.is_some_and(crate::reading_align::is_kanji),
             After::Noun => {
                 verb || last

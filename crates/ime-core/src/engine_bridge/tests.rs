@@ -2254,6 +2254,39 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
 }
 
 #[test]
+fn a_casual_ending_goes_before_a_word_that_costs_as_much() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "条件\tじょうけん\t9.0\tnoun\n出し\tだし\t11.0\tnoun\nだし\tだし\t6.0\taux\n\
+         声\tこえ\t8.0\tnoun\n声出し\tこえだし\t12.0\tnoun\n\
+         学ぶ\tまなぶ\t9.0\tverb\n旅\tたび\t8.0\tnoun\nたび\tたび\t8.5\tnoun\n\
+         守る\tまもる\t9.0\tverb\n門\tもん\t10.0\tnoun\nもん\tもん\t9.5\tpart\n\
+         語る\tかたる\t9.0\tverb\n子\tし\t9.0\tnoun\nし\tし\t4.0\tpart\n\
+         検討\tけんとう\t8.0\tnoun\nさえ\tさえ\t6.0\tpart\n\
+         南大門\tなんだいもん\t12.0\tpropn\n何\tなん\t6.0\tpron\nだい\tだい\t4.0\taux\n",
+    );
+    for (reading, top, other, first) in [
+        ("じょうけんだし", "条件出し", "条件だし", "条件だし"),
+        ("こえだし", "声出し", "声だし", "声出し"),
+        ("まなぶたび", "学ぶ旅", "学ぶたび", "学ぶたび"),
+        ("まもるもん", "守る門", "守るもん", "守るもん"),
+        ("かたるし", "語る子", "語るし", "語るし"),
+        ("なんだいもん", "南大門", "何だいもん", "南大門"),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: vec![top.into(), other.into()],
+                scores: vec![-0.5, -4.5],
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::AsTyped);
+            assert_eq!(r.candidates[0], first, "{reading} {order:?}");
+        }
+    }
+}
+
+#[test]
 fn a_casual_negative_goes_before_a_noun_that_costs_as_much() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let lex = crate::lexicon::Lexicon::from_table(
