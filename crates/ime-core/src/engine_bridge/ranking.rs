@@ -1096,6 +1096,12 @@ impl EngineBridge {
         } else {
             ALT_EARLY
         };
+        let guessed = !self.has_a_slip_to_fix()
+            && self.composing.has_a_known_word()
+            && self.comp.alt.as_ref().is_some_and(|alt| {
+                let read = alt.reading.as_ref();
+                read.is_some_and(|r| *r != self.composing.kana_reading())
+            });
         let Some(alt) = self.comp.alt.as_mut() else {
             return main;
         };
@@ -1112,7 +1118,8 @@ impl EngineBridge {
             .chain(rest.into_iter().take(ALT_MAX))
             .cloned()
             .collect();
-        let (other_early, other_late) = other.split_at(other.len().min(ALT_EARLY));
+        let early = if guessed { 0 } else { ALT_EARLY };
+        let (other_early, other_late) = other.split_at(other.len().min(early));
         let mut list: Vec<String> = Vec::new();
         if alt.ends_english {
             list.extend(main.first().map(|top| format!("{top} ")));

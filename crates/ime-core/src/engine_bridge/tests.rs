@@ -6920,6 +6920,41 @@ fn an_english_words_other_cases_are_offered_learned_and_hidden() {
 }
 
 #[test]
+fn a_known_words_spelling_as_typed_comes_before_kana_made_by_dropping_a_letter() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+    let mut model = crate::mixed::MixedModel::load(&dir).unwrap();
+    model.add_names("Claude\t1\n");
+    let model = std::sync::Arc::new(model);
+    let list = |typed: &str, word: &str, other: &[&str]| {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.set_mixed(
+            Some(model.clone()),
+            &crate::config::default_symbol_map(),
+            crate::mixed::Casing {
+                names: crate::config::NameCase::Proper,
+                sentences: false,
+            },
+        );
+        type_str(&mut bridge, typed);
+        mock.set_result(word, &[word]);
+        bridge.apply_async_result();
+        bridge.handle_space();
+        bridge.handle_space();
+        let alt = bridge.comp.alt.as_mut().unwrap();
+        alt.candidates = v(other);
+        let read = alt.reading.clone();
+        (bridge.shown_list(v(&[word])), read)
+    };
+    let (shown, read) = list("claude", "Claude", &["ぁうで", "ァウで"]);
+    assert_eq!(read.as_deref(), Some("ぁうで"));
+    let want = ["Claude ", "Claude", "claude", "CLAUDE", "ぁうで", "ァウで"];
+    assert_eq!(shown, v(&want));
+    let (shown, read) = list("japan", "japan", &["ジャパン"]);
+    assert_eq!(read.as_deref(), Some("じゃぱん"));
+    assert_eq!(shown, v(&["japan ", "ジャパン", "japan", "JAPAN", "Japan"]));
+}
+
+#[test]
 fn a_reading_as_natural_as_its_correction_stays_as_typed() {
     use super::ranking::{is_worth_correcting, typed_reading_first};
     let lexicon = crate::lexicon::Lexicon::from_table(

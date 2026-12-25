@@ -912,14 +912,18 @@ impl Learning {
     }
 }
 
-fn is_used_more(w: &words::Word, history: &mut Predictor) -> Option<bool> {
+fn uses_of(w: &words::Word, history: &mut Predictor) -> [usize; 2] {
     let one = [&w.chosen, &w.rejected]
         .iter()
         .any(|form| form.chars().count() == 1);
     let right = if one { w.right.as_str() } else { "" };
     let [span, chosen, rejected] =
         [&w.span, &w.chosen, &w.rejected].map(|text| format!("{text}{right}"));
-    match history.uses(&span, [&chosen, &rejected]) {
+    history.uses(&span, [&chosen, &rejected])
+}
+
+fn is_used_more(w: &words::Word, history: &mut Predictor) -> Option<bool> {
+    match uses_of(w, history) {
         [0, 0] => None,
         [chosen, rejected] => Some(chosen >= 2 * rejected),
     }
@@ -940,8 +944,15 @@ pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
         };
         let at = result.candidates.iter().position(|c| *c == last);
         if let Some(i) = at.filter(|&i| kanji(&last) && top - result.scores[i] <= within) {
-            put_first(result, i);
-            return;
+            let words = words::derive(&result.reading, &last, &result.candidates[0]);
+            let less_used = |w: &words::Word| {
+                let [this, other] = uses_of(w, history);
+                words::both_in_kanji(w) && this < other
+            };
+            if often || i > 0 && !words.iter().any(less_used) {
+                put_first(result, i);
+                return;
+            }
         }
     }
     let used = (1..n)
@@ -1599,6 +1610,18 @@ mod tests {
         let changed = [("そうさで", "捜査で"), ("そうさで", "操作で")];
         let list = [("捜査で", -1.0), ("操作で", -2.0)];
         assert_eq!(first(&changed, "last-6", "そうさで", &list), "操作で");
+        let mistaken = [
+            ("のかんしたいしょうは", "の監視対象は"),
+            ("よばれるたいしょう", "呼ばれる対象"),
+            ("たいしょうの", "対照の"),
+            ("たいしょう", "対象"),
+        ];
+        for list in [
+            [("対照の", -1.0), ("対象の", -1.5)],
+            [("対象の", -1.0), ("対照の", -1.5)],
+        ] {
+            assert_eq!(first(&mistaken, "last-7", "たいしょうの", &list), "対象の");
+        }
     }
 
     #[test]

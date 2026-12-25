@@ -737,18 +737,31 @@ impl ComposingText {
         .unwrap_or(false)
     }
 
+    pub fn has_a_known_word(&self) -> bool {
+        self.with_cased_mixed(&self.raw, true, |chars, spans| {
+            let mut english = spans.iter().filter(|s| s.lang == Lang::En);
+            let word = english.next().filter(|_| english.next().is_none())?;
+            Some(chars[word.start..word.end].iter().collect::<String>())
+        })
+        .flatten()
+        .zip(self.mixed.as_ref())
+        .is_some_and(|(word, mixed)| mixed.model.knows(&word))
+    }
+
     pub fn english_word_forms(&self) -> Option<(String, Vec<String>)> {
-        let (word, ends) = self.with_cased_mixed(&self.raw, true, |chars, spans| {
+        let (word, typed, ends) = self.with_cased_mixed(&self.raw, true, |chars, spans| {
             let mut english = spans.iter().filter(|s| s.lang == Lang::En);
             let span = english.next().filter(|_| english.next().is_none())?;
             let word = &chars[span.start..span.end];
-            word.iter()
-                .all(char::is_ascii_alphabetic)
-                .then(|| (word.iter().collect::<String>(), span.end == chars.len()))
+            word.iter().all(char::is_ascii_alphabetic).then(|| {
+                let typed = self.raw.chars().skip(span.start).take(word.len());
+                let ends = span.end == chars.len();
+                (word.iter().collect::<String>(), typed.collect(), ends)
+            })
         })??;
         let lower = word.to_ascii_lowercase();
         let capitalized = lower[..1].to_ascii_uppercase() + &lower[1..];
-        let mut forms = vec![word.to_ascii_uppercase(), capitalized, lower];
+        let mut forms = vec![typed, word.to_ascii_uppercase(), capitalized, lower];
         if ends {
             let done = self.full_reading();
             let typing = self.convert(&self.raw, false);
