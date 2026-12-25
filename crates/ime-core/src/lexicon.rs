@@ -572,6 +572,23 @@ impl Lexicon {
         best
     }
 
+    pub fn ends_in_a_loanword_begun(&self, text: &str) -> bool {
+        let start = text
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| matches!(c, 'ァ'..='ー'))
+            .last()
+            .map_or(text.len(), |(i, _)| i);
+        let said = &text[start..];
+        said.chars().nth(1).is_some() && self.begins_a_word(said, USUAL_LOANWORD)
+    }
+
+    pub fn is_of_class(&self, word: &str, class: &str) -> bool {
+        self.get(word)
+            .iter()
+            .any(|e| CLASSES.get(usize::from(e.class)) == Some(&class))
+    }
+
     pub fn is_what_one_does(&self, word: &str) -> bool {
         self.starts_with_an_act(word)
             && self

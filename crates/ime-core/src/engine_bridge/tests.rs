@@ -2254,6 +2254,46 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
 }
 
 #[test]
+fn a_casual_negative_goes_before_a_noun_that_costs_as_much() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "渡せん\tわたせん\t17.0\tverb\n渡船\tわたせん\t18.0\tnoun\nから\tから\t4.0\tpart\n\
+         に\tに\t3.0\tpart\n並ん\tならん\t10.9\tverbda\nならん\tならん\t11.0\tverb\n\
+         イラン\tいらん\t11.8\tpropn\nいらん\tいらん\t14.4\tverb\nの\tの\t3.0\tpart\n\
+         視点\tしてん\t9.0\tnoun\nし\tし\t4.0\tverb\nてん\tてん\t9.0\tverb\n\
+         期間\tきかん\t9.0\tnoun\n聞かん\tきかん\t14.4\tverb\n\
+         民\tみん\t11.0\tnoun\n見ん\tみん\t11.5\tverb\n\
+         込めん\tこめん\t16.0\tverb\nコメント\tこめんと\t8.0\tnoun\n\
+         塗らん\tぬらん\t17.0\tverb\n\
+         研鑽\tけんさん\t14.0\tnoun\n研\tけん\t11.0\tnoun\nさん\tさん\t5.0\tverb\n",
+    );
+    for (reading, top, other, first) in [
+        ("わたせんから", "渡船から", "渡せんから", "渡せんから"),
+        ("わたせん。", "渡船。", "渡せん。", "渡せん。"),
+        ("にならん", "に並ん", "にならん", "にならん"),
+        ("いらん", "イラン", "いらん", "いらん"),
+        ("いらんの", "イランの", "いらんの", "イランの"),
+        ("してん", "視点", "してん", "視点"),
+        ("きかん", "期間", "聞かん", "期間"),
+        ("みん", "民", "見ん", "見ん"),
+        ("けんさん", "研鑽", "研さん", "研鑽"),
+        ("こめん", "コメン", "込めん", "コメン"),
+        ("ぬらん", "ヌラン", "塗らん", "塗らん"),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: vec![top.into(), other.into()],
+                scores: vec![-0.5, -5.0],
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::AsTyped);
+            assert_eq!(r.candidates[0], first, "{reading} {order:?}");
+        }
+    }
+}
+
+#[test]
 fn an_adjective_and_its_ending_go_before_a_noun_that_costs_more() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let lex = crate::lexicon::Lexicon::from_table(

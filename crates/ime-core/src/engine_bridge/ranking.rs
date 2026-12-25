@@ -95,6 +95,28 @@ const ENDINGS: &[Ending] = &[
 const AFTER_TOKU: &[&str] = &["", "から", "けど", "ので", "か", "ね", "よ", "わ"];
 const TE_STEMS: &str = "っいしえけせてねへめれげぜでべぺきちにみりぎじび見出寝着来得";
 
+const AFTER_A_NEGATIVE: &[&str] = &[
+    "かった",
+    "から",
+    "けど",
+    "って",
+    "ので",
+    "し",
+    "の",
+    "よ",
+    "わ",
+    "な",
+    "と",
+    "",
+];
+const NEGATIVE_STEMS: &str =
+    "あかがさざただなはばぱまやらわえけげせぜてでねへべぺめれいきぎしじちぢにびみり";
+const ONE_KANA_STEMS: &str = "見出来寝着";
+const NEGATIVE_WITHIN: f32 = 7.5;
+const NEGATIVE_OVER: f32 = 1.0;
+const NEGATIVE_IN_KANA_OVER: f32 = -3.0;
+const NEEDLESS_OVER: f32 = 3.0;
+
 const SLIP_GAP: f64 = 8.0;
 const SLIP_WORTH: f32 = 5.0;
 
@@ -232,6 +254,84 @@ fn with_its_ending(
         })
 }
 
+fn negative_said(text: &str) -> Option<(&str, &'static str)> {
+    let said = text.trim_end_matches(|c: char| !c.is_alphanumeric());
+    AFTER_A_NEGATIVE.iter().find_map(|more| {
+        let word = said.strip_suffix(more)?;
+        word.ends_with('ん').then_some((word, *more))
+    })
+}
+
+fn is_cut_before_de(lex: &crate::lexicon::Lexicon, text: &str) -> bool {
+    let last = negative_said(text)
+        .and_then(|(word, _)| word.char_indices().nth_back(1).map(|(i, _)| &word[i..]));
+    last.is_some_and(|w| {
+        w.starts_with(crate::reading_align::is_kanji)
+            && lex.is_of_class(w, "verbda")
+            && !lex.is_of_class(w, "verb")
+    })
+}
+
+fn negative_in<'a>(lex: &crate::lexicon::Lexicon, text: &'a str) -> Option<&'a str> {
+    let (word, _) = negative_said(text)?;
+    let from = |n: usize| {
+        word.char_indices()
+            .rev()
+            .nth(n - 1)
+            .map(|(i, _)| &word[i..])
+    };
+    let verb = |n: usize| from(n).filter(|w| lex.is_of_class(w, "verb"));
+    match word.chars().rev().nth(1)? {
+        c if ONE_KANA_STEMS.contains(c) => verb(2),
+        c if NEGATIVE_STEMS.contains(c) => {
+            let verbs = || (3..=6).filter_map(verb);
+            verbs().find(|w| kanji_in(w) > 0).or_else(|| verbs().next())
+        }
+        _ => None,
+    }
+}
+
+fn with_its_negative(
+    lex: &crate::lexicon::Lexicon,
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
+    let at_top = costs.get(top).copied().flatten().unwrap_or(f32::MAX);
+    let some = order
+        .iter()
+        .any(|&i| negative_said(&candidates[i]).is_some());
+    if !some || negative_in(lex, &candidates[top]).is_some() {
+        return None;
+    }
+    let cut = is_cut_before_de(lex, &candidates[top]);
+    let typing = lex.ends_in_a_loanword_begun(&candidates[top]);
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i != top && i < model.len() && model[top] - model[i] <= NEGATIVE_WITHIN)
+        .filter(|&i| {
+            let Some(verb) = negative_in(lex, &candidates[i]) else {
+                return false;
+            };
+            let needless = negative_said(&candidates[i]).is_some_and(|(word, more)| {
+                word.ends_with("いらん") && !["の", "と", "から"].contains(&more)
+            });
+            if typing && !needless {
+                return false;
+            }
+            let over = match kanji_in(verb) {
+                _ if needless || cut => NEEDLESS_OVER,
+                0 => NEGATIVE_IN_KANA_OVER,
+                _ => NEGATIVE_OVER,
+            };
+            costs[i].is_some_and(|c| c <= at_top + over)
+        })
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
 pub(super) fn casual_ends(reading: &str) -> usize {
     reading
         .match_indices("っす")
@@ -339,8 +439,10 @@ pub(super) fn order_candidates_with(
     ) {
         let top = order[0];
         let katakana = in_katakana(&result.candidates[top]);
+        let negative = negative_said(&r).is_some();
         let near = |i: usize| {
             result.scores[top] - result.scores[i] <= BROKEN_WITHIN
+                || negative && result.scores[top] - result.scores[i] <= NEGATIVE_WITHIN
                 || katakana && kanji_for_katakana(&result.candidates, top, i, &result.scores)
                 || ends_as_said(&result.candidates, top, i, &result.scores)
         };
@@ -352,6 +454,7 @@ pub(super) fn order_candidates_with(
             }
             let (list, scored) = (&result.candidates, &result.scores);
             if let Some(t) = with_its_ending(list, top, &order, &costs, scored)
+                .or_else(|| with_its_negative(lex, list, top, &order, &costs, scored))
                 .or_else(|| repaired(list, top, &order, &costs, scored))
                 .or_else(|| needless_katakana(list, top, &order, &costs, scored))
             {
@@ -477,7 +580,9 @@ pub(super) fn order_candidates_with(
             // one-char word of a reading of a kana or two (`char_words`)
             let chars: Vec<String> = lex.char_words(&r).into_iter().map(|(w, _)| w).collect();
             let said = model_top.and_then(|t| {
-                with_its_ending(&result.candidates, t, &order, &costs, &result.scores)
+                let (list, scored) = (&result.candidates, &result.scores);
+                with_its_ending(list, t, &order, &costs, scored)
+                    .or_else(|| with_its_negative(lex, list, t, &order, &costs, scored))
             });
             let keep = |i: &usize| {
                 *i == 0
@@ -511,6 +616,7 @@ pub(super) fn order_candidates_with(
                 (mend != Mend::Never)
                     .then(|| {
                         with_its_ending(list, t, &order, &costs, scored)
+                            .or_else(|| with_its_negative(lex, list, t, &order, &costs, scored))
                             .or_else(|| repaired(list, t, &order, &costs, scored))
                             .or_else(|| needless_katakana(list, t, &order, &costs, scored))
                     })
