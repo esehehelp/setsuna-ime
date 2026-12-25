@@ -2379,31 +2379,36 @@ impl MixedModel {
             let word: String = chars[a..b].iter().collect();
             self.tables.word(&word).map_or(0, |(ja, en)| ja + en)
         };
-        let mut cuts: Vec<(usize, usize, u32)> = Vec::new();
+        let mut cuts: Vec<(usize, usize, u32, bool)> = Vec::new();
         for (i, s) in spans.iter().enumerate() {
             if s.lang == Lang::En {
                 let letter = s.end - s.start == 1;
                 let now = if letter { 0 } else { seen(s.start, s.end) };
-                cuts.push((s.start, s.end, now));
+                cuts.push((s.start, s.end, now, true));
                 continue;
             }
             let done = fin || i + 1 < spans.len();
             if let Some(l) = leftover(&chars[s.start..s.end], done) {
-                cuts.push((s.start, s.start + l + 1, 0));
+                cuts.push((s.start, s.start + l + 1, 0, false));
             }
         }
         let mut found = Vec::new();
-        for (from, cut, now) in cuts {
+        for (from, cut, now, english) in cuts {
             for a in from.max(cut.saturating_sub(14))..cut {
-                for b in (a + WORD_BEGUN).max(cut + 1)..=(a + 15).min(chars.len()) {
+                let inside = english && a > from;
+                if inside && now >= LEFTOVER_LONG_WORD {
+                    break;
+                }
+                let (long, known) = match inside {
+                    true => (WORD_BEGUN + 1, COMMON_WORD),
+                    false => (WORD_BEGUN, LEFTOVER_LONG_WORD.max(now + 1)),
+                };
+                for b in (a + long).max(cut + 1)..=(a + 15).min(chars.len()) {
                     if !chars[a..b].iter().all(char::is_ascii_lowercase) {
                         break;
                     }
                     let digraph = matches!(chars[b - 1], 'c' | 's') && chars.get(b) == Some(&'h');
-                    if !digraph
-                        && seen(a, b) >= LEFTOVER_LONG_WORD.max(now + 1)
-                        && whole_kana(&chars[a..b]).is_none()
-                    {
+                    if !digraph && seen(a, b) >= known && whole_kana(&chars[a..b]).is_none() {
                         found.push((a, b));
                     }
                 }
@@ -5172,7 +5177,8 @@ pub(crate) mod tests {
     fn a_known_word_is_not_cut_where_kana_can_be_read() {
         let m = model_with(
             "type\t2840\t611\nsurf\t73\t23\ngdo\t30\t0\njk\t40\t0\njkc\t60\t0\nok\t9000\t800\n\
-             mook\t90\t5\ncd\t9000\t10\nmacd\t284\t0\nfew\t5\t90\n",
+             mook\t90\t5\ncd\t9000\t10\nmacd\t284\t0\nfew\t5\t90\nmelty\t9\t0\n\
+             land\t368\t379\ndna\t4750\t81\nfda\t900\t9\nidf\t124\t0\n",
         );
         for (cut, want) in [
             ("E:melty|J:pewotsukau", "E:meltype|J:wotsukau"),
@@ -5183,6 +5189,9 @@ pub(crate) mod tests {
             ("J:demo|E:ok", "J:demo|E:ok"),
             ("J:doramacdde", "J:doramacdde"),
             ("E:g|J:dosuru", "E:g|J:dosuru"),
+            ("E:land|J:na", "E:land|J:na"),
+            ("E:idf|J:da", "E:idf|J:da"),
+            ("E:sdf|J:da", "E:sdf|J:da"),
         ] {
             let mut typed = String::new();
             let mut spans = Vec::new();
