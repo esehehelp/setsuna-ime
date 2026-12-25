@@ -2599,6 +2599,9 @@ impl MixedModel {
                     Some(JA) if first || spaced => (0.0, 0),
                     Some(EN) if spaced && chars[start].is_ascii_digit() => (0.0, 0),
                     Some(EN) if first && goes_on_in_japanese => (0.0, 0),
+                    Some(EN) if first && context_spaced => {
+                        (p.switch_out.min(OUT_OF_ENGLISH_AFTER_A_SPACE), 0)
+                    }
                     Some(EN) => (p.switch_out, if spaced { 0 } else { 1 }),
                     // Japanese right after Japanese is one span; JA_EN
                     // is followed by English
@@ -4560,6 +4563,8 @@ fn context_lang(before: &str) -> Option<Lang> {
 }
 
 const WORDS_INSIDE_JAPANESE: usize = 3;
+
+const OUT_OF_ENGLISH_AFTER_A_SPACE: f64 = 3.0;
 
 fn words_inside_japanese(before: &str) -> bool {
     let line = before.rsplit('\n').next().unwrap_or(before);
@@ -6594,6 +6599,27 @@ pub(crate) mod tests {
                 }
                 let spans = m.segment_with(typed, before, true, None);
                 assert_eq!(render(typed, &spans, true), want, "{before:?} {typed}");
+            }
+        }
+    }
+
+    #[test]
+    fn japanese_goes_on_after_an_english_word_and_a_space() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for before in ["Claude ", "今日は Claude "] {
+            for (typed, want) in [
+                ("tte", "って"),
+                ("suru", "する"),
+                ("nara", "なら"),
+                ("wotukau", "をつかう"),
+                ("code", "code"),
+                ("studio", "studio"),
+                ("this", "this"),
+                ("you", "you"),
+            ] {
+                let spans = m.segment_with(typed, Some(before), true, None);
+                assert_eq!(render(typed, &spans, true), want, "{before}{typed}");
             }
         }
     }
