@@ -42,6 +42,10 @@ const KATAKANA_WITHIN: f32 = 6.0;
 const KATAKANA_WORD: usize = 3;
 const KATAKANA_WORD_OVER: f32 = 3.0;
 const KATAKANA_WORD_WORTH: f32 = 0.8;
+const OKURI: usize = 3;
+const OKURI_WITHIN: f32 = 3.0;
+const OKURI_OVER: f32 = 1.0;
+const OKURI_OVER_COMPOUND: f32 = 3.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
@@ -262,6 +266,59 @@ fn needless_katakana_word(
             };
             dear - cheap >= KATAKANA_WORD_OVER
                 && model[top] - model[i] <= KATAKANA_WORD_WORTH * (dear - cheap)
+        })
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
+fn over_without_its_kana(
+    candidates: &[String],
+    top: usize,
+    i: usize,
+    model: &[f32],
+) -> Option<f32> {
+    let (short, full) = (&candidates[top], &candidates[i]);
+    if i == top
+        || model[top] - model[i] > OKURI_WITHIN
+        || !(1..=OKURI * 'あ'.len_utf8()).contains(&full.len().wrapping_sub(short.len()))
+    {
+        return None;
+    }
+    let kanji = |c: &char| crate::reading_align::is_kanji(*c);
+    let (s, f): (Vec<char>, Vec<char>) = (short.chars().collect(), full.chars().collect());
+    let more = f.len().checked_sub(s.len()).filter(|&n| n > 0)?;
+    let same = s.iter().zip(&f).take_while(|(a, b)| a == b).count();
+    let at = (1..=same).rev().find(|&at| {
+        kanji(&s[at - 1])
+            && !s.get(at).is_some_and(kanji)
+            && f[at..at + more].iter().all(|c| matches!(c, 'ぁ'..='ん'))
+            && f[at + more..] == s[at..]
+    })?;
+    let compound = s[..at].iter().rev().take_while(|c| kanji(c)).count() > 1;
+    Some(if compound {
+        OKURI_OVER_COMPOUND
+    } else {
+        OKURI_OVER
+    })
+}
+
+fn with_its_kana(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
+    let dear = costs.get(top).copied().flatten()?;
+    if top >= model.len() {
+        return None;
+    }
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i < model.len())
+        .filter(|&i| {
+            over_without_its_kana(candidates, top, i, model)
+                .is_some_and(|over| costs[i].is_some_and(|c| dear - c >= over))
         })
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
 }
@@ -531,6 +588,7 @@ pub(super) fn order_candidates_with(
                 || negative && result.scores[top] - result.scores[i] <= NEGATIVE_WITHIN
                 || katakana && kanji_for_katakana(&result.candidates, top, i, &result.scores)
                 || ends_as_said(&result.candidates, top, i, &result.scores)
+                || over_without_its_kana(&result.candidates, top, i, &result.scores).is_some()
         };
         if order[1..].iter().any(|&i| near(i)) {
             let mut costs: Vec<Option<f32>> = vec![None; n];
@@ -544,6 +602,7 @@ pub(super) fn order_candidates_with(
                 .or_else(|| repaired(list, top, &order, &costs, scored))
                 .or_else(|| needless_katakana(list, top, &order, &costs, scored))
                 .or_else(|| needless_katakana_word(lex, list, top, &order, scored))
+                .or_else(|| with_its_kana(list, top, &order, &costs, scored))
             {
                 order.retain(|&i| i != t);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
@@ -707,6 +766,7 @@ pub(super) fn order_candidates_with(
                             .or_else(|| repaired(list, t, &order, &costs, scored))
                             .or_else(|| needless_katakana(list, t, &order, &costs, scored))
                             .or_else(|| needless_katakana_word(lex, list, t, &order, scored))
+                            .or_else(|| with_its_kana(list, t, &order, &costs, scored))
                     })
                     .flatten()
                     .unwrap_or(t)

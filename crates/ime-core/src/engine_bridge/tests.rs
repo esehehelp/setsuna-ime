@@ -2460,6 +2460,43 @@ fn a_katakana_word_gives_way_to_a_far_commoner_kanji_word() {
 }
 
 #[test]
+fn a_kanji_shown_without_its_kana_ending_gets_it_back() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "進む\tすすむ\t8.0\tverb\n進\tすすむ\t12.0\tpropn\n年寄り\tとしより\t11.8\tnoun\n\
+         年寄\tとしより\t15.8\tnoun\n見積もり\tみつもり\t10.0\tnoun\n見積\tみつもり\t11.4\tnoun\n\
+         光\tひかり\t8.0\tnoun\n光り\tひかり\t10.0\tverb\n売上\tうりあげ\t12.0\tnoun\n\
+         売り上げ\tうりあげ\t8.0\tnoun\n響\tひびき\t11.0\tpropn\n響き\tひびき\t9.0\tnoun\n\
+         と\tと\t3.0\tpart\nを\tを\t2.0\tpart\nさん\tさん\t3.0\tsuff\n",
+    );
+    for order in [Order::Quick, Order::Whole] {
+        for (reading, list, want) in [
+            ("すすむ", [("進", -0.7), ("進む", -1.0)], "進む"),
+            ("すすむと", [("進と", -0.2), ("進むと", -2.7)], "進むと"),
+            ("としより", [("年寄", -0.8), ("年寄り", -0.9)], "年寄り"),
+            ("みつもり", [("見積", -0.7), ("見積もり", -1.2)], "見積"),
+            ("ひかり", [("光", -0.1), ("光り", -1.0)], "光"),
+            ("うりあげ", [("売上", -0.1), ("売り上げ", -1.0)], "売上"),
+            (
+                "ひびきさん",
+                [("響さん", -0.1), ("響きさん", -3.4)],
+                "響さん",
+            ),
+            ("ひびきを", [("響を", -0.9), ("響きを", -1.0)], "響きを"),
+        ] {
+            let mut r = EngineResult {
+                reading: reading.into(),
+                candidates: list.iter().map(|(c, _)| c.to_string()).collect(),
+                scores: list.iter().map(|&(_, s)| s).collect(),
+                ..Default::default()
+            };
+            order_candidates_with(Some(&lex), &mut r, order, Mend::Slip);
+            assert_eq!(r.candidates[0], want, "{reading} {order:?}");
+        }
+    }
+}
+
+#[test]
 fn a_reading_put_right_takes_the_first_place_only_from_a_slip_of_the_keys() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let table =
