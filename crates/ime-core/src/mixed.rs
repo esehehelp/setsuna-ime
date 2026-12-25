@@ -366,6 +366,8 @@ const DOT_FILES: &[&str] = &[
 ];
 const ROMAJI_ENGLISH: u32 = 7;
 const ROMAJI_COMPOUND: u32 = 20;
+const ROMAJI_LOAN: u32 = 100;
+const ROMAJI_LOAN_SEEN: u32 = 200;
 const ROMAJI_WORD: f32 = 16.0;
 const ROMAJI_OWN_WORD: f32 = 17.8;
 const ROMAJI_OWN_COMMON: f32 = 14.0;
@@ -1730,7 +1732,8 @@ impl MixedModel {
             return false;
         };
         let far_more = en.saturating_mul(ROMAJI_FAR_MORE) <= ja;
-        if en > ROMAJI_ENGLISH && !far_more {
+        let may_be_a_loan = en <= ROMAJI_LOAN && ja <= ROMAJI_LOAN_SEEN;
+        if en > ROMAJI_ENGLISH && !far_more && !may_be_a_loan {
             return false;
         }
         let Some(kana) = whole_kana(word) else {
@@ -1747,8 +1750,12 @@ impl MixedModel {
             let own = word
                 .chars()
                 .any(|c| matches!(c, 'ぁ'..='ん') || crate::reading_align::is_kanji(c));
+            let loan = may_be_a_loan
+                && n >= 4
+                && word.chars().all(|c| matches!(c, 'ァ'..='ヺ' | 'ー'))
+                && *cost <= ROMAJI_WORD;
             if en > ROMAJI_ENGLISH {
-                return own && *cost <= ROMAJI_OWN_COMMON;
+                return loan || far_more && own && *cost <= ROMAJI_OWN_COMMON;
             }
             if *cost <= ROMAJI_WORD
                 || own && (en <= 1 || far_more) && ja < ROMAJI_BRAND && *cost <= ROMAJI_OWN_WORD
@@ -5299,7 +5306,8 @@ pub(crate) mod tests {
             "takahashi\t103\t0\nokumura\t8\t2\nheroku\t289\t0\nsumomomomo\t3\t0\n\
              hayakukaesitai\t3\t0\ntoronto\t75\t76\nfunhouse\t7\t0\nfun\t30\t90\n\
              house\t40\t200\ngaruna\t9\t0\nkeisuke\t23\t0\nmottainai\t38\t0\n\
-             samurai\t162\t8\nraison\t15\t3\nmineo\t998\t2\nandante\t37\t1\n",
+             samurai\t162\t8\nraison\t15\t3\nmineo\t998\t2\nandante\t37\t1\n\
+             opinion\t182\t181\nsafari\t1761\t21\nmap\t900\t900\n",
         );
         let lexicon = Lexicon::from_table(
             "圭介\tけいすけ\t16.6\tname\nモッタイナイ\tもったいない\t16.3\tnoun\n\
@@ -5308,6 +5316,7 @@ pub(crate) mod tests {
              高橋\tたかはし\t12.3\tname\n奥村\tおくむら\t14.6\tname\nHeroku\tへろく\t15.9\tname\n\
              すもも\tすもも\t15.0\tnoun\nもも\tもも\t11.0\tnoun\n早く\tはやく\t8.0\tadj\n\
              返し\tかえし\t8.0\tverb\nたい\tたい\t4.0\taux\nトロント\tとろんと\t13.8\tname\n\
+             オピニオン\tおぴにおん\t14.9\tnoun\nサファリ\tさふぁり\t14.0\tnoun\n\
              分\tふん\t6.0\tnoun\n方\tほう\t5.0\tnoun\nせ\tせ\t5.0\tverb\n\
              ガルナ\tがるな\t19.0\tname\nの\tの\t3.0\tpart\n",
         );
@@ -5325,7 +5334,11 @@ pub(crate) mod tests {
             ("hayakukaesitai", "はやくかえしたい"),
             ("sumomomomo", "sumomomomo"),
             ("heroku", "heroku"),
-            ("toronto", "toronto"),
+            ("toronto", "とろんと"),
+            ("torontoni", "とろんとに"),
+            ("toronto map", "toronto map"),
+            ("opinion", "opinion"),
+            ("safari", "safari"),
             ("funhouse", "funhouse"),
             ("garuna", "garuna"),
             ("keisuke", "けいすけ"),
@@ -5352,7 +5365,7 @@ pub(crate) mod tests {
             ("mottaina", "もったいな"),
             ("keisuk", "けいすk"),
             ("minamino", "みなみの"),
-            ("toront", "toront"),
+            ("toront", "とろんt"),
             ("funhous", "funhous"),
         ] {
             let spans = m.segment_with(typed, None, false, Some(&lexicon));
