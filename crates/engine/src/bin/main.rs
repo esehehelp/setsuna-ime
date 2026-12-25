@@ -142,6 +142,7 @@ fn build_session(args: &EngineArgs) -> Result<EngineSession> {
         "corrector_threshold": session.corrector().map(|c| c.1).filter(|t| t.is_finite()),
         "vocab": manifest.vocab_path,
         "beam_width": cfg.beam_width,
+        "ar_margin": cfg.ar_margin,
         "max_candidates": cfg.max_candidates,
         "top_k_per_step": cfg.top_k_per_step,
         "max_context": cfg.max_context,

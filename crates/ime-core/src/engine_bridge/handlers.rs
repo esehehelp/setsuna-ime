@@ -1652,7 +1652,7 @@ impl EngineBridge {
         let pages = n.div_ceil(ps) as i32;
         let page = (selected / ps) as i32;
         if dir > 0 && page + 1 >= pages && self.continue_focused() {
-            return consumed(self.segment_actions());
+            return consumed(self.segments_converted());
         }
         let target_page = (page + dir).rem_euclid(pages) as usize;
         let target = (target_page * ps + selected % ps).min(n - 1);
@@ -1748,7 +1748,7 @@ impl EngineBridge {
                 && focused.selected + delta as usize >= focused.cands.len()
                 && self.continue_focused()
             {
-                return consumed(self.segment_actions());
+                return consumed(self.segments_converted());
             }
         }
         if let Phase::Converting { seg: Some(s), .. } = &mut self.phase {
@@ -1756,7 +1756,7 @@ impl EngineBridge {
             let n = focused.cands.len().max(1) as i32;
             focused.selected = (focused.selected as i32 + delta).rem_euclid(n) as usize;
             self.query_focused_segment();
-            return consumed(self.segment_actions());
+            return consumed(self.segments_converted());
         }
         let Phase::Converting {
             candidates,

@@ -62,6 +62,8 @@ struct Corrector {
 /// Resolved decode settings of a session.
 #[derive(Debug, Clone)]
 pub struct DecodeConfig {
+    /// Per-position AR pruning threshold in nats.
+    pub ar_margin: f32,
     /// Prefix-beam width; 1 means true CTC greedy collapse.
     pub beam_width: usize,
     pub top_k_per_step: usize,
@@ -78,6 +80,7 @@ pub struct DecodeConfig {
 impl DecodeConfig {
     fn of(d: &DecodeDefaults) -> Self {
         Self {
+            ar_margin: d.ar_margin.unwrap_or(AR_MARGIN),
             beam_width: d.beam_width.unwrap_or(1).max(1),
             top_k_per_step: d.top_k_per_step.unwrap_or(TOP_K_PER_STEP).max(1),
             max_candidates: d.top_k.unwrap_or(5).max(1),
@@ -763,7 +766,7 @@ impl EngineSession {
             max_len: input_len,
             want: cfg.pool_limit(),
             forbidden,
-            margin: Some(AR_MARGIN),
+            margin: Some(cfg.ar_margin),
         };
         let hyps = runner.run(encoded, &search)?;
         let source = if cfg.beam_width <= 1 {
@@ -846,6 +849,7 @@ mod tests {
     #[test]
     fn the_manifest_beats_the_engine_default() {
         let manifest = DecodeDefaults {
+            ar_margin: Some(2.75),
             beam_width: Some(20),
             top_k: Some(10),
             vocab_blacklist: Some(vec![724]),
@@ -858,7 +862,9 @@ mod tests {
         assert!(cfg.symbol_token);
         assert_eq!((cfg.max_context, cfg.top_k_per_step), (64, TOP_K_PER_STEP));
         assert_eq!(cfg.pool_limit(), 20);
+        assert_eq!(cfg.ar_margin, 2.75);
         let none = DecodeConfig::of(&DecodeDefaults::default());
+        assert_eq!(none.ar_margin, 8.0);
         assert_eq!((none.beam_width, none.max_candidates), (1, 5));
         assert!(!none.symbol_token && none.vocab_blacklist.is_empty());
     }

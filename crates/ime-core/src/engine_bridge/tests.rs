@@ -4615,6 +4615,42 @@ fn a_segment_resized_shows_its_conversion_at_once() {
 }
 
 #[test]
+fn past_the_last_candidate_the_next_one_shows_at_once() {
+    let (mut bridge, mock) = converting_kisha();
+    bridge.handle_move_cursor(1);
+    mock.answer_last(&["記者の"]);
+    let (list, _, _) = segment_list(&bridge.apply_async_result());
+    let mut more = list.clone();
+    more.push("喜捨の".into());
+    mock.state
+        .answers
+        .borrow_mut()
+        .insert("きしゃの".into(), more);
+    let mut out = Vec::new();
+    for _ in 0..list.len() {
+        out = bridge.handle_down().actions;
+    }
+    let (list, selected, _) = segment_list(&out);
+    assert_eq!(list[selected], "喜捨の");
+}
+
+#[test]
+fn a_segment_that_cannot_grow_asks_for_its_list_all_the_same() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kisha");
+    mock.set_aligned("きしゃ", &["記者"], &[&[0, 1]]);
+    bridge.apply_async_result();
+    bridge.handle_space();
+    mock.state
+        .answers
+        .borrow_mut()
+        .insert("きしゃ".into(), vec!["記者".into(), "汽車".into()]);
+    let out = bridge.handle_resize(1);
+    let (list, _, _) = segment_list(&out.actions);
+    assert!(list.contains(&"汽車".to_string()), "{list:?}");
+}
+
+#[test]
 fn shift_arrows_resize_and_reconvert() {
     let (mut bridge, mock) = converting_kisha();
     bridge.handle_move_cursor(1);

@@ -28,6 +28,8 @@ impl EngineBridge {
                     // Results for the old segments no longer fit.
                     self.comp.seg_requests.clear();
                     self.query_next_stale();
+                } else {
+                    self.query_focused_segment();
                 }
                 consumed(self.segments_converted())
             }

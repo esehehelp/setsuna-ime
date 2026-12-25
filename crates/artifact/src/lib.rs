@@ -330,6 +330,8 @@ pub struct SpecialIds {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DecodeDefaults {
+    /// AR only: discard extensions this many nats below the best at each step.
+    pub ar_margin: Option<f32>,
     pub beam_width: Option<usize>,
     pub top_k: Option<usize>,
     pub top_k_per_step: Option<usize>,
@@ -556,6 +558,13 @@ impl CtcNatManifest {
             std::fs::canonicalize(&full)
                 .with_context(|| format!("manifest {}: {what} {}", path.display(), full.display()))
         };
+        if let Some(margin) = file.decode_defaults.ar_margin {
+            anyhow::ensure!(
+                margin.is_finite() && margin >= 0.0,
+                "manifest {}: ar_margin must be finite and nonnegative",
+                path.display()
+            );
+        }
         let ar_decoder = match &file.ar_decoder {
             None => None,
             Some(a) => {
