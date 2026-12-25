@@ -142,6 +142,7 @@ const BOS: u16 = 0;
 const FOLLOWERS: &[&str] = &["と", "が", "の", "は", "人", "時", "ます"];
 const HARDLY_FOLLOWS: f32 = 1.0;
 const LEFT_OPEN: f32 = 10.0;
+const SIGN: &str = "きごう";
 /// The longest surface (and reading) looked up, in chars.
 const MAX_KEY_CHARS: usize = 24;
 /// The surfaces of one reading `convert` tries, the cheapest.
@@ -683,8 +684,13 @@ impl Lexicon {
         &'a self,
         text: &str,
         max: usize,
-        mut f: impl FnMut(usize, &str, Entry<'a>),
+        mut found: impl FnMut(usize, &str, Entry<'a>),
     ) {
+        let mut f = |len: usize, surface: &str, e: Entry<'a>| {
+            if len != SIGN.len() || !text.starts_with(SIGN) || !is_a_sign(surface) {
+                found(len, surface, e);
+            }
+        };
         if let Some(p) = &self.packed {
             p.reading_prefixes(&self.bytes, text, max, |len, s, e| f(len, s, e));
             return;
@@ -2239,6 +2245,11 @@ fn is_an_on_reading(kana: &[char]) -> bool {
     }
 }
 
+fn is_a_sign(surface: &str) -> bool {
+    let word = |c: char| crate::reading_align::is_kanji(c) && !matches!(c, '々' | '〆' | '仝');
+    !surface.contains(word) && !surface.chars().map(to_hira).eq(SIGN.chars())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2252,6 +2263,20 @@ mod tests {
                          た\tた\t3.5\taux\n\
                          今日\tきょう\t8.7\tnoun\n\
                          今日\tこんにち\t11.9\tnoun\n";
+
+    #[test]
+    fn a_sign_is_no_word_read_kigou() {
+        let table = "記号\tきごう\t12.0\tnoun\nキゴウ\tきごう\t18.0\tnoun\n\
+                     々\tきごう\t9.0\tnoun\n〆\tきごう\t15.1\tnoun\norz\tきごう\t15.4\tnoun\n\
+                     ゴゴゴゴゴ\tきごう\t19.9\tnoun\n々\tのま\t10.0\tnoun\n";
+        let lex = Lexicon::from_table(table);
+        let words = |reading: &str| -> Vec<String> {
+            lex.words(reading, 9).into_iter().map(|(w, _)| w).collect()
+        };
+        assert_eq!(words("きごう"), ["記号", "キゴウ"]);
+        assert_eq!(words("のま"), ["々"]);
+        assert_eq!(lex.convert("きごう", 1)[0].0, "記号");
+    }
 
     #[test]
     fn a_lexicon_opened_ahead_is_waited_for_and_opened_once() {

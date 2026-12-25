@@ -241,7 +241,7 @@ mod tests {
     fn the_table_parses() {
         let map = &builtin().map;
         assert!(map.len() > 50);
-        assert!(!map.contains_key("きごう"));
+        assert!(map["きごう"].place == Place::After);
         assert!(map
             .values()
             .all(|e| !e.inline.is_empty() && e.rest.is_empty()));
@@ -319,7 +319,10 @@ mod tests {
     #[test]
     fn other_readings_are_left_alone() {
         let c = v(&["記号", "号", "きごう", "キゴウ"]);
-        assert_eq!(builtin().insert("きごう", c.clone()), c);
+        assert_eq!(
+            builtin().insert("きごう", c.clone())[..5],
+            v(&["記号", "号", "きごう", "キゴウ", "※"])
+        );
         let c = v(&["矢印を書く"]);
         assert_eq!(builtin().insert("やじるしをかく", c.clone()), c);
     }

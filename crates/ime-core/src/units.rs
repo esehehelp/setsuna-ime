@@ -382,6 +382,32 @@ fn mended(reading: &str, text: &str) -> String {
     out
 }
 
+fn in_the_scale_said(reading: &str, text: String) -> String {
+    let mut text = text;
+    let said = |u: &&Unit| {
+        (u.kana.starts_with("みり") || u.kana.starts_with("めが")) && reading.contains(&u.kana)
+    };
+    for sign in units().iter().filter(said).flat_map(|u| &u.signs) {
+        let (scale, unit) = sign.split_at(1);
+        let other = match scale {
+            "m" => format!("M{unit}"),
+            _ => format!("m{unit}"),
+        };
+        let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphabetic());
+        let alone = |text: &str, i: usize| {
+            !letter(text[..i].chars().next_back())
+                && !letter(text[i + other.len()..].chars().next())
+        };
+        while let Some((i, _)) = text
+            .match_indices(other.as_str())
+            .find(|&(i, _)| !reading.contains(&other) && alone(&text, i))
+        {
+            text.replace_range(i..i + other.len(), sign);
+        }
+    }
+    text
+}
+
 fn with_a_point(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let is_numeral = |c: &char| crate::postprocess::numeral(*c) || *c == '零';
@@ -444,6 +470,14 @@ pub fn arrange(
         list = list.iter().map(|text| mended(reading, text)).collect();
         list.retain(|text| seen.insert(text.clone()));
     }
+    if reading.contains("みり") || reading.contains("めが") {
+        let mut seen = std::collections::HashSet::new();
+        list = list
+            .into_iter()
+            .map(|text| in_the_scale_said(reading, text))
+            .filter(|text| seen.insert(text.clone()))
+            .collect();
+    }
     if reading.contains("てん") {
         list = with_points(reading, list, &shown);
     }
@@ -480,6 +514,9 @@ pub fn arrange(
             put(&mut list, 0, word);
         }
     } else if let Some(unit) = units().iter().find(|u| u.leads && u.kana == reading) {
+        if list.first().is_some_and(|top| unit.signs.contains(top)) {
+            put(&mut list, 0, unit.word.clone());
+        }
         for (i, sign) in unit.signs.iter().enumerate() {
             put(&mut list, 1 + i, shown(sign.clone()));
         }
@@ -535,6 +572,31 @@ mod tests {
     fn list(reading: &str, context: &str, given: &[&str]) -> Vec<String> {
         let given = given.iter().map(|s| s.to_string()).collect();
         arrange(reading, context, given, |s| s, Vec::new)
+    }
+
+    #[test]
+    fn milli_is_not_mega() {
+        assert_eq!(
+            list("みりあんぺあ", "", &["MA", "mA", "ミリアンペア"]),
+            ["ミリアンペア", "mA"]
+        );
+        assert_eq!(
+            list("みりぼるとの", "", &["MVの", "mVの", "ミリボルトの"]),
+            ["mVの", "ミリボルトの"]
+        );
+        assert_eq!(
+            list("5みりあんぺあ", "", &["5mA", "5MA"]),
+            ["5mA", "5ミリアンペア"]
+        );
+        assert_eq!(
+            list("めがわっと", "", &["メガワット", "mW", "MW"]),
+            ["メガワット", "MW"]
+        );
+        assert_eq!(list("MAのみりあんぺあ", "", &["MAのmA"]), ["MAのmA"]);
+        assert_eq!(
+            list("みりあんぺあ", "", &["DMA", "MAC"]),
+            ["DMA", "mA", "MAC"]
+        );
     }
 
     #[test]
