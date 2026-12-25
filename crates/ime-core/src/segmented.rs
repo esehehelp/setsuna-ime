@@ -160,13 +160,41 @@ impl Segmented {
                 particle: particles.contains(&(start, end)),
             })
             .collect();
-        Some(Self {
+        let mut made = Self {
             reading: reading_chars,
             segs,
             focus: 0,
             initial: list.first().cloned().unwrap_or_default(),
             particles,
-        })
+        };
+        for k in 0..made.segs.len() {
+            made.two_particles_last(k);
+        }
+        Some(made)
+    }
+
+    fn two_particles_last(&mut self, k: usize) {
+        if self.particle_after(k).is_none() || self.segs[k].selected != 0 {
+            return;
+        }
+        let Some(last) = self.reading[..self.segs[k].end].last().copied() else {
+            return;
+        };
+        let with_a_particle = |c: &String| {
+            let mut from_the_end = c.chars().rev();
+            from_the_end.next() == Some(last)
+                && from_the_end
+                    .next()
+                    .is_some_and(|c| !('ぁ'..='ゖ').contains(&c))
+        };
+        let cands = &mut self.segs[k].cands;
+        if !"とのをにはがもでへやな".contains(last) || cands.first().is_none_or(with_a_particle)
+        {
+            return;
+        }
+        let (late, usual): (Vec<String>, Vec<String>) = cands.drain(..).partition(with_a_particle);
+        cands.extend(usual);
+        cands.extend(late);
     }
 
     fn particle_after(&self, k: usize) -> Option<usize> {
@@ -375,6 +403,7 @@ impl Segmented {
             }
         }
         s.queried = true;
+        self.two_particles_last(k);
     }
 }
 
@@ -482,6 +511,34 @@ mod tests {
         assert_eq!(s.focus, 0);
         s.move_focus(-1);
         assert_eq!(s.focus, 0);
+    }
+
+    #[test]
+    fn a_noun_before_a_particle_lists_those_with_another_particle_last() {
+        let words = [
+            word("着物", 0, "きもの", "名詞"),
+            word("を", 2, "を", "助詞"),
+            word("見る", 3, "みる", "動詞"),
+        ];
+        let list = v(&["着物を見る", "肝のを見る", "き物を見る"]);
+        let starts = HashMap::from([
+            (list[0].clone(), vec![0, 1, 3, 4, 5]),
+            (list[1].clone(), vec![0, 2, 3, 4, 5]),
+            (list[2].clone(), vec![0, 1, 3, 4, 5]),
+        ]);
+        let cut = |words: &[crate::engine_client::Word]| {
+            Segmented::build("きものをみる", &list, 0, &starts, Some(words), None, true).unwrap()
+        };
+        let mut s = cut(&words);
+        assert_eq!(s.segs[0].cands, v(&["着物", "き物", "肝の"]));
+        s.take(0, v(&["着物", "胆の", "きもの", "生物"]));
+        assert_eq!(s.segs[0].cands[..4], v(&["着物", "き物", "きもの", "生物"]));
+        assert_eq!(s.segs[0].cands.len(), 6);
+        let mut chosen = cut(&words);
+        chosen.segs[0].selected = 2;
+        chosen.take(0, v(&["着物", "きもの"]));
+        assert_eq!(chosen.text_of(0), "肝の");
+        assert_eq!(chosen.segs[0].cands[3], "きもの");
     }
 
     #[test]
