@@ -483,6 +483,7 @@ const CUT_WORD: f32 = 11.0;
 const ROMAJI_PHRASE_SEEN: u32 = 20;
 const ROMAJI_PHRASE: f64 = 4.2;
 const ROMAJI_INSIDE: f64 = 5.6;
+const ENGLISH_ENDINGS: &[&str] = &["tion", "sion", "ian", "ize", "ate"];
 
 /// Kana costs `MixedModel::lexicon_costs` keeps before it starts over.
 const LEXICON_COSTS: usize = 4096;
@@ -1928,6 +1929,9 @@ impl MixedModel {
             }
         }
         if en > ROMAJI_ENGLISH {
+            return false;
+        }
+        if text.starts_with("auto") || ENGLISH_ENDINGS.iter().any(|e| text.ends_with(e)) {
             return false;
         }
         let each = if inside { ROMAJI_INSIDE } else { ROMAJI_PHRASE };
@@ -5714,6 +5718,24 @@ pub(crate) mod tests {
             ("geminisite", "geminiして"),
             ("sonomasite", "そのまして"),
             ("minisite", "みにして"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_an_english_ending_is_no_japanese_phrase() {
+        let m = model_with("gaussian\t19\t1\nautomaton\t9\t0\ngaussiana\t9\t0\n");
+        let lexicon = Lexicon::from_table(
+            "が\tが\t3.0\tpart\nうっし\tうっし\t6.0\tnoun\n案\tあん\t6.0\tnoun\n\
+             穴\tあな\t6.0\tnoun\n会う\tあう\t4.0\tverb\nと\tと\t3.0\tpart\n\
+             窓\tまと\t6.0\tnoun\nん\tん\t4.0\tpart\nを\tを\t3.0\tpart\n",
+        );
+        for (typed, want) in [
+            ("gaussianwo", "gaussianを"),
+            ("automatonwo", "automatonを"),
+            ("gaussianawo", "がうっしあなを"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
