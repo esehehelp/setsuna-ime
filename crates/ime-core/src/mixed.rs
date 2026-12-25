@@ -3424,6 +3424,7 @@ impl MixedModel {
         } else {
             0
         };
+        spans = with_short_units(&chars, spans);
         if casing.names != NameCase::Off {
             spans = with_volts(&chars, &spans);
             for span in spans.iter().filter(|s| s.lang == Lang::En) {
@@ -4871,6 +4872,15 @@ pub fn render_parts(
                             latin_end = c.is_ascii_digit();
                         }
                         UnitKind::Char(c) if is_decimal_point(part, unit.start) => text.push(*c),
+                        UnitKind::Char(c)
+                            if in_number
+                                && !crate::postprocess::usually_full(*c, 2)
+                                && symbols.get(c).is_some_and(|s| {
+                                    s.chars().eq([crate::postprocess::to_full_ascii(*c)])
+                                }) =>
+                        {
+                            text.push(*c)
+                        }
                         UnitKind::Char('.')
                             if period_as_typed(part, unit.start, &text, after_latin) =>
                         {
@@ -5007,6 +5017,104 @@ pub(crate) fn count_in_a_short_unit(typed: &str) -> Option<String> {
     number
         .ends_with(|c: char| c.is_ascii_digit())
         .then(|| format!("{number}{unit}"))
+}
+
+const AFTER_A_SHORT_UNIT: &[(&str, &str)] = &[
+    ("ijou", "gmlwvatk"),
+    ("izyou", "gmlwvatk"),
+    ("ijyou", "gmlwvatk"),
+    ("ika", "gmlwva"),
+    ("inai", "gmlwva"),
+    ("atari", "gmlvt"),
+    ("amari", "gmlwv"),
+    ("mo", "gm"),
+    ("ga", "gmv"),
+    ("wo", "t"),
+    ("made", "mwk"),
+    ("miman", "mk"),
+    ("saki", "m"),
+    ("mae", "m"),
+    ("yori", "gml"),
+    ("to", "w"),
+    ("ha", "w"),
+    ("he", "w"),
+    ("kara", "k"),
+    ("kurai", "k"),
+];
+
+const AFTER_A_LONGER_UNIT: &[&str] = &[
+    "ijou", "izyou", "ijyou", "ika", "inai", "atari", "amari", "oki",
+];
+
+fn starts_with_letters(chars: &[char], word: &str) -> bool {
+    let mut typed = chars.iter();
+    word.chars().all(|c| typed.next() == Some(&c))
+}
+
+fn word_after_a_short_unit(chars: &[char], at: usize) -> Option<usize> {
+    let rest = &chars[at + 1..];
+    let longer: String = chars[at..].iter().take(2).collect();
+    let a_longer_unit = UNITS.contains(&longer.as_str())
+        && AFTER_A_LONGER_UNIT
+            .iter()
+            .any(|w| starts_with_letters(&rest[1..], w));
+    if a_longer_unit {
+        return None;
+    }
+    let goes_with = |word: &str, next: &[char]| match word {
+        "ika" => match next {
+            [] => true,
+            [c] => !matches!(c, 'n' | 'a' | 'i' | 'u' | 'e' | 'o'),
+            [a, b, ..] => {
+                !a.is_ascii_alphabetic()
+                    || ["no", "ni", "na", "de", "da", "ha", "wo", "mo", "to", "ga"]
+                        .contains(&String::from_iter([a, b]).as_str())
+            }
+        },
+        "ga" => !matches!(next, ['r', ..] | ['t', 't', ..]),
+        "mo" => next.first() != Some(&'o'),
+        _ => true,
+    };
+    AFTER_A_SHORT_UNIT
+        .iter()
+        .find(|(word, units)| {
+            units.contains(chars[at])
+                && starts_with_letters(rest, word)
+                && goes_with(word, &rest[word.len()..])
+        })
+        .map(|(word, _)| at + 1 + word.len())
+}
+
+fn with_short_units(chars: &[char], mut spans: Vec<Span>) -> Vec<Span> {
+    for at in 1..chars.len() {
+        if !chars[at - 1].is_ascii_digit() || !chars[at].is_ascii_lowercase() {
+            continue;
+        }
+        let Some(word_end) = word_after_a_short_unit(chars, at) else {
+            continue;
+        };
+        let in_span = |i: usize| spans.iter().position(|s| (s.start..s.end).contains(&i));
+        let (Some(first), Some(last)) = (in_span(at), in_span(word_end - 1)) else {
+            continue;
+        };
+        let (unit, word) = (spans[first], spans[last]);
+        let already = unit.lang == Lang::En && unit.end == at + 1;
+        let whole = word.lang == Lang::Ja || word.end == word_end;
+        if already || !whole || !ends_in_a_count(chars, &spans, at) {
+            continue;
+        }
+        let span = |lang, start, end| Span { lang, start, end };
+        let mut parts = Vec::with_capacity(3);
+        if unit.lang == Lang::Ja && unit.start < at {
+            parts.push(span(Lang::Ja, unit.start, at));
+            parts.push(span(Lang::En, at, at + 1));
+        } else {
+            parts.push(span(Lang::En, unit.start, at + 1));
+        }
+        parts.push(span(Lang::Ja, at + 1, word.end));
+        spans.splice(first..=last, parts);
+    }
+    spans
 }
 
 fn with_volts(chars: &[char], spans: &[Span]) -> Vec<Span> {
@@ -6972,6 +7080,21 @@ pub(crate) mod tests {
             ("12Vto5V", "12Vと5V"),
             ("12V5Ade", "12V5Aで"),
             ("12Vijou", "12Vいじょう"),
+            ("100gijou", "100gいじょう"),
+            ("50minai", "50mいない"),
+            ("3mikano", "3mいかの"),
+            ("3mikann", "3みかん"),
+            ("3gikai", "3ぎかい"),
+            ("100gatari298enn", "100gあたり298えん"),
+            ("100mga", "100mが"),
+            ("5mgaru", "5mgある"),
+            ("5mgika", "5mgいか"),
+            ("100mmade", "100mまで"),
+            ("100msaki", "100mさき"),
+            ("5mmoki", "5mmおき"),
+            ("5gmoireru", "5gもいれる"),
+            ("5kika", "5きか"),
+            ("ekikara100mijou200minai", "えきから100mいじょう200mいない"),
             ("60Wsoutou", "60Wそうとう"),
             ("2Ahno", "2Ahの"),
             ("4Kno8K", "4Kの8K"),

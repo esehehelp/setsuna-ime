@@ -1304,6 +1304,7 @@ impl EngineBridge {
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
+        arranged = crate::postprocess::discount_after_percent(reading, arranged);
         if rerank {
             arranged = crate::postprocess::usual_verb_first(reading, &self.ctx.context, arranged);
         }

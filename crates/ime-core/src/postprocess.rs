@@ -765,6 +765,58 @@ pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -
     candidates
 }
 
+pub fn discount_after_percent(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    let percent = |c: char| matches!(c, '%' | '％');
+    let after: Vec<&str> = reading.split(percent).skip(1).collect();
+    let Some(top) = candidates.first() else {
+        return candidates;
+    };
+    if top.chars().filter(|&c| percent(c)).count() != after.len() {
+        return candidates;
+    }
+    let mut written = String::with_capacity(top.len() + 3);
+    let mut kana = after.iter();
+    let mut parts = top.split_inclusive(percent);
+    written.extend(parts.next());
+    for part in parts {
+        let said = kana.next().copied().unwrap_or_default();
+        let next: Vec<char> = part.chars().take(2).collect();
+        let rest = |n: usize| part.chars().skip(n).collect::<String>();
+        if said.starts_with("びき") && !part.is_empty() {
+            let one = matches!(next[..], ['匹' | '疋' | '引'] | ['匹' | '疋' | '引', _])
+                && next.get(1) != Some(&'き');
+            written.push_str("引き");
+            let rest = rest(if one { 1 } else { 2 });
+            let mut left = rest.chars();
+            let katakana = |c: Option<char>| c.filter(|c| matches!(c, 'ァ'..='ヶ' | 'ー'));
+            let cut_word =
+                katakana(left.next()).filter(|_| katakana(left.clone().next()).is_none());
+            match said.chars().nth(2) {
+                Some(c) if cut_word.is_some_and(|k| k as u32 == c as u32 + 0x60) => {
+                    written.push(c);
+                    written.push_str(left.as_str());
+                }
+                _ => written.push_str(&rest),
+            }
+        } else if said.starts_with("だい")
+            && next.first() == Some(&'代')
+            && !next
+                .get(1)
+                .is_some_and(|&c| crate::reading_align::is_kanji(c))
+        {
+            written.push('台');
+            written.push_str(&rest(1));
+        } else {
+            written.push_str(part);
+        }
+    }
+    if written != *top {
+        candidates.retain(|c| *c != written);
+        candidates.insert(0, written);
+    }
+    candidates
+}
+
 pub fn casual_end_in_hiragana(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
     let mark = |c: char| "、。，．！？!?…ー".contains(c);
     let said = reading.trim_end_matches(mark);
@@ -2917,6 +2969,30 @@ mod tests {
         }
         assert_eq!(first("これ", "3", &["これ", "個れ"]), "これ 個れ");
         assert_eq!(first("この", "3", &["この"]), "この");
+    }
+
+    #[test]
+    fn a_discount_is_written_so_after_a_percent_sign() {
+        for (reading, top, want) in [
+            ("50%びき", "50%美姫", "50%引き"),
+            ("50％びきで", "50％匹で", "50％引きで"),
+            ("20%びき", "20%引", "20%引き"),
+            ("20%びきの", "20%引きの", "20%引きの"),
+            ("30％びきのしょうひん", "30％美姫の商品", "30％引きの商品"),
+            ("10%か20%びき", "10%か20%ビキ", "10%か20%引き"),
+            ("10%びきになる", "10%ビキニなる", "10%引きになる"),
+            ("10%びきセール", "10%ビキセール", "10%引きセール"),
+            ("10%びきせーる", "10%美姫セール", "10%引きセール"),
+            ("30%だいの", "30%代の", "30%台の"),
+            ("100%だいじょうぶ", "100%大丈夫", "100%大丈夫"),
+            ("50%だいたい", "50%代替", "50%代替"),
+            ("3びき", "3匹", "3匹"),
+        ] {
+            let list = discount_after_percent(reading, vec![top.into(), "他".into()]);
+            assert_eq!(list[0], want, "{reading}");
+            assert_eq!(list.last().unwrap(), "他", "{reading}");
+        }
+        assert!(discount_after_percent("50%びき", Vec::new()).is_empty());
     }
 
     #[test]
