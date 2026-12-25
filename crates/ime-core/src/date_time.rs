@@ -54,22 +54,25 @@ fn parse(reading: &str) -> Option<Request> {
             Request::Date(0)
         }
         "きのう" | "昨日" | "さくじつ" => Request::Date(-1),
-        "あした" | "あす" | "明日" => Request::Date(1),
-        "あさって" | "明後日" => Request::Date(2),
+        "あした" | "あす" | "明日" | "みょうにち" => Request::Date(1),
+        "あさって" | "明後日" | "みょうごにち" => Request::Date(2),
         "しあさって" | "明々後日" | "明明後日" => Request::Date(3),
-        "おととい" | "一昨日" => Request::Date(-2),
+        "おととい" | "おとつい" | "一昨日" | "いっさくじつ" => Request::Date(-2),
         "こんしゅう" | "今週" => Request::Week(0),
         "らいしゅう" | "来週" => Request::Week(1),
         "さらいしゅう" | "再来週" => Request::Week(2),
         "せんしゅう" | "先週" => Request::Week(-1),
+        "せんせんしゅう" | "先々週" | "先先週" => Request::Week(-2),
         "こんげつ" | "今月" => Request::Month(0),
         "らいげつ" | "来月" => Request::Month(1),
         "さらいげつ" | "再来月" => Request::Month(2),
         "せんげつ" | "先月" => Request::Month(-1),
-        "ことし" | "今年" => Request::Year(0),
+        "せんせんげつ" | "先々月" | "先先月" => Request::Month(-2),
+        "ことし" | "今年" | "ほんねん" | "本年" => Request::Year(0),
         "らいねん" | "来年" => Request::Year(1),
         "さらいねん" | "再来年" => Request::Year(2),
-        "きょねん" | "去年" => Request::Year(-1),
+        "きょねん" | "去年" | "さくねん" | "昨年" => Request::Year(-1),
+        "おととし" | "一昨年" | "いっさくねん" => Request::Year(-2),
         "ようび" | "曜日" => Request::TodayWeekday,
         "いま" | "今" | "じこく" | "時刻" | "げんざいじこく" | "現在時刻" | "にちじ" | "日時" => {
             Request::Now
@@ -91,6 +94,9 @@ fn parse_weekday(s: &str) -> Option<Request> {
         ("今週", 0),
         ("せんしゅう", -1),
         ("先週", -1),
+        ("せんせんしゅう", -2),
+        ("先々週", -2),
+        ("先先週", -2),
     ] {
         if let Some(rest) = s.strip_prefix(prefix) {
             name = rest.strip_prefix('の').unwrap_or(rest);
@@ -145,7 +151,25 @@ fn parse_relative(s: &str) -> Option<Request> {
             return Some(Request::Relative(n, unit, past));
         }
     }
-    None
+    days_by_name(s).map(|n| Request::Relative(n, Unit::Day, past))
+}
+
+fn days_by_name(s: &str) -> Option<u32> {
+    Some(match s {
+        "ふつか" => 2,
+        "みっか" => 3,
+        "よっか" => 4,
+        "いつか" => 5,
+        "むいか" => 6,
+        "なのか" => 7,
+        "ようか" => 8,
+        "ここのか" => 9,
+        "とおか" => 10,
+        "じゅうよっか" => 14,
+        "はつか" => 20,
+        "にじゅうよっか" => 24,
+        _ => return None,
+    })
 }
 
 fn number(s: &str) -> Option<u32> {
@@ -603,6 +627,12 @@ mod tests {
             ("らいしゅうのすいようび", "2026/10/14"),
             ("今週月曜日", "2026/10/05"),
             ("先週の水曜日", "2026/09/30"),
+            ("せんせんしゅうのげつようび", "2026/09/21"),
+            ("おとつい", "2026/10/04"),
+            ("みょうにち", "2026/10/07"),
+            ("ふつかご", "2026/10/08"),
+            ("とおかまえ", "2026/09/26"),
+            ("はつかご", "2026/10/26"),
         ] {
             assert_eq!(candidates(reading, &now())[0], date, "{reading}");
         }
@@ -610,6 +640,16 @@ mod tests {
             candidates("らいしゅう", &now())[0],
             "2026/10/12〜2026/10/18"
         );
+        assert_eq!(
+            candidates("せんせんしゅう", &now())[0],
+            "2026/09/21〜2026/09/27"
+        );
+        assert_eq!(
+            candidates("せんせんげつ", &now())[0],
+            "2026/08/01〜2026/08/31"
+        );
+        assert_eq!(candidates("さくねん", &now()), ["2025年", "2025"]);
+        assert_eq!(candidates("おととし", &now()), ["2024年", "2024"]);
         let sunday = now().with_day(11).unwrap();
         assert_eq!(
             candidates("らいしゅう", &sunday)[0],
@@ -689,6 +729,9 @@ mod tests {
             "いまから",
             "すいようびに",
             "1じかんごに",
+            "みっか",
+            "いつか",
+            "みっかごに",
             "-1時間後",
             "1.5時間後",
             "時間後",
@@ -782,6 +825,8 @@ mod tests {
             ("いまさんじごふん", "今3時5分"),
             ("2026/11/10", "2026/11/10"),
             ("にせんにじゅうろくねん", "2026年"),
+            ("みっかご", "3日後"),
+            ("みっかまえ", "3日前"),
         ] {
             assert!(!writes_generated(reading, text), "{reading} {text}");
         }
