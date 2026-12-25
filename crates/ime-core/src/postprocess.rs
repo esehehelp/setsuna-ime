@@ -765,6 +765,41 @@ pub fn wish_in_kana(reading: &str, context: &str, mut candidates: Vec<String>) -
     candidates
 }
 
+const NO_KANA_LEFT_OVER: &str = "がのをにへとでもはやかなねよさぞわおごえあうんこそど";
+const LEFT_OVER_LOOKED_AT: usize = 5;
+const LEFT_OVER_DEARER: f32 = 0.5;
+
+pub fn no_kana_left_over_at_a_start(
+    context: &str,
+    mut candidates: Vec<String>,
+    cost: impl Fn(&str) -> Option<f32>,
+) -> Vec<String> {
+    use crate::reading_align::is_kanji;
+    let at_a_start = context
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_none_or(|c| "。！？!?．".contains(c));
+    let left_over = |c: &String| {
+        let mut chars = c.chars();
+        chars
+            .next()
+            .is_some_and(|c| ('ぁ'..='ゖ').contains(&c) && !NO_KANA_LEFT_OVER.contains(c))
+            && chars.next().is_some_and(is_kanji)
+    };
+    if !at_a_start || !candidates.first().is_some_and(left_over) {
+        return candidates;
+    }
+    let of_top = cost(&candidates[0]).unwrap_or(f32::INFINITY);
+    let whole = |c: &String| {
+        c.starts_with(is_kanji) && cost(c).is_some_and(|c| c + LEFT_OVER_DEARER <= of_top)
+    };
+    if let Some(at) = candidates.iter().take(LEFT_OVER_LOOKED_AT).position(whole) {
+        candidates[..=at].rotate_right(1);
+    }
+    candidates
+}
+
 pub fn discount_after_percent(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
     let percent = |c: char| matches!(c, '%' | '％');
     let after: Vec<&str> = reading.split(percent).skip(1).collect();
@@ -2969,6 +3004,31 @@ mod tests {
         }
         assert_eq!(first("これ", "3", &["これ", "個れ"]), "これ 個れ");
         assert_eq!(first("この", "3", &["この"]), "この");
+    }
+
+    #[test]
+    fn a_sentence_starts_with_no_kana_left_over_from_a_word() {
+        let cost = |c: &str| match c {
+            "く持っている" => Some(19.9),
+            "曇っている" => Some(16.9),
+            "に合っている" => Some(18.0),
+            "似合っている" => Some(17.2),
+            "み合う" => Some(12.0),
+            "見合う" => Some(11.8),
+            _ => None,
+        };
+        let first = |context: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            no_kana_left_over_at_a_start(context, list, cost)[0].clone()
+        };
+        let cloudy = ["く持っている", "くもっている", "曇っている"];
+        assert_eq!(first("", &cloudy), "曇っている");
+        assert_eq!(first("昨日は雨。", &cloudy), "曇っている");
+        assert_eq!(first("空が", &cloudy), "く持っている");
+        assert_eq!(first("", &["く持っている", "くもっている"]), "く持っている");
+        assert_eq!(first("", &["に合っている", "似合っている"]), "に合っている");
+        assert_eq!(first("", &["み合う", "見合う"]), "み合う");
+        assert!(no_kana_left_over_at_a_start("", Vec::new(), cost).is_empty());
     }
 
     #[test]

@@ -1312,6 +1312,13 @@ impl EngineBridge {
             arranged = crate::postprocess::drawn_out_in_hiragana(reading, arranged, |kana| {
                 lex.is_a_drawn_out_word(kana)
             });
+            if rerank {
+                arranged = crate::postprocess::no_kana_left_over_at_a_start(
+                    &self.ctx.context,
+                    arranged,
+                    |c| lex.cost(c, reading),
+                );
+            }
         }
         if !reading.contains("じゅうぶん") {
             arranged = crate::postprocess::other_numerals_second(arranged);
