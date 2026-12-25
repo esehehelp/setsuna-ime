@@ -626,6 +626,13 @@ impl MixedModel {
         fin: bool,
         lexicon: Option<&Lexicon>,
     ) -> Vec<Span> {
+        if letters_by_a_slash(typed, fin) {
+            return vec![Span {
+                lang: Lang::En,
+                start: 0,
+                end: typed.len(),
+            }];
+        }
         let done = self.segment_once(typed, before, fin, lexicon);
         if fin && typed.chars().any(|c| c.is_ascii_uppercase()) {
             let typing = self.segment_once(typed, before, false, lexicon);
@@ -4433,14 +4440,22 @@ pub fn render_parts(
                     let after_digit = last.is_some_and(|c| c.is_ascii_digit());
                     let in_number = digit_next && after_digit;
                     let ends = span.start + unit.end == chars.len();
+                    let opens_command = text.is_empty()
+                        && unit.end == part.len()
+                        && spans.iter().any(|s| {
+                            let word = &chars[s.start..s.end];
+                            s.lang == Lang::En
+                                && s.start == span.end
+                                && word.first().is_some_and(char::is_ascii_lowercase)
+                                && !word.iter().any(char::is_ascii_uppercase)
+                        });
                     match &unit.kind {
                         UnitKind::Kana(k) if k == "ー" && digit_next && !lengthens(last) => {
                             text.push('-')
                         }
                         UnitKind::Char(',') if in_number => text.push(','),
                         UnitKind::Char('/')
-                            if after_digit
-                                && (digit_next || ends)
+                            if (after_digit && (digit_next || ends) || opens_command)
                                 && symbols.get(&'/').is_some_and(|s| s == "・") =>
                         {
                             text.push('/')
@@ -4510,6 +4525,18 @@ fn number_unit(word: &str, prefix: bool) -> bool {
     let fits =
         |u: &str| u == letters || prefix && u.len() > letters.len() && u.starts_with(letters);
     UNITS.iter().any(|u| fits(u)) || CASED_UNITS.iter().any(|u| fits(u))
+}
+
+fn letters_by_a_slash(typed: &str, fin: bool) -> bool {
+    let consonant = |c: u8| c.is_ascii_lowercase() && !b"aiueo".contains(&c);
+    match *typed.as_bytes() {
+        [a, b'/', b] => {
+            a.is_ascii_lowercase()
+                && b.is_ascii_lowercase()
+                && (consonant(a) || fin && consonant(b))
+        }
+        _ => false,
+    }
 }
 
 fn letter_unit(word: &str, next: Option<&char>) -> bool {
@@ -5691,6 +5718,35 @@ pub(crate) mod tests {
         assert_eq!(shown(&m, "/ringo", None), "／りんご");
         assert_eq!(shown(&m, "/shiryouwotukuru", None), "／しりょうをつくる");
         assert_eq!(shown(&m, "/usr/bin", None), "/usr/bin");
+    }
+
+    #[test]
+    fn a_slash_before_a_lowercase_english_word_is_a_commands() {
+        let m =
+            MixedModel::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed")).unwrap();
+        let symbols: HashMap<char, String> = [('/', "・".to_string())].into();
+        let read = |typed: &str, fin: bool| {
+            let (chars, spans) = m.cased_with(typed, None, fin, Casing::default(), None);
+            let (text, pending) = render_parts(&chars, &spans, fin, &symbols);
+            text + &pending
+        };
+        for (typed, want) in [
+            ("/loop", "/loop"),
+            ("/loopwotukau", "/loopをつかう"),
+            ("/add-dir", "/add-dir"),
+            ("/APIno", "・APIの"),
+            ("/ringo", "・りんご"),
+            ("ringo/mikann", "りんご・みかん"),
+            ("y/n", "y/n"),
+            ("w/o", "w/o"),
+            ("a/b", "a/b"),
+            ("a/i", "あ・い"),
+            ("a/na", "あ・な"),
+        ] {
+            assert_eq!(read(typed, true), want, "{typed}");
+        }
+        assert_eq!(read("n/a", false), "n/a");
+        assert_eq!(read("a/n", false), "あ・n");
     }
 
     #[test]
