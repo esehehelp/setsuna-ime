@@ -69,6 +69,23 @@ pub const SHORT_READING: usize = 3;
 
 const WORDS_ABOVE_KATAKANA: usize = 6;
 
+fn katakana_after_words(
+    mut list: Vec<String>,
+    katakana: &str,
+    listed: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let Some(from) = list.iter().position(|c| c == katakana).filter(|&i| i > 1) else {
+        return list;
+    };
+    let form = list.remove(from);
+    let a_word = |c: &String| listed(c) || !c.chars().any(|c| matches!(c, 'ァ'..='ヺ'));
+    let to = (from..list.len().min(WORDS_ABOVE_KATAKANA))
+        .find(|&i| !a_word(&list[i]))
+        .unwrap_or(list.len().min(WORDS_ABOVE_KATAKANA).max(from));
+    list.insert(to, form);
+    list
+}
+
 fn cuts_the_last_kana_off(c: &str) -> bool {
     let mut back = c.chars().rev();
     back.next()
@@ -83,10 +100,14 @@ pub fn arrange_short(
     reads: impl Fn(&str) -> bool,
     listed: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    if list.len() < 3 || reading.chars().count() > SHORT_READING || !is_kana_only(reading) {
+    let len = reading.chars().count();
+    if list.len() < 3 || len >= LONG_READING || !is_kana_only(reading) {
         return list;
     }
     let katakana = to_katakana(reading);
+    if len > SHORT_READING {
+        return katakana_after_words(list, &katakana, listed);
+    }
     let one_word = list[0] == katakana;
     let (mut words, mut other_script, mut misread) = (Vec::new(), Vec::new(), Vec::new());
     let (mut kana, mut in_katakana) = (None, None);
@@ -262,6 +283,67 @@ mod tests {
         assert_eq!(short("はし", &two), v(&two));
         let long = ["橋を", "橋本", "はしをを", "端を"];
         assert_eq!(short("はしをを", &long), v(&long));
+    }
+
+    #[test]
+    fn katakana_goes_below_the_words_of_a_reading_of_four_or_five_kana() {
+        let short = |reading: &str, list: &[&str]| {
+            arrange_short(reading, v(list), |_| true, |c| c == "ソウコウ車")
+        };
+        assert_eq!(
+            short(
+                "そうこう",
+                &[
+                    "走行",
+                    "装甲",
+                    "そうこう",
+                    "ソウコウ",
+                    "草稿",
+                    "奏功",
+                    "奏効",
+                    "壮行"
+                ]
+            ),
+            v(&[
+                "走行",
+                "装甲",
+                "そうこう",
+                "草稿",
+                "奏功",
+                "奏効",
+                "ソウコウ",
+                "壮行"
+            ])
+        );
+        assert_eq!(
+            short(
+                "つくるか",
+                &[
+                    "作るか",
+                    "つくるか",
+                    "ツクルカ",
+                    "創るか",
+                    "ツクルか",
+                    "造るか"
+                ]
+            ),
+            v(&[
+                "作るか",
+                "つくるか",
+                "創るか",
+                "ツクルカ",
+                "ツクルか",
+                "造るか"
+            ])
+        );
+        for kept in [
+            &["パソコン", "PC", "ぱそこん"][..],
+            &["ぱそこん", "パソコン", "PC", "派ソコン"],
+        ] {
+            assert_eq!(short("ぱそこん", kept), v(kept));
+        }
+        let long = ["仕様は", "使用は", "シヨウハミ", "私用は"];
+        assert_eq!(short("しようはみて", &long), v(&long));
     }
 
     #[test]

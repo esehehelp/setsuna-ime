@@ -4444,7 +4444,7 @@ fn a_reading_of_one_word_lists_the_lexicons_words_the_model_left_out() {
     let (list, _) = shown(&bridge.handle_space().actions).unwrap();
     // after the model's and the kana forms, the word it did not give;
     // 献酬 once, where the model put it
-    assert_eq!(list, ["研修", "献酬", "けんしゅう", "ケンシュウ", "検収"]);
+    assert_eq!(list, ["研修", "献酬", "けんしゅう", "検収", "ケンシュウ"]);
     let _ = std::fs::remove_file(&path);
 }
 
