@@ -75,7 +75,9 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::config::LearningCfg;
+use crate::engine_client::EngineResult;
 use crate::file_tail::{News, Tail};
+use crate::predict::Predictor;
 
 mod words;
 
@@ -216,9 +218,8 @@ struct WordEntry {
 }
 
 const SAME_READING: usize = 5;
-const CHOSEN_IN_PLACES: usize = 2;
-const NEXT_BEST_FORMS: usize = 2;
 const WORD_GOING_ON: usize = 3;
+const USED_WITHIN: f32 = 3.0;
 
 /// A learned choice, by index.
 enum Learned {
@@ -569,29 +570,6 @@ impl Learning {
         found
     }
 
-    fn settled(&self, word: &words::Word) -> bool {
-        let mut span = word.span.chars();
-        let (Some(first), second) = (span.next(), span.next()) else {
-            return false;
-        };
-        let start = (first, second.unwrap_or('\0'));
-        let mut contexts: Vec<(&str, &str)> = Vec::new();
-        for w in self.word_starts.get(&start).into_iter().flatten() {
-            let w = &self.words[*w];
-            if w.count == 0 || w.word.span != word.span {
-                continue;
-            }
-            if w.word.chosen != word.chosen {
-                return false;
-            }
-            let context = (w.word.left.as_str(), w.word.right.as_str());
-            if !contexts.contains(&context) {
-                contexts.push(context);
-            }
-        }
-        contexts.len() >= CHOSEN_IN_PLACES && words::both_in_kanji(word)
-    }
-
     fn alike(&self, reading: &str) -> Vec<(usize, f32)> {
         let mut dots = vec![0.0f32; self.entries.len()];
         let mut met: Vec<usize> = Vec::new();
@@ -637,9 +615,6 @@ impl Learning {
                 .filter(|(_, w)| {
                     let n = w.word.span.chars().count();
                     let mut places = words::places(&w.word, &reading_chars);
-                    if w.count > 0 && self.settled(&w.word) {
-                        places = words::occurrences(&w.word, &reading_chars);
-                    }
                     // the word of a choice of the whole reading, which has
                     // no context to apply by
                     if w.word.span == reading && w.word.left.is_empty() && w.word.right.is_empty() {
@@ -746,7 +721,7 @@ impl Learning {
     /// with the forms they put up that the list lacks (`with_learned_forms`).
     /// Without an applicable choice the list is kept as it is.
     pub fn rerank(&mut self, reading: &str, candidates: Vec<String>) -> Vec<String> {
-        self.rerank_with(reading, candidates, None, |_| true)
+        self.rerank_with(reading, candidates, None, None, |_| true)
     }
 
     /// `rerank`, the forms put up only where `fits` says they may go (a
@@ -757,6 +732,7 @@ impl Learning {
         reading: &str,
         candidates: Vec<String>,
         lexicon: Option<&crate::lexicon::Lexicon>,
+        mut history: Option<&mut Predictor>,
         fits: impl Fn(&str) -> bool,
     ) -> Vec<String> {
         self.sync();
@@ -805,17 +781,9 @@ impl Learning {
             .filter_map(|w| {
                 let mut places = words::places(&w.word, &reading_chars);
                 places.retain(|&p| in_question(&w.word, p));
-                if places.is_empty() && self.settled(&w.word) {
-                    places = words::occurrences(&w.word, &reading_chars);
-                    places.retain(|&p| {
-                        let e = p + w.word.span.chars().count();
-                        let forms = next_best_forms(&reading_chars, &candidates, p, e);
-                        forms.first().is_some_and(|f| *f == w.word.rejected)
-                            && forms.contains(&w.word.chosen)
-                            && !part_of_a_word(p, e)
-                    });
-                }
-                (!places.is_empty()).then_some((w, places))
+                let used = |h: &mut Predictor| is_used_more(&w.word, h) != Some(false);
+                (!places.is_empty() && history.as_deref_mut().is_none_or(used))
+                    .then_some((w, places))
             })
             .collect();
         let mut hits = self.alike(reading);
@@ -943,22 +911,47 @@ impl Learning {
     }
 }
 
-fn next_best_forms(reading: &[char], candidates: &[String], p: usize, e: usize) -> Vec<String> {
-    let mut forms: Vec<String> = Vec::new();
-    for c in candidates {
-        let s: Vec<char> = c.chars().collect();
-        let form = crate::reading_align::align(&s, reading)
-            .and_then(|ranges| words::form_at(&s, &ranges, p, e));
-        match form {
-            Some(f) if !forms.contains(&f) => forms.push(f),
-            None if forms.is_empty() => return forms,
-            _ => {}
-        }
-        if forms.len() == NEXT_BEST_FORMS {
-            break;
-        }
+fn is_used_more(w: &words::Word, history: &mut Predictor) -> Option<bool> {
+    let one = [&w.chosen, &w.rejected]
+        .iter()
+        .any(|form| form.chars().count() == 1);
+    let right = if one { w.right.as_str() } else { "" };
+    let [span, chosen, rejected] =
+        [&w.span, &w.chosen, &w.rejected].map(|text| format!("{text}{right}"));
+    match history.uses(&span, [&chosen, &rejected]) {
+        [0, 0] => None,
+        [chosen, rejected] => Some(chosen >= 2 * rejected),
     }
-    forms
+}
+
+pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
+    let n = result.candidates.len();
+    if result.scores.len() != n || n < 2 {
+        return;
+    }
+    let top = result.scores[0];
+    let used = (1..n)
+        .filter(|&i| top - result.scores[i] <= USED_WITHIN)
+        .find(|&i| {
+            let words = words::derive(
+                &result.reading,
+                &result.candidates[i],
+                &result.candidates[0],
+            );
+            !words.is_empty()
+                && words
+                    .iter()
+                    .all(|w| words::both_in_kanji(w) && is_used_more(w, history) == Some(true))
+        });
+    let Some(i) = used else {
+        return;
+    };
+    result.candidates[..=i].rotate_right(1);
+    result.scores[..=i].rotate_right(1);
+    result.scores[0] = result.scores[0].max(top);
+    if result.reading_pos.len() == n {
+        result.reading_pos[..=i].rotate_right(1);
+    }
 }
 
 /// Whether `surface` is `reading` itself in kana (either script).
@@ -1140,6 +1133,7 @@ mod tests {
                 reading,
                 list.iter().map(|s| s.to_string()).collect(),
                 Some(&lex),
+                None,
                 |_| true,
             )[0]
             .clone()
@@ -1483,69 +1477,85 @@ mod tests {
         assert_eq!(l.rerank(reading, far)[0], "赤い紙を刻む");
     }
 
+    fn history(tag: &str, commits: &[(&str, &str)]) -> (TempFile, Predictor) {
+        let t = TempFile::new(tag);
+        let mut h = Predictor::at(t.0.with_file_name("prediction.jsonl"));
+        for (reading, surface) in commits {
+            h.record(reading, surface, "").unwrap();
+        }
+        (t, h)
+    }
+
     #[test]
-    fn a_word_chosen_the_same_way_in_two_places_is_chosen_everywhere() {
-        let t = TempFile::new("settled");
+    fn a_choice_does_not_spread_against_what_is_used_more() {
+        let t = TempFile::new("used-more");
         let mut l = Learning::at(t.0.clone(), &cfg());
-        let shown = list(&["研修できるか？", "検収できるか？", "研修出来るか？"]);
-        l.record(
-            "けんしゅうしたたんとうしゃ",
-            "検収した担当者",
-            "研修した担当者",
-        )
-        .unwrap();
-        assert_eq!(l.rerank("けんしゅうできるか？", shown.clone()), shown);
-        l.record("けんしゅうがある", "検収がある", "研修がある")
+        l.record("じこをおもう", "自己を思う", "事故を思う")
             .unwrap();
+        let shown = list(&["事故を起こそうとしている", "自己を起こそうとしている"]);
+        let reading = "じこをおこそうとしている";
+        let (_a, mut new) = history("used-new", &[("じこをおもう", "自己を思う")]);
         assert_eq!(
-            l.rerank("けんしゅうできるか？", shown.clone())[0],
-            "検収できるか？"
+            l.rerank_with(reading, shown.clone(), None, Some(&mut new), |_| true)[0],
+            "自己を起こそうとしている"
         );
-        let far = list(&["研修でも", "検修でも", "兼修でも", "検収でも"]);
-        assert_eq!(l.rerank("けんしゅうでも", far.clone()), far);
+        let (_b, mut old) = history(
+            "used-old",
+            &[
+                ("じこがあった", "事故があった"),
+                ("こうつうじこ", "交通事故"),
+                ("じこをおもう", "自己を思う"),
+            ],
+        );
+        assert_eq!(
+            l.rerank_with(reading, shown.clone(), None, Some(&mut old), |_| true),
+            shown
+        );
+        let same = list(&["事故を思う", "自己を思う"]);
+        assert_eq!(
+            l.rerank_with("じこをおもう", same, None, Some(&mut old), |_| true)[0],
+            "自己を思う"
+        );
+    }
 
-        l.record("けんしゅうにいく", "研修に行く", "検収に行く")
-            .unwrap();
-        assert_eq!(l.rerank("けんしゅうできるか？", shown.clone()), shown);
+    fn result(reading: &str, candidates: &[(&str, f32)]) -> EngineResult {
+        EngineResult {
+            reading: reading.into(),
+            candidates: candidates.iter().map(|(c, _)| c.to_string()).collect(),
+            scores: candidates.iter().map(|&(_, s)| s).collect(),
+            ..Default::default()
+        }
     }
 
     #[test]
-    fn a_word_chosen_everywhere_is_forgotten_where_it_is_shown() {
-        let t = TempFile::new("settled-forgotten");
-        let mut l = Learning::at(t.0.clone(), &cfg());
-        let shown = list(&["事態の", "自体の", "字体の"]);
-        l.record(
-            "じたいにかきこむのは",
-            "自体に書き込むのは",
-            "事態に書き込むのは",
-        )
-        .unwrap();
-        l.record("じたいをかえる", "自体を変える", "事態を変える")
-            .unwrap();
-        assert_eq!(l.rerank("じたいの", shown.clone())[0], "自体の");
-        assert!(l.forget("じたいの", "自体の").unwrap());
-        assert_eq!(l.rerank("じたいの", shown.clone()), shown);
-    }
-
-    #[test]
-    fn a_word_chosen_everywhere_stays_out_of_a_longer_word() {
-        let lex = crate::lexicon::Lexicon::from_table(
-            "研修\tけんしゅう\t9.0\tnoun\n検収\tけんしゅう\t11.0\tnoun\n\
-             研修医\tけんしゅうい\t9.5\tnoun\n",
+    fn a_word_used_lately_comes_first_when_the_scores_are_near() {
+        let (_t, mut h) = history(
+            "used-first",
+            &[
+                ("くどうにして", "駆動にして"),
+                ("けんしゅうした", "研修した"),
+                ("けんしゅうずみ", "検収済み"),
+            ],
         );
-        let t = TempFile::new("settled-part");
-        let mut l = Learning::at(t.0.clone(), &cfg());
-        l.record("けんしゅうがある", "検収がある", "研修がある")
-            .unwrap();
-        l.record("けんしゅうした", "検収した", "研修した").unwrap();
-        let mut top = |reading: &str, shown: [&str; 2]| {
-            l.rerank_with(reading, list(&shown), Some(&lex), |_| true)[0].clone()
+        let first = |h: &mut Predictor, reading: &str, list: &[(&str, f32)]| {
+            let mut r = result(reading, list);
+            most_used_first(&mut r, h);
+            assert!(r.scores.windows(2).all(|w| w[0] >= w[1]));
+            r.candidates[0].clone()
         };
-        assert_eq!(top("けんしゅうでも", ["研修でも", "検収でも"]), "検収でも");
-        assert_eq!(
-            top("けんしゅういでも", ["研修医でも", "検収医でも"]),
-            "研修医でも"
-        );
+        let near = [("工藤なはず", -1.0), ("駆動なはず", -2.0)];
+        assert_eq!(first(&mut h, "くどうなはず", &near), "駆動なはず");
+        let far = [("工藤なはず", -1.0), ("駆動なはず", -6.0)];
+        assert_eq!(first(&mut h, "くどうなはず", &far), "工藤なはず");
+        let kana = [("くどうなはず", -1.0), ("駆動なはず", -2.0)];
+        assert_eq!(first(&mut h, "くどうなはず", &kana), "くどうなはず");
+        let both = [("研修できる", -1.0), ("検収できる", -1.5)];
+        assert_eq!(first(&mut h, "けんしゅうできる", &both), "研修できる");
+        for reading in ["けんしゅうある", "けんしゅうなし"] {
+            let surface = reading.replace("けんしゅう", "検収");
+            h.record(reading, &surface, "").unwrap();
+        }
+        assert_eq!(first(&mut h, "けんしゅうできる", &both), "検収できる");
     }
 
     #[test]

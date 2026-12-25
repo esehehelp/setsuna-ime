@@ -166,6 +166,10 @@ impl EngineBridge {
                 &reading,
                 sentences.clone(),
                 self.lexicon.as_ref().and_then(|l| l.get()),
+                self.predictor
+                    .as_ref()
+                    .map(|p| p.borrow_mut())
+                    .as_deref_mut(),
                 |c| piece(c).is_some(),
             )
             .into_iter()

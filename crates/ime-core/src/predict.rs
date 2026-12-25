@@ -80,8 +80,12 @@ pub struct Predictor {
     lines: usize,
     seq: u64,
     stats: HashMap<(String, String), Stat>,
+    uses: HashMap<[String; 3], [usize; 2]>,
+    ahead: Option<std::thread::JoinHandle<Self>>,
     appends: crate::private_file::Appender,
 }
+
+const LAST_USES: usize = 5;
 
 /// Commits before a surface kept for it, the most frequent.
 const AFTER_CAP: usize = 16;
@@ -135,7 +139,33 @@ impl Predictor {
             lines: 0,
             seq: 0,
             stats: HashMap::new(),
+            uses: HashMap::new(),
+            ahead: None,
             appends: Default::default(),
+        }
+    }
+
+    pub fn load_ahead(&mut self) {
+        if self.tail.known() || self.ahead.is_some() {
+            return;
+        }
+        let mut read = Self::at(self.path.clone());
+        self.ahead = std::thread::Builder::new()
+            .name("setsuna-history".into())
+            .spawn(move || {
+                read.sync_whole();
+                read
+            })
+            .ok();
+    }
+
+    fn take_ahead(&mut self) {
+        let Some(read) = self.ahead.take().and_then(|ahead| ahead.join().ok()) else {
+            return;
+        };
+        if !self.tail.known() {
+            let appends = std::mem::take(&mut self.appends);
+            *self = Self { appends, ..read };
         }
     }
 
@@ -153,6 +183,7 @@ impl Predictor {
     /// went away was cleared, and one that starts otherwise than it did was
     /// compacted (by another process): start over.
     fn sync(&mut self) {
+        self.take_ahead();
         if self.appends.settle() {
             self.tail.soon();
         }
@@ -161,6 +192,7 @@ impl Predictor {
     }
 
     fn sync_whole(&mut self) {
+        self.take_ahead();
         self.appends.settle();
         let news = self.tail.all_news();
         self.take(news);
@@ -170,6 +202,7 @@ impl Predictor {
         let Some(news) = news else {
             return;
         };
+        self.uses.clear();
         if news.anew {
             self.reset();
         }
@@ -342,6 +375,30 @@ impl Predictor {
         Ok(false)
     }
 
+    pub fn uses(&mut self, reading: &str, forms: [&str; 2]) -> [usize; 2] {
+        self.sync();
+        let key = [reading, forms[0], forms[1]].map(str::to_string);
+        if let Some(uses) = self.uses.get(&key) {
+            return *uses;
+        }
+        let mut found: Vec<(u64, usize)> = self
+            .stats
+            .iter()
+            .filter(|((r, _), _)| r.contains(reading))
+            .filter_map(|((_, s), stat)| {
+                let form = forms.iter().position(|form| s.contains(form))?;
+                Some((stat.last, form))
+            })
+            .collect();
+        found.sort_unstable_by_key(|&(last, _)| std::cmp::Reverse(last));
+        let mut uses = [0; 2];
+        for (_, form) in found.into_iter().take(LAST_USES) {
+            uses[form] += 1;
+        }
+        self.uses.insert(key, uses);
+        uses
+    }
+
     pub fn reading_of(&mut self, surface: &str) -> Option<String> {
         self.sync();
         self.stats
@@ -421,6 +478,45 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&p);
         p
+    }
+
+    #[test]
+    fn what_was_read_ahead_is_what_would_have_been_read() {
+        let path = temp("ahead");
+        let _ = std::fs::remove_file(&path);
+        let mut p = Predictor::at(path.clone());
+        p.record("しようは", "使用は", "").unwrap();
+        let mut ahead = Predictor::at(path.clone());
+        ahead.load_ahead();
+        ahead.record("しようが", "仕様が", "").unwrap();
+        assert_eq!(ahead.uses("しよう", ["仕様", "使用"]), [1, 1]);
+        assert!(ahead.ahead.is_none() && ahead.tail.known());
+        ahead.load_ahead();
+        assert!(ahead.ahead.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn the_latest_uses_of_a_word_are_counted_and_a_forgotten_one_is_not() {
+        let path = temp("uses");
+        let _ = std::fs::remove_file(&path);
+        let mut p = Predictor::at(path.clone());
+        for (reading, surface) in [
+            ("しようは", "使用は"),
+            ("しようを", "使用を"),
+            ("しようが", "仕様が"),
+        ] {
+            p.record(reading, surface, "").unwrap();
+        }
+        assert_eq!(p.uses("しよう", ["仕様", "使用"]), [1, 2]);
+        assert!(p.forget("しようは", "使用は").unwrap());
+        assert_eq!(p.uses("しよう", ["仕様", "使用"]), [1, 1]);
+        for reading in ["しようの", "しようも", "しようで", "しように"] {
+            let surface = reading.replace("しよう", "仕様");
+            p.record(reading, &surface, "").unwrap();
+        }
+        assert_eq!(p.uses("しよう", ["仕様", "使用"]), [5, 0]);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

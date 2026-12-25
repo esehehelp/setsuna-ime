@@ -461,6 +461,9 @@ impl EngineBridge {
             if let Some(learning) = self.learning.as_mut() {
                 learning.load_ahead();
             }
+            if let Some(history) = self.predictor.as_ref() {
+                history.borrow_mut().load_ahead();
+            }
         }
         self.composing.input_char(c);
         let candidates = self.dispatch_live();
