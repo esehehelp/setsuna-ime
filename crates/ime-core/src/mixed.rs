@@ -270,6 +270,33 @@ pub struct MixedModel {
     /// lexicon's monotonic id and the kana: typing asks again for the same
     /// at each key.
     lexicon_costs: Mutex<LexiconCostCache>,
+    english_costs: Mutex<EnglishCosts>,
+}
+
+type Ends = Arc<Vec<(usize, f64)>>;
+
+#[derive(Default)]
+struct EnglishCosts {
+    now: FastMap<Box<[char]>, Ends>,
+    before: FastMap<Box<[char]>, Ends>,
+}
+
+impl EnglishCosts {
+    fn get(&mut self, letters: &[char]) -> Option<Ends> {
+        if let Some(ends) = self.now.get(letters) {
+            return Some(ends.clone());
+        }
+        let (letters, ends) = self.before.remove_entry(letters)?;
+        self.put(letters, ends.clone());
+        Some(ends)
+    }
+
+    fn put(&mut self, letters: Box<[char]>, ends: Ends) {
+        if self.now.len() >= ENGLISH_COSTS {
+            self.before = std::mem::take(&mut self.now);
+        }
+        self.now.insert(letters, ends);
+    }
 }
 
 #[derive(Default)]
@@ -381,6 +408,7 @@ const ROMAJI_INSIDE: f64 = 5.6;
 
 /// Kana costs `MixedModel::lexicon_costs` keeps before it starts over.
 const LEXICON_COSTS: usize = 4096;
+const ENGLISH_COSTS: usize = 512;
 
 impl std::fmt::Debug for MixedModel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -520,6 +548,7 @@ impl MixedModel {
             cased_names: Vec::new(),
             params,
             lexicon_costs: Mutex::default(),
+            english_costs: Mutex::default(),
         })
     }
 
@@ -538,6 +567,7 @@ impl MixedModel {
     }
 
     fn put_names(&mut self, tsv: &str, below: bool) {
+        self.english_costs = Mutex::default();
         for line in tsv
             .lines()
             .map(|l| l.trim_end_matches('\r'))
@@ -694,9 +724,7 @@ impl MixedModel {
                 continue;
             }
             let seen = self.tables.word(&word).map_or(0, |(ja, en)| ja + en);
-            if seen >= SHOWN_WORD_SEEN
-                && (stray || lexicon.is_some_and(|l| l.words(&kana, 1).is_empty()))
-            {
+            if seen >= SHOWN_WORD_SEEN && (stray || lexicon.is_some_and(|l| !l.has_word(&kana))) {
                 found.push(u.start);
             }
         }
@@ -958,13 +986,18 @@ impl MixedModel {
                         .any(|s| s.lang == Lang::Ja && (s.start..s.end).contains(&(at - 1)));
             let done = fin || end < chars.len();
             let mut from = if opens { Some(at) } else { None };
+            let mut starts: Option<Vec<usize>> = None;
             loop {
                 let start = match from.take() {
                     Some(start) => start,
-                    None => match self.word_may_start(&chars, at, end, &spans) {
-                        Some(start) => start,
-                        None => break,
-                    },
+                    None => {
+                        let starts =
+                            starts.get_or_insert_with(|| words_may_start(&chars, at, end, &spans));
+                        match starts.iter().find(|&&start| start >= at) {
+                            Some(&start) => start,
+                            None => break,
+                        }
+                    }
                 };
                 at = start + 1;
                 let Some((word, to)) = self.known_word(lexicon, &chars, start, end, done, &spans)
@@ -982,6 +1015,7 @@ impl MixedModel {
                     read.push(part(s.lang, s.start.max(to), s.end));
                 }
                 spans = read;
+                starts = None;
                 at = word;
             }
             at = end + 1;
@@ -1169,32 +1203,6 @@ impl MixedModel {
         (joined + rest + least <= alone + english(times)).then_some(cut)
     }
 
-    fn word_may_start(
-        &self,
-        chars: &[char],
-        at: usize,
-        end: usize,
-        spans: &[Span],
-    ) -> Option<usize> {
-        spans
-            .iter()
-            .filter(|s| s.lang == Lang::Ja && s.end > at && s.start < end)
-            .find_map(|s| {
-                let mut kana = String::new();
-                romaji_units(&chars[s.start..s.end.min(end)], false)
-                    .iter()
-                    .find_map(|u| {
-                        let start = s.start + u.start;
-                        let opens = start >= at && WORD_AFTER.iter().any(|b| kana.ends_with(b));
-                        match &u.kind {
-                            UnitKind::Kana(k) => kana.push_str(k),
-                            _ => kana.clear(),
-                        }
-                        opens.then_some(start)
-                    })
-            })
-    }
-
     fn known_word(
         &self,
         lexicon: &Lexicon,
@@ -1231,8 +1239,14 @@ impl MixedModel {
             .iter()
             .find(|s| s.start < at && s.end > at)
             .map_or(at, |s| s.start.max(run));
-        let (left, strays_left) = read(before, at);
-        let kana_before = self.lexicon_cost(lexicon, &left) + f64::from(strays_left) * STRAY_LETTER;
+        let left = std::cell::OnceCell::new();
+        let left = || {
+            *left.get_or_init(|| {
+                let (kana, strays) = read(before, at);
+                let cost = self.lexicon_cost(lexicon, &kana) + f64::from(strays) * STRAY_LETTER;
+                (cost, strays)
+            })
+        };
         let mut best: Option<(f64, usize, usize)> = None;
         for word in at + 2..end.min(at + KNOWN_WORD_MAX) {
             let rest: String = chars[word..end].iter().collect();
@@ -1266,7 +1280,7 @@ impl MixedModel {
                 } else {
                     let (kana, stray) = read(a, b);
                     japanese = true;
-                    nonsense |= stray > strays_left;
+                    nonsense |= stray > left().1;
                     now += if doubled { DOUBLED_D } else { 0.0 };
                     now += self.lexicon_cost(lexicon, &kana) + f64::from(stray) * STRAY_LETTER;
                 }
@@ -1279,7 +1293,7 @@ impl MixedModel {
             if stray > 0 || !done && !nonsense && after < 2 {
                 continue;
             }
-            let cost = kana_before + english(times) + self.lexicon_cost(lexicon, &kana);
+            let cost = left().0 + english(times) + self.lexicon_cost(lexicon, &kana);
             if cost + KNOWN_WORD_GAIN < now && best.is_none_or(|b| cost < b.0) {
                 best = Some((cost, word, to));
             }
@@ -1817,6 +1831,7 @@ impl MixedModel {
             let mut flips: Vec<(f64, usize, usize)> = Vec::new();
             for i in 0..units.len() {
                 let a = span.start + units[i].start;
+                let mut begun = vec![self.tables.all_words()];
                 for j in i + 1..=units.len() {
                     let u = &units[j - 1];
                     if !matches!(u.kind, UnitKind::Kana(_)) {
@@ -1838,39 +1853,48 @@ impl MixedModel {
                         continue;
                     }
                     let word: String = chars[a..b].iter().map(|c| c.to_ascii_lowercase()).collect();
-                    let freq = self.known(&word).filter(|&f| f >= p.kana_word_floor);
+                    for k in begun.len()..=word.len() {
+                        let words = begun[k - 1];
+                        let letter = word.as_bytes()[k - 1];
+                        begun.push(self.tables.words_going_on(words, k - 1, letter));
+                    }
+                    let freq = self
+                        .known_among(begun[word.len()], &word)
+                        .filter(|&f| f >= p.kana_word_floor);
                     let (ka, kb) = (at[i], at[j]);
                     let stands = |as_ja: f64| {
-                        let before: String = kana[..ka].iter().collect();
+                        let before = |b: &&str| ends_in(&kana[..ka], b);
                         let opens = if ka == 0 {
                             a == 0 || !chars[a - 1].is_ascii_alphanumeric()
                         } else {
-                            BEFORE_A_NOUN.iter().any(|b| before.ends_with(b))
-                                || b - a >= LONG_WORD
-                                    && WORD_AFTER.iter().any(|b| before.ends_with(b))
+                            BEFORE_A_NOUN.iter().any(before)
+                                || b - a >= LONG_WORD && WORD_AFTER.iter().any(before)
                         };
-                        let rest: String = chars[b..span.end].iter().collect();
+                        if !opens {
+                            return false;
+                        }
+                        let rest = &chars[b..span.end];
                         let read: String = kana[kb..].iter().take(2).collect();
-                        let particle = PARTICLES.iter().any(|p| rest.starts_with(p))
+                        let particle = PARTICLES.iter().any(|p| starts_in(rest, p))
                             || b - a > WORD_BEGUN
-                                && (AFTER_NONSENSE.iter().any(|p| rest.starts_with(p))
-                                    || rest.starts_with([',', '.'])
+                                && (AFTER_NONSENSE.iter().any(|p| starts_in(rest, p))
+                                    || matches!(rest.first(), Some(',' | '.'))
                                         && (ka == 0
                                             || BEFORE_A_WORD
                                                 .iter()
                                                 .chain(BEFORE_A_NOUN)
-                                                .any(|b| before.ends_with(b))))
+                                                .any(before)))
                                 && !(1..=2).any(|n| {
                                     let longer: String =
                                         kana[ka..].iter().take(kb - ka + n).collect();
-                                    !lexicon.words(&longer, 1).is_empty()
+                                    lexicon.has_word(&longer)
                                 });
                         let dear = if particle && freq.is_some() {
                             DEAR_IN_KANA
                         } else {
                             NONSENSE_IN_KANA
                         };
-                        opens && as_ja >= dear && (particle || SURU.contains(&read.as_str()))
+                        as_ja >= dear && (particle || SURU.contains(&read.as_str()))
                     };
                     if freq.is_none()
                         && !(stands(f64::MAX)
@@ -2267,6 +2291,12 @@ impl MixedModel {
             })
         };
         let (ja_reaches, en_reaches) = (reaches(Lang::Ja), reaches(Lang::En));
+        if n <= MAX_EN {
+            let mut kept = self.english_costs.lock().unwrap_or_else(|e| e.into_inner());
+            if !kept.now.is_empty() || !kept.before.is_empty() {
+                *kept = EnglishCosts::default();
+            }
+        }
         // whether chars[a..b] may be read as `lang`
         let allowed = |lang: Lang, a: usize, b: usize| {
             let to = match lang {
@@ -2448,7 +2478,7 @@ impl MixedModel {
                 continue;
             }
             // English spans.
-            let mut en_costs: Option<Vec<(usize, f64)>> = None;
+            let mut en_costs: Option<Ends> = None;
             for &(prev, c0) in &entry {
                 let enter = match prev {
                     None => p.start_en,
@@ -2465,7 +2495,11 @@ impl MixedModel {
                 };
                 let costs = en_costs.get_or_insert_with(|| {
                     let to = seg_end.min(start + MAX_EN);
-                    self.en_costs(&chars[start..to], !fin && to == n)
+                    if to < n && to == start + MAX_EN {
+                        self.en_costs_again(&chars[start..to])
+                    } else {
+                        Arc::new(self.en_costs(&chars[start..to], !fin && to == n))
+                    }
                 });
                 for &(len, cost) in costs.iter() {
                     if lone_kana && len < n {
@@ -2963,6 +2997,16 @@ impl MixedModel {
         out
     }
 
+    fn en_costs_again(&self, chars: &[char]) -> Ends {
+        let kept = || self.english_costs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ends) = kept().get(chars) {
+            return ends;
+        }
+        let ends = Arc::new(self.en_costs(chars, false));
+        kept().put(chars.into(), ends.clone());
+        ends
+    }
+
     fn may_end(&self, word: &str, rest: &[char]) -> bool {
         if rest
             .first()
@@ -3003,10 +3047,11 @@ impl MixedModel {
             return breaks + p.digit * piece.lower.len() as f64;
         }
         let (known, letters) = if prefix {
-            (self.prefix_mass(&piece.lower), piece.letters)
+            (self.prefix_mass(piece.words), piece.letters)
         } else {
             let end = self.tables.letters_cost(piece.ctx[0], piece.ctx[1], '$');
-            (self.known(&piece.lower).unwrap_or(0.0), piece.letters + end)
+            let known = self.known_among(piece.words, &piece.lower);
+            (known.unwrap_or(0.0), piece.letters + end)
         };
         let is_a_unit = p.unit > 0.0 && (piece.value || number_unit(&piece.typed, prefix));
         let known = if is_a_unit { known.max(p.unit) } else { known };
@@ -3045,9 +3090,9 @@ impl MixedModel {
     }
 
     /// The frequency of the words starting with `prefix` (lowercase).
-    fn prefix_mass(&self, prefix: &str) -> f64 {
+    fn prefix_mass(&self, words: (usize, usize)) -> f64 {
         let p = &self.params;
-        let (ja, en) = self.tables.prefix_counts(prefix);
+        let (ja, en) = self.tables.counts_in(words);
         p.ja_text * ja as f64 / self.tables.ja_total()
             + (1.0 - p.ja_text) * en as f64 / self.tables.en_total()
     }
@@ -3068,8 +3113,16 @@ impl MixedModel {
     /// The frequency of a lowercase word among Latin words, if seen; else
     /// a name's (`name_weight`).
     fn known(&self, word: &str) -> Option<f64> {
+        self.known_as(word, self.tables.word(word))
+    }
+
+    fn known_among(&self, words: (usize, usize), word: &str) -> Option<f64> {
+        self.known_as(word, self.tables.word_first_of(words, word))
+    }
+
+    fn known_as(&self, word: &str, seen: Option<(u32, u32)>) -> Option<f64> {
         let p = &self.params;
-        match self.tables.word(word) {
+        match seen {
             Some((ja, en)) => Some(
                 p.ja_text * ja as f64 / self.tables.ja_total()
                     + (1.0 - p.ja_text) * en as f64 / self.tables.en_total(),
@@ -3422,6 +3475,7 @@ struct Piece {
     /// Lowercase, a capital, then lowercase or a digit (`oTs`, `oG1`).
     camel: usize,
     value: bool,
+    words: (usize, usize),
 }
 
 impl Piece {
@@ -3434,6 +3488,7 @@ impl Piece {
             self.ctx = ['^', '^'];
             self.digits = true;
             self.last = [NONE, NONE];
+            self.words = model.tables.all_words();
         }
         if self.s_break {
             self.breaks += 1;
@@ -3466,6 +3521,9 @@ impl Piece {
         self.last = [self.last[1], c];
         self.digits &= c.is_ascii_digit();
         let lower = c.to_ascii_lowercase();
+        self.words = model
+            .tables
+            .words_going_on(self.words, self.lower.len(), lower as u8);
         self.lower.push(lower);
         self.typed.push(c);
         let class = letter_class(lower);
@@ -4316,6 +4374,36 @@ fn opens_with_particle(chars: &[char]) -> bool {
     })
 }
 
+fn ends_in(text: &[char], end: &str) -> bool {
+    let mut letters = text.iter().rev();
+    end.chars().rev().all(|c| letters.next() == Some(&c))
+}
+
+fn starts_in(text: &[char], start: &str) -> bool {
+    let mut letters = text.iter();
+    start.chars().all(|c| letters.next() == Some(&c))
+}
+
+fn words_may_start(chars: &[char], at: usize, end: usize, spans: &[Span]) -> Vec<usize> {
+    let mut starts = Vec::new();
+    for s in spans
+        .iter()
+        .filter(|s| s.lang == Lang::Ja && s.end > at && s.start < end)
+    {
+        let mut kana = String::new();
+        for u in romaji_units(&chars[s.start..s.end.min(end)], false) {
+            if WORD_AFTER.iter().any(|b| kana.ends_with(b)) {
+                starts.push(s.start + u.start);
+            }
+            match &u.kind {
+                UnitKind::Kana(k) => kana.push_str(k),
+                _ => kana.clear(),
+            }
+        }
+    }
+    starts
+}
+
 fn is_particle_alone(chars: &[char]) -> bool {
     let end = chars
         .iter()
@@ -4670,10 +4758,12 @@ pub mod tuning {
 
     impl Tuning for MixedModel {
         fn param(&mut self, name: &str) -> Option<&mut f64> {
+            self.english_costs = Default::default();
             self.params.field(name)
         }
 
         fn set_param(&mut self, assignment: &str) -> Result<()> {
+            self.english_costs = Default::default();
             self.params.set(assignment)
         }
 

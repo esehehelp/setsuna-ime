@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use anyhow::{bail, ensure, Context, Result};
 
@@ -21,6 +21,7 @@ const MAGIC: &[u8; 8] = b"SMIXTB01";
 const HEADER: usize = 8 + 6 * 8;
 /// An empty slot: no packed triple is all ones (a char is below 2^21).
 const EMPTY: u64 = u64::MAX;
+const OPENING: u8 = 128;
 /// What a gram of one or two chars has for the chars before it.
 pub(crate) const NONE: char = '\0';
 
@@ -261,6 +262,7 @@ pub(crate) struct Tables {
     words: Words,
     ja_total: f64,
     en_total: f64,
+    opening: OnceLock<Vec<(usize, usize)>>,
 }
 
 /// The u32 at `o`; 0 past the end (a block changed since it was checked
@@ -380,6 +382,7 @@ impl Tables {
             words,
             ja_total: f64::from_bits(h(3)),
             en_total: f64::from_bits(h(4)),
+            opening: OnceLock::new(),
             bytes,
         })
     }
@@ -456,12 +459,47 @@ impl Tables {
 
     /// The counts (Japanese, English) of `word`, if the model has it.
     pub(crate) fn word(&self, word: &str) -> Option<(u32, u32)> {
+        let i = self.partition_point(0, self.words.n, |x| x < word.as_bytes());
+        self.word_first_of((i, self.words.n), word)
+    }
+
+    pub(crate) fn all_words(&self) -> (usize, usize) {
+        (0, self.words.n)
+    }
+
+    pub(crate) fn words_going_on(
+        &self,
+        (from, to): (usize, usize),
+        at: usize,
+        letter: u8,
+    ) -> (usize, usize) {
+        if at == 0 && letter < OPENING && (from, to) == self.all_words() {
+            let ranges = self.opening.get_or_init(|| {
+                (0..OPENING)
+                    .map(|letter| self.words_with((from, to), 0, letter))
+                    .collect()
+            });
+            return ranges[usize::from(letter)];
+        }
+        self.words_with((from, to), at, letter)
+    }
+
+    fn words_with(&self, (from, to): (usize, usize), at: usize, letter: u8) -> (usize, usize) {
+        let from = self.partition_point(from, to, |x| x.get(at) < Some(&letter));
+        let to = self.partition_point(from, to, |x| x.get(at) == Some(&letter));
+        (from, to)
+    }
+
+    pub(crate) fn word_first_of(
+        &self,
+        (from, to): (usize, usize),
+        word: &str,
+    ) -> Option<(u32, u32)> {
         let w = self.words;
-        let i = self.partition_point(0, w.n, |x| x < word.as_bytes());
-        (i < w.n && self.word_at(i) == word.as_bytes()).then(|| {
+        (from < to && self.word_at(from) == word.as_bytes()).then(|| {
             (
-                u32_at(&self.bytes, w.ja + 4 * i),
-                u32_at(&self.bytes, w.en + 4 * i),
+                u32_at(&self.bytes, w.ja + 4 * from),
+                u32_at(&self.bytes, w.en + 4 * from),
             )
         })
     }
@@ -472,6 +510,11 @@ impl Tables {
         let p = prefix.as_bytes();
         let from = self.partition_point(0, w.n, |x| x < p);
         let to = self.partition_point(from, w.n, |x| x.starts_with(p));
+        self.counts_in((from, to))
+    }
+
+    pub(crate) fn counts_in(&self, (from, to): (usize, usize)) -> (u64, u64) {
+        let w = self.words;
         let run = |at: usize, i: usize| u64_at(&self.bytes, at + 8 * i);
         // running totals that fall (a damaged block) count none
         (

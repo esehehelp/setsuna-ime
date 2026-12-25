@@ -404,6 +404,15 @@ impl Fct {
         }
     }
 
+    fn find(&self, b: &[u8], text: &str) -> Option<usize> {
+        let probe: Vec<u16> = text
+            .chars()
+            .map(|c| self.code(b, c))
+            .collect::<Option<_>>()?;
+        let (at, seen) = self.lower_bound_in(b, &probe, 0, self.n.div_ceil(BLOCK));
+        (at < self.n && seen.unwrap_or_else(|| self.get(b, at)) == probe).then_some(at)
+    }
+
     fn starting(&self, b: &[u8], start: &str, mut is: impl FnMut(usize) -> bool) -> bool {
         let Some(probe) = start
             .chars()
@@ -750,6 +759,13 @@ impl Packed {
                 f(len, &surface, entry);
             }
         });
+    }
+
+    pub(super) fn has_reading(&self, b: &[u8], reading: &str) -> bool {
+        self.read.find(b, reading).is_some_and(|r| {
+            let (from, to) = (self.read_bv.select(b, r), self.read_bv.select(b, r + 1));
+            from < to
+        })
     }
 
     pub(super) fn begins(&self, b: &[u8], start: &str, below: f32) -> bool {

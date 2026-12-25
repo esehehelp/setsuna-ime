@@ -910,6 +910,18 @@ impl Lexicon {
         out
     }
 
+    pub fn has_word(&self, reading: &str) -> bool {
+        match &self.packed {
+            _ if reading.is_empty() || reading.chars().count() > MAX_KEY_CHARS => false,
+            Some(p) if reading != SIGN => p.has_reading(&self.bytes, reading),
+            _ => {
+                let mut found = false;
+                self.reading_prefixes(reading, |len, _, _| found |= len == reading.len());
+                found
+            }
+        }
+    }
+
     /// The words a dictionary IME lists for a reading of one word, maybe
     /// with a particle or okurigana after it (けんしゅうを, なんい？): up to
     /// `WORDS` of the lexicon's surfaces read as the longest start of the
