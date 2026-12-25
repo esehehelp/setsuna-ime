@@ -2470,11 +2470,14 @@ impl MixedModel {
             to.as_ref().is_none_or(|to| b <= to[a])
         };
         let mut romaji: Option<(usize, usize, RomajiCosts)> = None;
-        let context = before.and_then(context_lang).map(|l| match l {
-            Lang::Ja => JA,
-            Lang::En => EN,
-        });
         let context_spaced = before.is_some_and(|b| b.ends_with(char::is_whitespace));
+        let context = before
+            .and_then(context_lang)
+            .map(|l| match l {
+                Lang::Ja => JA,
+                Lang::En => EN,
+            })
+            .filter(|&l| l == EN || context_spaced || goes_on_from_a_word(&chars));
         let goes_on_in_japanese = context_spaced
             && opens_with_particle(&chars)
             && before.is_some_and(words_inside_japanese);
@@ -3939,6 +3942,19 @@ fn whole_kana(word: &[char]) -> Option<String> {
         }
     }
     (!kana.is_empty()).then_some(kana)
+}
+
+fn goes_on_from_a_word(typed: &[char]) -> bool {
+    match typed {
+        ['d', 'u', ..] => true,
+        [a, b, rest @ ..] => {
+            a == b
+                && a.is_ascii_lowercase()
+                && !"aiueon".contains(*a)
+                && rest.first().is_none_or(|c| "aiueoyh".contains(*c))
+        }
+        _ => false,
+    }
 }
 
 fn is_one_kana(typed: &[char]) -> bool {
@@ -6556,6 +6572,29 @@ pub(crate) mod tests {
             ("Di", "Di"),
         ] {
             assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
+        }
+    }
+
+    #[test]
+    fn an_english_word_after_japanese_text_is_read_as_at_the_start_of_a_line() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        for (typed, want) in [
+            ("onlineni", "onlineに"),
+            ("npono", "npoの"),
+            ("gaussianwo", "gaussianを"),
+            ("logoha", "logoは"),
+            ("korewo", "これを"),
+            ("ssu", "っす"),
+            ("ttekotoha", "ってことは"),
+        ] {
+            for before in [None, Some("文句"), Some("これは"), Some("の")] {
+                if before.is_none() && goes_on_from_a_word(&typed.chars().collect::<Vec<_>>()) {
+                    continue;
+                }
+                let spans = m.segment_with(typed, before, true, None);
+                assert_eq!(render(typed, &spans, true), want, "{before:?} {typed}");
+            }
         }
     }
 
