@@ -941,6 +941,7 @@ pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<Stri
     };
     let mut said: Vec<char> = top.chars().collect();
     let no_digit = |c: &&char| !half(**c).is_ascii_digit();
+    let mut last_or = false;
     for i in 1..said.len() {
         let (before, word, after) = (&said[..i], said[i], &said[i + 1..]);
         let left = half(before[i - 1]);
@@ -957,14 +958,24 @@ pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<Stri
             Some(right) if typed.contains(&format!("{left}か{right}")) => {
                 let next = after.iter().find(no_digit);
                 let particle = next.is_none_or(|c| "でをにがはのともか、。？?".contains(*c));
-                !day || model || right.is_ascii_alphabetic() || particle && counted != Some(&'月')
+                let number: String = after.iter().map(|&c| half(c)).collect();
+                let number = &number[..number.bytes().take_while(u8::is_ascii_digit).count()];
+                let either = next == Some(&'日')
+                    && typed.contains(&format!("{left}か{number}か"))
+                    && after[number.len()..]
+                        .get(1)
+                        .is_none_or(|c| "でをはが、。？?".contains(*c));
+                !day || model
+                    || right.is_ascii_alphabetic()
+                    || (particle || either) && counted != Some(&'月')
             }
             Some(_) => false,
-            None => day && model && typed.contains(&format!("{left}か")),
+            None => day && (model || last_or) && typed.contains(&format!("{left}か")),
         };
         if or {
             said[i] = 'か';
         }
+        last_or = or;
     }
     let said: String = said.into_iter().collect();
     if said != *top {
@@ -2769,6 +2780,11 @@ mod tests {
             ("12がつ3か4", "12月3日4", "12月3日4"),
             ("2かかん", "2日間", "2日間"),
             ("1だい2かい", "1台2回", "1台2回"),
+            ("1か2か", "1日2日", "1か2か"),
+            ("10か20かで", "10日20日で", "10か20かで"),
+            ("2か3かかかる", "2日3日かかる", "2日3日かかる"),
+            ("2か3かの", "2日3日の", "2日3日の"),
+            ("12がつ3か4か", "12月3日4日", "12月3日4日"),
         ] {
             assert_eq!(first(reading, top), want, "{reading}");
         }
