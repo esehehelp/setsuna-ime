@@ -698,6 +698,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pair_not_told_apart_ends_with_the_composition() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed");
+        let (mut s, _) = session_with(|cfg| cfg.frontend.mixed_model = Some(dir.into()));
+        let mut at = 1000;
+        for (c, after) in "sokokagh".chars().zip([90, 90, 90, 90, 90, 90, 90, 8]) {
+            at += after;
+            s.key_came_at(at);
+            press(&mut s, c as u32, 0);
+        }
+        s.key_came_at(at + 90);
+        press(&mut s, 0xff0d, 0);
+        assert!(!s.is_active());
+        s.key_came_at(at + 180);
+        press(&mut s, 'A' as u32, keys::MOD_SHIFT);
+        assert_eq!(s.view().preedit.concat(), "A");
+    }
+
     /// Enter while the conversion of what is typed is still coming waits for
     /// it (a slow engine may take 100 ms and more), rather than commit the
     /// conversion before with the kana typed since (京 + は).

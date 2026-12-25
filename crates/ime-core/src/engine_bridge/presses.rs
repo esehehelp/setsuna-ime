@@ -94,6 +94,7 @@ impl EngineBridge {
 
     fn press(&mut self, c: char, take: impl FnOnce(&mut Self) -> KeyOutcome) -> KeyOutcome {
         let Some(at) = self.presses.came.take() else {
+            self.presses = Presses::default();
             return take(self);
         };
         let typing = self.cfg.typo_correction
@@ -143,7 +144,9 @@ impl EngineBridge {
     }
 
     pub(super) fn drop_the_extra_key(&mut self) {
-        let Some(pair) = self.presses.pair.take() else {
+        let grown = self.composing.raw_len();
+        let pair = self.presses.pair.take();
+        let Some(pair) = pair.filter(|pair| grown == pair.len + 1) else {
             return;
         };
         if let Some(at) = self.composing.extra_of_a_pair(pair.first) {
@@ -159,7 +162,7 @@ impl EngineBridge {
             self.composing.remove_raw(at);
         } else if pair.keys + 1 < KEYS_TO_TELL {
             self.presses.pair = Some(Pair {
-                len: self.composing.raw_len(),
+                len: grown,
                 keys: pair.keys + 1,
                 ..pair
             });
