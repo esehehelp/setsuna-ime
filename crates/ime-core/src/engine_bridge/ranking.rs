@@ -1413,7 +1413,7 @@ impl EngineBridge {
             }
         }
         if !reading.contains("じゅうぶん") {
-            arranged = crate::postprocess::other_numerals_second(arranged);
+            arranged = crate::postprocess::other_numerals_second(reading, arranged);
         }
         let (width, context) = (self.cfg.symbol_width, &self.ctx.context);
         let learning = self.learning.as_mut();

@@ -1490,7 +1490,8 @@ pub(crate) fn digit_said(c: char) -> Option<u32> {
 fn in_digits(text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let runs = || chars.chunk_by(|&a, &b| numeral(a) == numeral(b));
-    if !runs().any(|run| run.len() > 2 && numeral(run[0]) && run[0] != '〇') {
+    let long = |run: &[char]| run.len() > 2 || run.iter().any(|&c| "十百千".contains(c));
+    if !runs().any(|run| numeral(run[0]) && run[0] != '〇' && long(run)) {
         return None;
     }
     let mut out = String::new();
@@ -1580,7 +1581,7 @@ fn counts(text: &str) -> bool {
     true
 }
 
-pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
+pub fn other_numerals_second(reading: &str, mut list: Vec<String>) -> Vec<String> {
     let Some((form, said)) = list
         .first()
         .filter(|top| top.chars().any(numeral) && counts(top))
@@ -1599,7 +1600,11 @@ pub fn other_numerals_second(mut list: Vec<String>) -> Vec<String> {
             list.insert(1, text);
         }
         None if form == Numerals::Kanji => {
-            let digits = list.first().and_then(|top| in_digits(top));
+            let said: Vec<char> = reading.chars().map(to_half).collect();
+            let digits = list
+                .first()
+                .and_then(|top| in_digits(top))
+                .filter(|text| !misreads_digits(text, &said, false));
             list.splice(1..1, digits);
         }
         None => {}
@@ -1992,7 +1997,7 @@ mod tests {
     #[test]
     fn a_number_in_the_other_numerals_comes_second() {
         let order = |list: &[&str]| {
-            super::other_numerals_second(list.iter().map(|c| c.to_string()).collect()).join(" ")
+            super::other_numerals_second("", list.iter().map(|c| c.to_string()).collect()).join(" ")
         };
         assert_eq!(
             order(&["十二月二十四日", "12月廿四日", "12月二十四日", "12月24日"]),
@@ -2008,7 +2013,7 @@ mod tests {
             order(&["三万五千人", "3マン"]),
             "三万五千人 3万5000人 3マン"
         );
-        for alone in ["十分", "三百人", "〇〇〇円", "千八百屋"] {
+        for alone in ["〇〇〇円", "千八百屋", "二三日"] {
             assert_eq!(order(&[alone, "他"]), format!("{alone} 他"));
         }
         assert_eq!(
@@ -2032,7 +2037,33 @@ mod tests {
         ] {
             assert_eq!(order(left), left.join(" "));
         }
-        assert!(super::other_numerals_second(Vec::new()).is_empty());
+        assert!(super::other_numerals_second("", Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_number_with_a_counter_is_offered_in_digits_where_its_reading_is_the_number() {
+        let second = |reading: &str, top: &str| {
+            let list = vec![top.to_string(), "他".to_string()];
+            super::other_numerals_second(reading, list)[1].clone()
+        };
+        for (reading, top, digits) in [
+            ("にじゅっぷん", "二十分", "20分"),
+            ("さんじゅっぷん", "三十分", "30分"),
+            ("さんびゃくにん", "三百人", "300人"),
+            ("ひゃっかい", "百回", "100回"),
+            ("せんかい", "千回", "1000回"),
+            ("じゅうにん", "十人", "10人"),
+        ] {
+            assert_eq!(second(reading, top), digits, "{reading}");
+        }
+        for (reading, top) in [
+            ("むかで", "百足"),
+            ("ちとせ", "千歳"),
+            ("おはこ", "十八番"),
+            ("にさんにち", "二三日"),
+        ] {
+            assert_eq!(second(reading, top), "他", "{reading}");
+        }
     }
 
     #[test]
