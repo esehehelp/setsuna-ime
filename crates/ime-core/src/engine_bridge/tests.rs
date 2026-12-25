@@ -1322,10 +1322,39 @@ fn mixed_enter_and_space_convert_the_reading_shown() {
     let (mut b, mock) = bridge();
     b.handle_space();
     assert_eq!(b.composing.hiragana(), "Nandinaは");
-    assert_eq!(mock.dispatched_readings().last().unwrap(), "Nandinaは");
-    mock.set_result("Nandinaは", &["Nandina葉"]);
-    b.apply_async_result();
+    assert!(mock
+        .dispatched_readings()
+        .contains(&"Nandinaは".to_string()));
     assert_eq!(commits(&b.handle_enter().actions), vec!["Nandina葉"]);
+}
+
+#[test]
+fn space_on_a_reading_too_short_to_convert_while_typing_opens_the_engines_list_at_once() {
+    let lists = |actions: &[Action]| -> Vec<Vec<String>> {
+        let list = |a: &Action| match a {
+            Action::ShowCandidates { list, .. } => Some(list.clone()),
+            _ => None,
+        };
+        actions.iter().filter_map(list).collect()
+    };
+    for answered in [true, false] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.live_min_chars = 3;
+        let reading = if answered { "おき" } else { "おす" };
+        mock.state
+            .answers
+            .borrow_mut()
+            .insert(reading.into(), vec!["起き".into(), "置き".into()]);
+        type_str(&mut bridge, "oki");
+        assert!(mock.dispatched_readings().is_empty());
+        let out = bridge.handle_space();
+        let lists = lists(&out.actions);
+        assert_eq!(lists.len(), 1);
+        let top = if answered { "起き" } else { "おき" };
+        assert_eq!(lists[0][0], top);
+        assert_eq!(preedit(&out.actions).as_deref(), Some(top));
+        assert_eq!(mock.dispatched_readings(), vec!["おき"]);
+    }
 }
 
 #[test]
@@ -4561,6 +4590,28 @@ fn a_segment_shown_in_kana_takes_the_kanji_of_its_own_conversion() {
     let (list, selected, _) = segment_list(&out);
     assert_eq!(selected, 0);
     assert_eq!(list[..3], v(&["あさって", "朝って", "明後日"]));
+}
+
+#[test]
+fn a_segment_resized_shows_its_conversion_at_once() {
+    let (mut bridge, mock) = converting_kisha();
+    for (reading, text) in [
+        ("きしゃの", "記者の"),
+        ("きしゃ", "汽車"),
+        ("のきしゃ", "の帰社"),
+    ] {
+        mock.state
+            .answers
+            .borrow_mut()
+            .insert(reading.into(), vec![text.into()]);
+    }
+    bridge.handle_move_cursor(1);
+    let out = bridge.handle_resize(-1);
+    let (list, selected, _) = segment_list(&out.actions);
+    assert_eq!(list[selected], "汽車");
+    let texts = bridge.segmented().unwrap().texts();
+    assert_eq!(texts, v(&["汽車", "の帰社"]));
+    assert!(bridge.comp.seg_requests.is_empty());
 }
 
 #[test]

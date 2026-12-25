@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::engine_client::EngineResult;
 
 use super::state::{
-    rewriting, without_what_is_typed_again, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT,
+    rewriting, without_what_is_typed_again, Phase, RewriteJob, ALT_WAIT, ENTER_WAIT, LIST_WAIT,
 };
 use super::{Action, EngineBridge};
 
@@ -575,6 +575,37 @@ impl EngineBridge {
             // what it shows is committed next: its actions go
             let _ = self.apply_engine_result();
         }
+    }
+
+    pub(super) fn await_list(&mut self, reading: &str) -> Option<Vec<Action>> {
+        let deadline = Instant::now() + LIST_WAIT;
+        while self.asked_for(reading) {
+            let actions = self.next_result_by(deadline)?;
+            if self.comp.list_reading == reading && !actions.is_empty() {
+                return Some(actions);
+            }
+        }
+        None
+    }
+
+    pub(super) fn segments_converted(&mut self) -> Vec<Action> {
+        let deadline = Instant::now() + LIST_WAIT;
+        while !self.comp.seg_requests.is_empty() && self.next_result_by(deadline).is_some() {}
+        self.segment_actions()
+    }
+
+    fn next_result_by(&mut self, deadline: Instant) -> Option<Vec<Action>> {
+        let client = self.client.as_ref()?;
+        if self.unanswered || !client.is_ready() || !client.is_alive() {
+            return None;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || !client.wait_latest(left) {
+            crate::diagnostics::log("a key: its list did not come in time");
+            self.unanswered = true;
+            return None;
+        }
+        Some(self.apply_engine_result())
     }
 
     fn asked_for(&self, reading: &str) -> bool {

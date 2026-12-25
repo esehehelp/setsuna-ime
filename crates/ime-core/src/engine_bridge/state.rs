@@ -55,6 +55,8 @@ pub const LIVE_SETTLE: Duration = Duration::from_millis(4);
 /// takes 33 ms a sentence on a CPU with none of its SIMD kernels (README).
 pub(super) const ALT_WAIT: Duration = Duration::from_millis(20);
 
+pub(super) const LIST_WAIT: Duration = Duration::from_millis(100);
+
 pub(super) const CONTEXT_WINDOW: usize = 80;
 
 const TYPED_AGAIN: usize = 3;

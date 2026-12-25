@@ -607,7 +607,7 @@ impl EngineBridge {
             s.focus = s.last_word();
         }
         self.query_focused_segment();
-        self.segment_actions()
+        self.segments_converted()
     }
 
     /// Live conversion shows the conversion of all that is typed (not the
@@ -767,7 +767,7 @@ impl EngineBridge {
                     } else {
                         String::new()
                     };
-                    let source = list[0].clone();
+                    let mut source = list[0].clone();
                     let list = self.shown_list(list);
                     let first = self.with_pending(list.first().cloned().unwrap_or_default());
                     self.phase = Phase::Converting {
@@ -779,6 +779,12 @@ impl EngineBridge {
                         Action::UpdatePreedit { text: first },
                         Action::ShowCandidates { list, selected: 0 },
                     ];
+                    if let Some(listed) = (!dynamic).then(|| self.await_list(&reading)).flatten() {
+                        actions = listed;
+                        if let Phase::Converting { candidates, .. } = &self.phase {
+                            source = candidates.first().cloned().unwrap_or(source);
+                        }
+                    }
                     if !segments {
                         actions.extend(self.start_rewrite(&reading, &source));
                     }
@@ -1117,7 +1123,7 @@ impl EngineBridge {
                     }
                 }
                 self.query_focused_segment();
-                consumed(self.segment_actions())
+                consumed(self.segments_converted())
             }
             _ => not_consumed(),
         }
@@ -1230,7 +1236,7 @@ impl EngineBridge {
             }
         }
         self.query_focused_segment();
-        let mut actions = self.segment_actions();
+        let mut actions = self.segments_converted();
         actions.extend(out.actions.into_iter().filter(|a| {
             !matches!(
                 a,

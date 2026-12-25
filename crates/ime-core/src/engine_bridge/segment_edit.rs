@@ -29,7 +29,7 @@ impl EngineBridge {
                     self.comp.seg_requests.clear();
                     self.query_next_stale();
                 }
-                consumed(self.segment_actions())
+                consumed(self.segments_converted())
             }
             _ => not_consumed(),
         }
