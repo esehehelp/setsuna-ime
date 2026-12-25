@@ -2141,7 +2141,12 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
          対応\tたいおう\t7.0\tnoun\n歯科\tしか\t8.0\tnoun\nしか\tしか\t7.5\tpart\n\
          小児歯科\tしょうにしか\t9.0\tnoun\n小児\tしょうに\t9.0\tnoun\n\
          研究家\tけんきゅうか\t11.0\tnoun\nな\tな\t5.0\taux\n\
-         研究\tけんきゅう\t7.0\tnoun\nかな\tかな\t7.0\tpart\n",
+         研究\tけんきゅう\t7.0\tnoun\nかな\tかな\t7.0\tpart\n\
+         未得\tみとく\t16.0\tnoun\n見\tみ\t9.0\tverb\nとく\tとく\t7.0\taux\nから\tから\t4.0\tpart\n\
+         消毒\tしょうどく\t9.0\tnoun\n消ん\tしょうん\t16.0\tverb\n\
+         エランドク\tえらんどく\t16.0\tnoun\n選ん\tえらん\t9.0\tverb\nどく\tどく\t7.0\taux\n\
+         始め\tはじめ\t9.0\tverb\n創\tはじめ\t14.0\tpropn\n店\tてん\t9.0\tnoun\n\
+         の\tの\t3.0\tpart\nてん\tてん\t6.0\taux\n支店\tしてん\t8.0\tnoun\n氏\tし\t9.0\tsuff\n",
     );
     for (reading, top, other, first) in [
         ("かかわるね", "関わる子", "関わるね", "関わるね"),
@@ -2155,6 +2160,11 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
         ("たいおうしか", "対応歯科", "対応しか", "対応しか"),
         ("しょうにしか", "小児歯科", "小児しか", "小児歯科"),
         ("けんきゅうかな", "研究家な", "研究かな", "研究かな"),
+        ("みとく", "未得", "見とく", "見とく"),
+        ("みとくから", "未得から", "見とくから", "見とくから"),
+        ("えらんどく", "エランドク", "選んどく", "選んどく"),
+        ("はじめてんの？", "創店の？", "始めてんの？", "始めてんの？"),
+        ("してんの", "支店の", "氏てんの", "支店の"),
     ] {
         for order in [Order::Quick, Order::Whole] {
             for (mend, first) in [(Mend::AsTyped, first), (Mend::Never, top)] {
@@ -6666,6 +6676,9 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
          です\tです\t2.0\taux\nました\tました\t2.0\taux\nが\tが\t2.0\tpart\nう\tう\t2.0\taux\n",
     );
     for (typed, fixed, slip) in [
+        ("やっといて", "やっていて", false),
+        ("ちがっといた。", "ちがっていた。", false),
+        ("のんどきます", "のんできます", false),
         ("であう", "です", false),
         ("ますたが", "ましたが", false),
         ("ますたう", "ました", true),
@@ -6754,6 +6767,33 @@ fn what_a_rule_moved_down_is_not_kept_on_screen() {
     answer_scored(&mock, &["勧めて", "進めて"], &[-0.5, -0.9]);
     bridge.apply_async_result();
     assert_eq!(bridge.live_preedit(), "進めて");
+}
+
+#[test]
+fn what_the_lexicon_gave_up_is_not_kept_on_screen() {
+    let table = "家事\tかじ\t5.0\tnoun\n家\tか\t9.0\tnoun\n事\tじ\t9.0\tnoun\n仮\tか\t20.0\tnoun\n\
+                 の\tの\t3.0\tparticle\n";
+    let path = std::env::temp_dir().join(format!(
+        "setsuna-bridge-given-up-{}.lexicon",
+        std::process::id()
+    ));
+    std::fs::write(&path, crate::lexicon::Lexicon::build(table, None).unwrap()).unwrap();
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_live_conversion(true);
+    bridge.cfg.end_hold = Duration::ZERO;
+    bridge.cfg.start_hold = Duration::from_millis(300);
+    bridge.set_lexicon(&crate::config::LexiconCfg {
+        file: Some(path.to_string_lossy().into_owned()),
+    });
+    type_str(&mut bridge, "kajino");
+    answer_scored(&mock, &["仮事の"], &[-0.5]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "仮事の");
+    type_str(&mut bridge, "no");
+    answer_scored(&mock, &["仮事のの", "家事のの"], &[-0.5, -1.0]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.live_preedit(), "家事のの");
+    let _ = std::fs::remove_file(&path);
 }
 
 #[test]

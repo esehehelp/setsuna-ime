@@ -332,7 +332,10 @@ impl EngineBridge {
         if scores.values().any(|s| *s > best) {
             return None;
         }
+        let engines = self.comp.unfinished.as_ref();
+        let given_up = engines.and_then(|r| r.candidates.first());
         list.iter()
+            .filter(|c| Some(*c) != given_up)
             .find(|c| {
                 scores
                     .get(*c)

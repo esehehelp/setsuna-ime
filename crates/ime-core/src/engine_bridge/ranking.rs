@@ -40,44 +40,51 @@ const KATAKANA_OVER: f32 = 3.5;
 const KATAKANA_WORTH: f32 = 0.4;
 const KATAKANA_WITHIN: f32 = 6.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum After {
+    Verb,
+    Noun,
+    Te,
+    De,
+}
+
 struct Ending {
     kana: &'static str,
-    after_nouns: bool,
+    after: After,
     over: f32,
     within: f32,
 }
 
-const fn after_a_verb(kana: &'static str) -> Ending {
+const fn ending(kana: &'static str, after: After, over: f32, within: f32) -> Ending {
     Ending {
         kana,
-        after_nouns: false,
-        over: 0.3,
-        within: 7.5,
-    }
-}
-
-const fn after_a_noun(kana: &'static str, over: f32) -> Ending {
-    Ending {
-        kana,
-        after_nouns: true,
+        after,
         over,
-        within: 5.0,
+        within,
     }
 }
 
 const ENDINGS: &[Ending] = &[
-    after_a_noun("やね", 1.5),
-    after_a_noun("しか", 1.0),
-    after_a_noun("かな", 1.4),
-    after_a_noun("だね", 0.3),
-    after_a_noun("だな", 0.3),
-    after_a_noun("だけ", 0.3),
-    after_a_noun("より", 0.3),
-    after_a_noun("なの", 0.3),
-    after_a_verb("ね"),
-    after_a_verb("か"),
-    after_a_verb("よ"),
+    ending("とく", After::Te, 1.5, 7.5),
+    ending("どく", After::De, 5.0, 7.5),
+    ending("とこう", After::Te, 1.0, 7.5),
+    ending("どこう", After::De, 1.0, 7.5),
+    ending("てんの", After::Te, 0.3, 7.5),
+    ending("でんの", After::De, 0.3, 7.5),
+    ending("やね", After::Noun, 1.5, 5.0),
+    ending("しか", After::Noun, 1.0, 5.0),
+    ending("かな", After::Noun, 1.4, 5.0),
+    ending("だね", After::Noun, 0.3, 5.0),
+    ending("だな", After::Noun, 0.3, 5.0),
+    ending("だけ", After::Noun, 0.3, 5.0),
+    ending("より", After::Noun, 0.3, 5.0),
+    ending("なの", After::Noun, 0.3, 5.0),
+    ending("ね", After::Verb, 0.3, 7.5),
+    ending("か", After::Verb, 0.3, 7.5),
+    ending("よ", After::Verb, 0.3, 7.5),
 ];
+const AFTER_TOKU: &[&str] = &["", "から", "けど", "ので", "か", "ね", "よ", "わ"];
+const TE_STEMS: &str = "っいしえけせてねへめれげぜでべぺきちにみりぎじび見出寝着来得";
 
 const SLIP_GAP: f64 = 8.0;
 const SLIP_WORTH: f32 = 5.0;
@@ -155,29 +162,41 @@ fn needless_katakana(
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
 }
 
-fn said_ending(text: &str) -> Option<&'static Ending> {
+fn said_ending(text: &str) -> Option<(&'static Ending, &str)> {
     let said = text.trim_end_matches(|c: char| !c.is_alphanumeric());
-    ENDINGS.iter().find(|e| {
-        said.strip_suffix(e.kana).is_some_and(|word| {
-            let verb = word.ends_with(|c| "うくぐすつぬぶむる".contains(c))
-                && word.chars().nth(1).is_some();
-            let noun =
-                word.ends_with(|c| crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ー'));
-            verb || noun && e.after_nouns
+    let follows = |e: &Ending, word: &str| {
+        let last = word.chars().next_back();
+        let verb =
+            last.is_some_and(|c| "うくぐすつぬぶむる".contains(c)) && word.chars().nth(1).is_some();
+        match e.after {
+            After::Verb => verb,
+            After::Noun => {
+                verb || last
+                    .is_some_and(|c| crate::reading_align::is_kanji(c) || matches!(c, 'ァ'..='ー'))
+            }
+            After::Te => last.is_some_and(|c| TE_STEMS.contains(c)),
+            After::De => last.is_some_and(|c| "んい".contains(c)),
+        }
+    };
+    ENDINGS.iter().find_map(|e| {
+        let more = if e.kana.ends_with('く') {
+            AFTER_TOKU
+        } else {
+            &AFTER_TOKU[..1]
+        };
+        more.iter().find_map(|more| {
+            let word = said.strip_suffix(more)?.strip_suffix(e.kana)?;
+            follows(e, word).then(|| (e, &said[word.len()..]))
         })
     })
 }
 
 fn ends_as_said(candidates: &[String], top: usize, i: usize, model: &[f32]) -> bool {
-    let trimmed = |text: &str, kana: &str| {
-        text.trim_end_matches(|c: char| !c.is_alphanumeric())
-            .ends_with(kana)
-    };
+    let shown = candidates[top].trim_end_matches(|c: char| !c.is_alphanumeric());
     i != top
         && kanji_in(&candidates[i]) > 0
-        && said_ending(&candidates[i]).is_some_and(|e| {
-            model[top] - model[i] <= e.within && !trimmed(&candidates[top], e.kana)
-        })
+        && said_ending(&candidates[i])
+            .is_some_and(|(e, said)| model[top] - model[i] <= e.within && !shown.ends_with(said))
 }
 
 fn with_its_ending(
@@ -197,7 +216,7 @@ fn with_its_ending(
         .filter(|&i| i < model.len() && ends_as_said(candidates, top, i, model))
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
         .filter(|&i| {
-            let over = said_ending(&candidates[i]).map_or(0.0, |e| e.over);
+            let over = said_ending(&candidates[i]).map_or(0.0, |(e, _)| e.over);
             costs[i].is_some_and(|c| c <= at_top + over)
         })
 }
@@ -321,9 +340,9 @@ pub(super) fn order_candidates_with(
                 costs[i] = judge(lex, &result.candidates[i]).map(|j| j.0);
             }
             let (list, scored) = (&result.candidates, &result.scores);
-            if let Some(t) = repaired(list, top, &order, &costs, scored)
+            if let Some(t) = with_its_ending(list, top, &order, &costs, scored)
+                .or_else(|| repaired(list, top, &order, &costs, scored))
                 .or_else(|| needless_katakana(list, top, &order, &costs, scored))
-                .or_else(|| with_its_ending(list, top, &order, &costs, scored))
             {
                 order.retain(|&i| i != t);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
@@ -446,9 +465,13 @@ pub(super) fn order_candidates_with(
             // the engine's top stays whatever it costs, and so does a
             // one-char word of a reading of a kana or two (`char_words`)
             let chars: Vec<String> = lex.char_words(&r).into_iter().map(|(w, _)| w).collect();
+            let said = model_top.and_then(|t| {
+                with_its_ending(&result.candidates, t, &order, &costs, &result.scores)
+            });
             let keep = |i: &usize| {
                 *i == 0
                     || Some(*i) == model_top
+                    || Some(*i) == said
                     || *i >= words_from
                     || result.scores.get(*i).is_some_and(|&s| s >= near)
                     || found.contains(i)
@@ -476,9 +499,9 @@ pub(super) fn order_candidates_with(
                 let (list, scored) = (&result.candidates, &result.scores);
                 (mend != Mend::Never)
                     .then(|| {
-                        repaired(list, t, &order, &costs, scored)
+                        with_its_ending(list, t, &order, &costs, scored)
+                            .or_else(|| repaired(list, t, &order, &costs, scored))
                             .or_else(|| needless_katakana(list, t, &order, &costs, scored))
-                            .or_else(|| with_its_ending(list, t, &order, &costs, scored))
                     })
                     .flatten()
                     .unwrap_or(t)
@@ -590,6 +613,21 @@ pub(super) fn repeats_as_typed(result: &mut EngineResult) {
     }
 }
 
+fn without_toku(reading: &str) -> String {
+    let mut plain = reading.to_string();
+    for (toku, te) in [
+        ("といて", "ていて"),
+        ("といた", "ていた"),
+        ("ときま", "てきま"),
+        ("どいて", "でいて"),
+        ("どいた", "でいた"),
+        ("どきま", "できま"),
+    ] {
+        plain = plain.replace(toku, te);
+    }
+    plain
+}
+
 pub(super) fn is_worth_correcting(
     lexicon: Option<&crate::lexicon::Lexicon>,
     result: &EngineResult,
@@ -598,6 +636,9 @@ pub(super) fn is_worth_correcting(
         return true;
     };
     if long_marks(fixed) < long_marks(&result.reading) {
+        return false;
+    }
+    if fixed != result.reading && without_toku(fixed) == without_toku(&result.reading) {
         return false;
     }
     let Some(lexicon) = lexicon.filter(|l| !l.partial()) else {
