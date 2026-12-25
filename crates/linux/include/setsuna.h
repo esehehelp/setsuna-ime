@@ -85,6 +85,7 @@ int setsuna_session_configure_app(SetsunaSession *s, const char *program);
  * [frontend] toggle_keys / on_keys / off_keys switch the IME on or off. */
 bool setsuna_session_key(SetsunaSession *s, uint32_t sym, uint32_t code,
                         uint32_t mods, uint32_t field, const char *before_caret);
+void setsuna_session_key_time(SetsunaSession *s, uint32_t ms);
 /* Apply the latest conversion result; true when the view changed. */
 bool setsuna_session_apply_async(SetsunaSession *s);
 /* Pick candidate `index` of the open list or suggestions and accept it:

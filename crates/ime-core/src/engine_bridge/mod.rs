@@ -192,6 +192,16 @@ pub enum KeyKind {
     Question,
 }
 
+impl KeyKind {
+    pub fn types_a_character(&self) -> bool {
+        match self {
+            Self::Char(c) => !c.is_ascii_uppercase(),
+            Self::Comma | Self::Period | Self::Punctuation(_) => true,
+            _ => false,
+        }
+    }
+}
+
 pub struct EngineBridge {
     composing: ComposingText,
     input_mode: InputMode,

@@ -144,6 +144,7 @@ pub struct Session {
     /// Off: every key but the on / off keys goes to the app.
     enabled: bool,
     view: View,
+    key_at: Option<u32>,
 }
 
 fn on_off_keys(cfg: &Config) -> keys::OnOffKeys {
@@ -188,6 +189,7 @@ impl Session {
             on_off: on_off_keys(cfg),
             translate_keys: translate_keys(cfg),
             enabled: true,
+            key_at: None,
             view: View::default(),
         }
     }
@@ -334,6 +336,10 @@ impl Session {
         self.bridge.page_size()
     }
 
+    pub fn key_came_at(&mut self, ms: u32) {
+        self.key_at = Some(ms);
+    }
+
     /// Handle a key press in a normal field whose text cannot be read;
     /// `false` leaves it to the app.
     pub fn key(&mut self, key: &Key) -> bool {
@@ -430,6 +436,9 @@ impl Session {
 
     fn dispatch(&mut self, kind: KeyKind) -> KeyOutcome {
         let b = &mut self.bridge;
+        if let Some(at) = self.key_at.take().filter(|_| kind.types_a_character()) {
+            b.key_came_at(at);
+        }
         match kind {
             // `classify` returns uppercase only with Shift held: the
             // temporary alphabet mode.
@@ -668,6 +677,25 @@ mod tests {
 
     fn session() -> (Session, Echo) {
         session_with(|_| {})
+    }
+
+    #[test]
+    fn of_two_keys_hit_together_the_time_tells_the_extra_one() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed");
+        for model in [None, Some(dir.to_string())] {
+            let (mut s, _) = session_with(|cfg| cfg.frontend.mixed_model = model);
+            let mut at = 1000;
+            for (c, after) in "ru0-ta-,.".chars().zip([90, 90, 90, 0, 90, 90, 90, 90, 8]) {
+                at += after;
+                s.key_came_at(at);
+                s.key(&Key {
+                    sym: c as u32,
+                    code: 0,
+                    mods: 0,
+                });
+            }
+            assert_eq!(s.view().preedit.concat(), "るーたー、");
+        }
     }
 
     /// Enter while the conversion of what is typed is still coming waits for

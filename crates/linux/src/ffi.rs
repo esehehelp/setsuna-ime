@@ -531,6 +531,12 @@ pub unsafe extern "C" fn setsuna_session_key(
     })
 }
 
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn setsuna_session_key_time(s: *mut SetsunaSession, ms: u32) {
+    with_outer(s, (), |s| s.session.key_came_at(ms))
+}
+
 /// Rewrite mode is on (a rewriter is running): the mode shows 直.
 ///
 /// # Safety

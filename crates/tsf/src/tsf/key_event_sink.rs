@@ -206,12 +206,7 @@ impl SetsunaTextService_Impl {
         let cleared = self.inner.borrow_mut().engine.cancel_translate();
         let mut outcome = {
             let mut inner = self.inner.borrow_mut();
-            let types = match &kind {
-                KeyKind::Char(c) => !c.is_ascii_uppercase(),
-                KeyKind::Comma | KeyKind::Period | KeyKind::Punctuation(_) => true,
-                _ => false,
-            };
-            if types {
+            if kind.types_a_character() {
                 inner.engine.key_came_at(unsafe { GetMessageTime() } as u32);
             }
             match kind {

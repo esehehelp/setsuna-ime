@@ -433,8 +433,7 @@ impl ComposingText {
     }
 
     pub(crate) fn takes_romaji_at_the_end(&self) -> bool {
-        self.mixed.is_some()
-            && self.mode == InputMode::Hiragana
+        self.mode == InputMode::Hiragana
             && !self.ascii_mode_active
             && self.cursor == self.raw_len()
             && crate::romaji_table::active().is_none()

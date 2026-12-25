@@ -268,6 +268,7 @@ public:
         uint32_t kind = field(ic);
         std::string before;
         bool known = kind == SETSUNA_FIELD_NORMAL && beforeCaret(ic, before);
+        setsuna_session_key_time(session_, static_cast<uint32_t>(event.time()));
         if (setsuna_session_key(session_, key.sym(), key.code(), mods(key.states()), kind,
                                 known ? before.c_str() : nullptr)) {
             event.filterAndAccept();
