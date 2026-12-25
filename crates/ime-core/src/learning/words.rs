@@ -254,6 +254,22 @@ pub(super) fn places(w: &Word, reading: &[char]) -> Vec<usize> {
         .collect()
 }
 
+pub(super) fn occurrences(w: &Word, reading: &[char]) -> Vec<usize> {
+    let span: Vec<char> = w.span.chars().collect();
+    if span.is_empty() || span.len() > reading.len() {
+        return Vec::new();
+    }
+    (0..=reading.len() - span.len())
+        .filter(|&p| reading[p..].starts_with(&span))
+        .collect()
+}
+
+pub(super) fn both_in_kanji(w: &Word) -> bool {
+    [&w.chosen, &w.rejected]
+        .iter()
+        .all(|t| t.chars().count() >= 2 && t.chars().all(is_kanji))
+}
+
 pub(super) fn both_sides(w: &Word, reading: &[char], p: usize) -> bool {
     let left: Vec<char> = w.left.chars().collect();
     let right: Vec<char> = w.right.chars().collect();

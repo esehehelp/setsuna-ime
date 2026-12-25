@@ -216,6 +216,8 @@ struct WordEntry {
 }
 
 const SAME_READING: usize = 5;
+const CHOSEN_IN_PLACES: usize = 2;
+const NEXT_BEST_FORMS: usize = 2;
 const WORD_GOING_ON: usize = 3;
 
 /// A learned choice, by index.
@@ -567,6 +569,29 @@ impl Learning {
         found
     }
 
+    fn settled(&self, word: &words::Word) -> bool {
+        let mut span = word.span.chars();
+        let (Some(first), second) = (span.next(), span.next()) else {
+            return false;
+        };
+        let start = (first, second.unwrap_or('\0'));
+        let mut contexts: Vec<(&str, &str)> = Vec::new();
+        for w in self.word_starts.get(&start).into_iter().flatten() {
+            let w = &self.words[*w];
+            if w.count == 0 || w.word.span != word.span {
+                continue;
+            }
+            if w.word.chosen != word.chosen {
+                return false;
+            }
+            let context = (w.word.left.as_str(), w.word.right.as_str());
+            if !contexts.contains(&context) {
+                contexts.push(context);
+            }
+        }
+        contexts.len() >= CHOSEN_IN_PLACES && words::both_in_kanji(word)
+    }
+
     fn alike(&self, reading: &str) -> Vec<(usize, f32)> {
         let mut dots = vec![0.0f32; self.entries.len()];
         let mut met: Vec<usize> = Vec::new();
@@ -612,6 +637,9 @@ impl Learning {
                 .filter(|(_, w)| {
                     let n = w.word.span.chars().count();
                     let mut places = words::places(&w.word, &reading_chars);
+                    if w.count > 0 && self.settled(&w.word) {
+                        places = words::occurrences(&w.word, &reading_chars);
+                    }
                     // the word of a choice of the whole reading, which has
                     // no context to apply by
                     if w.word.span == reading && w.word.left.is_empty() && w.word.right.is_empty() {
@@ -777,6 +805,16 @@ impl Learning {
             .filter_map(|w| {
                 let mut places = words::places(&w.word, &reading_chars);
                 places.retain(|&p| in_question(&w.word, p));
+                if places.is_empty() && self.settled(&w.word) {
+                    places = words::occurrences(&w.word, &reading_chars);
+                    places.retain(|&p| {
+                        let e = p + w.word.span.chars().count();
+                        let forms = next_best_forms(&reading_chars, &candidates, p, e);
+                        forms.first().is_some_and(|f| *f == w.word.rejected)
+                            && forms.contains(&w.word.chosen)
+                            && !part_of_a_word(p, e)
+                    });
+                }
                 (!places.is_empty()).then_some((w, places))
             })
             .collect();
@@ -903,6 +941,24 @@ impl Learning {
             }
         }
     }
+}
+
+fn next_best_forms(reading: &[char], candidates: &[String], p: usize, e: usize) -> Vec<String> {
+    let mut forms: Vec<String> = Vec::new();
+    for c in candidates {
+        let s: Vec<char> = c.chars().collect();
+        let form = crate::reading_align::align(&s, reading)
+            .and_then(|ranges| words::form_at(&s, &ranges, p, e));
+        match form {
+            Some(f) if !forms.contains(&f) => forms.push(f),
+            None if forms.is_empty() => return forms,
+            _ => {}
+        }
+        if forms.len() == NEXT_BEST_FORMS {
+            break;
+        }
+    }
+    forms
 }
 
 /// Whether `surface` is `reading` itself in kana (either script).
@@ -1425,6 +1481,71 @@ mod tests {
         assert_eq!(l.rerank(reading, far.clone())[0], "赤い髪を刻む");
         l.record("かみをきる", "紙を切る", "髪を切る").unwrap();
         assert_eq!(l.rerank(reading, far)[0], "赤い紙を刻む");
+    }
+
+    #[test]
+    fn a_word_chosen_the_same_way_in_two_places_is_chosen_everywhere() {
+        let t = TempFile::new("settled");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let shown = list(&["研修できるか？", "検収できるか？", "研修出来るか？"]);
+        l.record(
+            "けんしゅうしたたんとうしゃ",
+            "検収した担当者",
+            "研修した担当者",
+        )
+        .unwrap();
+        assert_eq!(l.rerank("けんしゅうできるか？", shown.clone()), shown);
+        l.record("けんしゅうがある", "検収がある", "研修がある")
+            .unwrap();
+        assert_eq!(
+            l.rerank("けんしゅうできるか？", shown.clone())[0],
+            "検収できるか？"
+        );
+        let far = list(&["研修でも", "検修でも", "兼修でも", "検収でも"]);
+        assert_eq!(l.rerank("けんしゅうでも", far.clone()), far);
+
+        l.record("けんしゅうにいく", "研修に行く", "検収に行く")
+            .unwrap();
+        assert_eq!(l.rerank("けんしゅうできるか？", shown.clone()), shown);
+    }
+
+    #[test]
+    fn a_word_chosen_everywhere_is_forgotten_where_it_is_shown() {
+        let t = TempFile::new("settled-forgotten");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        let shown = list(&["事態の", "自体の", "字体の"]);
+        l.record(
+            "じたいにかきこむのは",
+            "自体に書き込むのは",
+            "事態に書き込むのは",
+        )
+        .unwrap();
+        l.record("じたいをかえる", "自体を変える", "事態を変える")
+            .unwrap();
+        assert_eq!(l.rerank("じたいの", shown.clone())[0], "自体の");
+        assert!(l.forget("じたいの", "自体の").unwrap());
+        assert_eq!(l.rerank("じたいの", shown.clone()), shown);
+    }
+
+    #[test]
+    fn a_word_chosen_everywhere_stays_out_of_a_longer_word() {
+        let lex = crate::lexicon::Lexicon::from_table(
+            "研修\tけんしゅう\t9.0\tnoun\n検収\tけんしゅう\t11.0\tnoun\n\
+             研修医\tけんしゅうい\t9.5\tnoun\n",
+        );
+        let t = TempFile::new("settled-part");
+        let mut l = Learning::at(t.0.clone(), &cfg());
+        l.record("けんしゅうがある", "検収がある", "研修がある")
+            .unwrap();
+        l.record("けんしゅうした", "検収した", "研修した").unwrap();
+        let mut top = |reading: &str, shown: [&str; 2]| {
+            l.rerank_with(reading, list(&shown), Some(&lex), |_| true)[0].clone()
+        };
+        assert_eq!(top("けんしゅうでも", ["研修でも", "検収でも"]), "検収でも");
+        assert_eq!(
+            top("けんしゅういでも", ["研修医でも", "検収医でも"]),
+            "研修医でも"
+        );
     }
 
     #[test]
