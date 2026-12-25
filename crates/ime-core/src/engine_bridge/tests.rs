@@ -2129,6 +2129,38 @@ fn a_number_typed_with_the_ime_off_is_read_before_what_it_counts() {
 }
 
 #[test]
+fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
+    use super::ranking::{order_candidates_with, Mend, Order};
+    let lex = crate::lexicon::Lexicon::from_table(
+        "関わる\tかかわる\t8.0\tverb\n子\tね\t9.0\tnoun\nね\tね\t3.0\tpart\n\
+         この\tこの\t3.0\tadnom\n旨\tむね\t5.0\tnoun\n好む\tこのむ\t12.0\tverb\n\
+         ドル\tどる\t6.0\tnoun\n化\tか\t3.0\tsuff\n取る\tどる\t14.0\tverb\nか\tか\t3.0\tpart\n\
+         引く\tひく\t7.0\tverb\n低\tひく\t14.0\tadj\n下\tか\t9.0\tnoun\n",
+    );
+    for (reading, top, other, first) in [
+        ("かかわるね", "関わる子", "関わるね", "関わるね"),
+        ("かかわるね。", "関わる子。", "関わるね。", "関わるね。"),
+        ("このむね", "この旨", "好むね", "この旨"),
+        ("どるか", "ドル化", "取るか", "ドル化"),
+        ("ひくか", "低下", "引くか", "引くか"),
+        ("ひくか？", "低下？", "引くか？", "引くか？"),
+    ] {
+        for order in [Order::Quick, Order::Whole] {
+            for (mend, first) in [(Mend::AsTyped, first), (Mend::Never, top)] {
+                let mut r = EngineResult {
+                    reading: reading.into(),
+                    candidates: vec![top.into(), other.into()],
+                    scores: vec![-0.5, -5.0],
+                    ..Default::default()
+                };
+                order_candidates_with(Some(&lex), &mut r, order, mend);
+                assert_eq!(r.candidates[0], first, "{reading} {order:?} {mend:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn katakana_the_lexicon_finds_needless_gives_way_to_kanji() {
     use super::ranking::{order_candidates_with, Mend, Order};
     let lex = crate::lexicon::Lexicon::from_table(

@@ -39,6 +39,8 @@ const BROKEN_WITHIN: f32 = 1.5;
 const KATAKANA_OVER: f32 = 3.5;
 const KATAKANA_WORTH: f32 = 0.4;
 const KATAKANA_WITHIN: f32 = 6.0;
+const ENDING_WITHIN: f32 = 7.5;
+const ENDING_OVER: f32 = 0.3;
 const SLIP_GAP: f64 = 8.0;
 const SLIP_WORTH: f32 = 5.0;
 
@@ -113,6 +115,45 @@ fn needless_katakana(
             })
         })
         .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+}
+
+fn verb_and_ending(text: &str) -> Option<char> {
+    let mut back = text
+        .trim_end_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .rev();
+    let ending = back.next().filter(|c| "ねかよ".contains(*c))?;
+    back.next().filter(|c| "うくぐすつぬぶむる".contains(*c))?;
+    back.next()
+        .is_some_and(|c| c.is_alphanumeric())
+        .then_some(ending)
+}
+
+fn verb_for_noun(candidates: &[String], top: usize, i: usize, model: &[f32]) -> bool {
+    let last = |text: &str| text.chars().rfind(|c| c.is_alphanumeric());
+    i != top
+        && model[top] - model[i] <= ENDING_WITHIN
+        && kanji_in(&candidates[i]) > 0
+        && verb_and_ending(&candidates[i]).is_some_and(|e| last(&candidates[top]) != Some(e))
+}
+
+fn verb_with_its_ending(
+    candidates: &[String],
+    top: usize,
+    order: &[usize],
+    costs: &[Option<f32>],
+    model: &[f32],
+) -> Option<usize> {
+    let at_top = costs.get(top).copied().flatten()?;
+    if top >= model.len() {
+        return None;
+    }
+    order
+        .iter()
+        .copied()
+        .filter(|&i| i < model.len() && verb_for_noun(candidates, top, i, model))
+        .max_by(|&a, &b| model[a].total_cmp(&model[b]))
+        .filter(|&i| costs[i].is_some_and(|c| c <= at_top + ENDING_OVER))
 }
 
 pub(super) fn casual_ends(reading: &str) -> usize {
@@ -225,6 +266,7 @@ pub(super) fn order_candidates_with(
         let near = |i: usize| {
             result.scores[top] - result.scores[i] <= BROKEN_WITHIN
                 || katakana && kanji_for_katakana(&result.candidates, top, i, &result.scores)
+                || verb_for_noun(&result.candidates, top, i, &result.scores)
         };
         if order[1..].iter().any(|&i| near(i)) {
             let mut costs: Vec<Option<f32>> = vec![None; n];
@@ -235,6 +277,7 @@ pub(super) fn order_candidates_with(
             let (list, scored) = (&result.candidates, &result.scores);
             if let Some(t) = repaired(list, top, &order, &costs, scored)
                 .or_else(|| needless_katakana(list, top, &order, &costs, scored))
+                .or_else(|| verb_with_its_ending(list, top, &order, &costs, scored))
             {
                 order.retain(|&i| i != t);
                 scores[t] = order.iter().map(|&i| scores[i]).fold(scores[t], f32::max);
@@ -389,6 +432,7 @@ pub(super) fn order_candidates_with(
                     .then(|| {
                         repaired(list, t, &order, &costs, scored)
                             .or_else(|| needless_katakana(list, t, &order, &costs, scored))
+                            .or_else(|| verb_with_its_ending(list, t, &order, &costs, scored))
                     })
                     .flatten()
                     .unwrap_or(t)
