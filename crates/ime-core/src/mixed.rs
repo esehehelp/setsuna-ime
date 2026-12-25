@@ -35,6 +35,7 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
+use std::ops::RangeInclusive;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -366,6 +367,8 @@ const BEFORE_A_WORD: &[&str] = &["の", "しい", "を", "は", "が"];
 const BEFORE_A_CUT_WORD: &[&str] = &[
     "の", "しい", "を", "は", "が", "も", "に", "で", "と", "へ", "や", "る",
 ];
+const CUT_WORD_WITHIN: f64 = 10.0;
+const WORD_BEFORE_A_CUT: f32 = 9.0;
 const LETTER_NUMBER_WORD: u32 = 10;
 const FILE_ENGLISH: u32 = 20;
 const NOUN_WITHIN: f32 = 1.5;
@@ -822,7 +825,7 @@ impl MixedModel {
     ) -> Vec<Span> {
         let (spans, cost) = self.segment_masked(typed, before, fin, None);
         let (spans, cost) = self.letter_words(typed, before, fin, spans, cost);
-        let spans = self.word_over_a_cut(typed, before, fin, spans, cost);
+        let spans = self.word_over_a_cut(typed, before, fin, lexicon, spans, cost);
         let spans = self.particle_in_a_word(typed, spans);
         let spans = letter_before_a_digraph(typed, spans);
         let spans = match lexicon {
@@ -2347,6 +2350,7 @@ impl MixedModel {
         typed: &str,
         before: Option<&str>,
         fin: bool,
+        lexicon: Option<&Lexicon>,
         mut spans: Vec<Span>,
         mut cost: f64,
     ) -> Vec<Span> {
@@ -2357,14 +2361,15 @@ impl MixedModel {
         let chars: Vec<char> = typed.chars().collect();
         for _ in 0..2 {
             let mut best: Option<(f64, Vec<Span>, f64)> = None;
-            for (a, b) in self.words_cut(&chars, fin, &spans) {
+            for (from, a, b) in self.words_cut(&chars, fin, &spans) {
                 let mut mask = vec![None; chars.len()];
                 mask[a..b].fill(Some(Lang::En));
                 let (read, whole) = self.segment_masked(typed, before, fin, Some(&mask));
                 let gap = whole - cost;
-                if gap <= limit
-                    && best.as_ref().is_none_or(|(least, _, _)| gap < *least)
-                    && stands_alone(&chars, fin, &read, (a, b))
+                if best.as_ref().is_none_or(|(least, _, _)| gap < *least)
+                    && (gap <= limit && stands_alone(&chars, fin, &read, (from..=a, b))
+                        || gap <= CUT_WORD_WITHIN
+                            && stands_between_words(&chars, fin, lexicon, &read, (a, b)))
                 {
                     best = Some((gap, read, whole));
                 }
@@ -2378,7 +2383,7 @@ impl MixedModel {
         spans
     }
 
-    fn words_cut(&self, chars: &[char], fin: bool, spans: &[Span]) -> Vec<(usize, usize)> {
+    fn words_cut(&self, chars: &[char], fin: bool, spans: &[Span]) -> Vec<(usize, usize, usize)> {
         let seen = |a: usize, b: usize| {
             let word: String = chars[a..b].iter().collect();
             self.tables.word(&word).map_or(0, |(ja, en)| ja + en)
@@ -2407,13 +2412,13 @@ impl MixedModel {
                     true => (WORD_BEGUN + 1, COMMON_WORD),
                     false => (WORD_BEGUN, LEFTOVER_LONG_WORD.max(now + 1)),
                 };
-                for b in (a + long).max(cut + 1)..=(a + 15).min(chars.len()) {
+                for b in (a + long).max(cut + usize::from(english))..=(a + 15).min(chars.len()) {
                     if !chars[a..b].iter().all(char::is_ascii_lowercase) {
                         break;
                     }
                     let digraph = matches!(chars[b - 1], 'c' | 's') && chars.get(b) == Some(&'h');
                     if !digraph && seen(a, b) >= known && whole_kana(&chars[a..b]).is_none() {
-                        found.push((a, b));
+                        found.push((if inside { from } else { a }, a, b));
                     }
                 }
             }
@@ -3861,10 +3866,15 @@ fn with_a_japanese_span(spans: Vec<Span>, start: usize, end: usize) -> Vec<Span>
     out
 }
 
-fn stands_alone(chars: &[char], fin: bool, spans: &[Span], (a, b): (usize, usize)) -> bool {
+fn stands_alone(
+    chars: &[char],
+    fin: bool,
+    spans: &[Span],
+    (starts, b): (RangeInclusive<usize>, usize),
+) -> bool {
     let Some(at) = spans
         .iter()
-        .position(|s| s.lang == Lang::En && s.start <= a && b == s.end)
+        .position(|s| s.lang == Lang::En && starts.contains(&s.start) && b == s.end)
     else {
         return false;
     };
@@ -3884,6 +3894,48 @@ fn stands_alone(chars: &[char], fin: bool, spans: &[Span], (a, b): (usize, usize
         None => true,
     };
     opens && goes_on
+}
+
+fn stands_between_words(
+    chars: &[char],
+    fin: bool,
+    lexicon: Option<&Lexicon>,
+    spans: &[Span],
+    (a, b): (usize, usize),
+) -> bool {
+    let word = |s: &Span| s.lang == Lang::En && (s.start, s.end) == (a, b);
+    let Some(at) = spans.iter().position(word) else {
+        return false;
+    };
+    let kana = |s: &Span| {
+        let done = fin || s.end < chars.len();
+        let run = &chars[s.start..s.end];
+        (s.lang == Lang::Ja && leftover(run, done).is_none())
+            .then(|| whole_kana(run))
+            .flatten()
+    };
+    let opens = at == 0 || kana(&spans[at - 1]).is_some_and(|k| ends_a_word(&k, lexicon));
+    opens
+        && spans.get(at + 1).and_then(kana).is_some_and(|k| {
+            let run = &chars[b..];
+            PARTICLES
+                .iter()
+                .chain(PARTICLES_AFTER_A_KNOWN_WORD)
+                .any(|p| starts_in(run, p))
+                || SURU.iter().any(|s| k.starts_with(s))
+        })
+}
+
+fn ends_a_word(kana: &str, lexicon: Option<&Lexicon>) -> bool {
+    BEFORE_A_CUT_WORD.iter().any(|b| kana.ends_with(b))
+        || lexicon.is_some_and(|l| {
+            kana.char_indices().rev().take(6).skip(1).any(|(at, _)| {
+                let words = l.words(&kana[at..], 1);
+                words
+                    .first()
+                    .is_some_and(|(_, cost)| *cost <= WORD_BEFORE_A_CUT)
+            })
+        })
 }
 
 fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
@@ -5213,7 +5265,7 @@ pub(crate) mod tests {
             ("E:jk|J:chande", "E:jk|J:chande"),
             ("J:demo|E:ok", "J:demo|E:ok"),
             ("J:doramacdde", "J:doramacdde"),
-            ("E:g|J:dosuru", "E:g|J:dosuru"),
+            ("E:g|J:dosuru", "E:gdo|J:suru"),
             ("E:land|J:na", "E:land|J:na"),
             ("E:idf|J:da", "E:idf|J:da"),
             ("E:sdf|J:da", "E:sdf|J:da"),
@@ -5240,7 +5292,7 @@ pub(crate) mod tests {
                 .collect();
             let (_, cost) = m.segment_masked(&typed, None, true, Some(&mask));
             let read: Vec<String> = m
-                .word_over_a_cut(&typed, None, true, spans, cost)
+                .word_over_a_cut(&typed, None, true, None, spans, cost)
                 .iter()
                 .map(|s| {
                     let lang = if s.lang == Lang::En { "E" } else { "J" };
@@ -6600,6 +6652,28 @@ pub(crate) mod tests {
                 let spans = m.segment_with(typed, before, true, None);
                 assert_eq!(render(typed, &spans, true), want, "{before:?} {typed}");
             }
+        }
+    }
+
+    #[test]
+    fn an_english_word_between_whole_words_is_not_cut_by_a_letter_left() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let lexicon = Lexicon::from_table(
+            "多分\tたぶん\t6.0\tadv\nやっぱり\tやっぱり\t6.0\tadv\nだ\tだ\t3.0\taux\n\
+             の\tの\t2.0\tpart\nに\tに\t2.0\tpart\nで\tで\t2.0\tpart\n",
+        );
+        for (typed, want) in [
+            ("tabunjesusdesu", "たぶんjesusです"),
+            ("yapparicakenisuru", "やっぱりcakeにする"),
+            ("korewopocdekaku", "これをpocでかく"),
+            ("tabunlogsita", "たぶんlogした"),
+            ("imanorisknosettei", "いまのriskのせってい"),
+            ("watasiha", "わたしは"),
+            ("bunsyoutmo", "ぶんしょうtも"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
         }
     }
 
