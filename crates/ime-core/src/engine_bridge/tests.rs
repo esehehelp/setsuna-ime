@@ -4303,6 +4303,36 @@ fn what_the_model_scores_near_its_first_stays_whatever_the_lexicon_costs_it() {
 }
 
 #[test]
+fn after_a_number_a_counter_goes_before_a_noun_and_no_name_is_added() {
+    let table = "匹\tひき\t12.1\tsuff\n類\tるい\t10.0\tnoun\n塁\tるい\t14.3\tsuff\n\
+                 瑠衣\tるい\t17.5\tpropn\n累\tるい\t14.0\tnoun\n日\tにち\t8.0\tsuff\n\
+                 日硝\tにち\t19.7\tnoun\n箱\tはこ\t13.1\tsuff\nは\tは\t5.0\tpart\n\
+                 子\tこ\t8.0\tnoun\nと\tと\t5.0\tpart\n斗\tと\t9.0\tsuff\n";
+    let lexicon = crate::lexicon::Lexicon::from_table(table);
+    let listed = |reading: &str, candidates: &[&str]| {
+        let mut r = EngineResult {
+            reading: reading.into(),
+            candidates: v(candidates),
+            scores: (0..candidates.len())
+                .map(|i| -0.1 - 0.5 * i as f32)
+                .collect(),
+            ..EngineResult::default()
+        };
+        super::order_candidates(Some(&lexicon), &mut r);
+        r.candidates
+    };
+    let has = |list: &[String], w: &str| list.contains(&w.to_string());
+    let list = listed("1るい", &["1類"]);
+    assert_eq!(list[..2], ["1類", "1塁"], "{list:?}");
+    assert!(has(&list, "1累") && !has(&list, "1瑠衣"), "{list:?}");
+    assert!(has(&listed("るい", &["類"]), "瑠衣"));
+    assert_eq!(listed("4がつ1にち", &["4月1日"]), ["4月1日"]);
+    assert!(!has(&listed("1にち", &["1日"]), "1日硝"));
+    assert_eq!(listed("1はこ", &["1はこ", "1は子"])[0], "1箱");
+    assert_eq!(listed("1と", &["1と"])[0], "1と");
+}
+
+#[test]
 fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list() {
     let table = "続投\tぞくとう\t15.0\tnoun\n続\tぞく\t13.3\tpref\n頭\tとう\t11.0\tnoun\n\
                  続騰\tぞくとう\t17.0\tnoun\n";

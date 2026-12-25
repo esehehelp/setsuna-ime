@@ -298,6 +298,7 @@ pub const CLASSES: [&str; 17] = [
 /// The class of a prefix.
 const PREFIX: usize = 12;
 const KNOWN_WORD: f32 = 14.0;
+const COUNTERS_AMONG: usize = 12;
 const KNOWN_WORD_KANA: usize = 3;
 const AFTER_A_KNOWN_WORD: &[&str] = &[
     "が", "を", "は", "に", "で", "と", "も", "の", "へ", "か", "ね", "よ", "から", "まで", "けど",
@@ -603,6 +604,32 @@ impl Lexicon {
                 .filter_map(|(w, r)| self.cheapest(w, Some(r)))
                 .any(|(_, c)| c == class)
         })
+    }
+
+    pub fn is_a_counter(&self, word: &str, reading: &str) -> bool {
+        let counter = |e: &Entry<'_>| CLASSES[usize::from(e.class)] == "suff";
+        let ids: Vec<u16> = self
+            .get("匹")
+            .iter()
+            .filter(|e| counter(e))
+            .map(|e| e.lid)
+            .collect();
+        self.get(word)
+            .iter()
+            .any(|e| counter(e) && e.reading == reading && ids.contains(&e.lid))
+    }
+
+    pub fn counts_things(&self, reading: &str) -> bool {
+        self.words(reading, COUNTERS_AMONG)
+            .iter()
+            .any(|(word, _)| self.is_a_counter(word, reading))
+    }
+
+    pub fn is_no_ending(&self, kana: &str) -> bool {
+        !self
+            .get(kana)
+            .iter()
+            .any(|e| matches!(CLASSES[usize::from(e.class)], "part" | "aux" | "suff"))
     }
 
     fn begins_a_word(&self, start: &str, below: f32) -> bool {

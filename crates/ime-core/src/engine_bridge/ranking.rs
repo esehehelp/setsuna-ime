@@ -678,7 +678,9 @@ pub(super) fn order_candidates_with(
         let of_one_word = r.chars().count() <= crate::lexicon::ONE_WORD_READING;
         if short {
             for (surface, cost, placed) in lex.convert_words(&r, crate::lexicon::WORD_CONVERSIONS) {
-                if cost > cheapest + crate::lexicon::WORDS_OVER {
+                let counted = after_a_number(lex, &surface, &r);
+                let more = counted.map_or(0.0, AfterANumber::costs_more);
+                if cost + more > cheapest + crate::lexicon::WORDS_OVER {
                     continue;
                 }
                 if let Some(i) = result
@@ -696,9 +698,11 @@ pub(super) fn order_candidates_with(
                     }
                 }
                 result.candidates.push(surface);
-                scores.push(
-                    top - crate::lexicon::ADDED_BELOW - crate::lexicon::WEIGHT * (placed - cost),
-                );
+                let below = match counted {
+                    Some(AfterANumber::Counter) => COUNTER_BELOW,
+                    _ => crate::lexicon::ADDED_BELOW,
+                };
+                scores.push(top - below - crate::lexicon::WEIGHT * (placed - cost));
                 costs.push(Some(cost));
                 shapes.push(shape);
                 if result.reading_pos.len() == n {
@@ -716,6 +720,12 @@ pub(super) fn order_candidates_with(
                         *cost += j.3;
                     }
                 }
+            }
+        }
+        for (i, cost) in costs.iter_mut().enumerate() {
+            if let (Some(cost), false) = (cost, Some(i) == model_top) {
+                *cost += after_a_number(lex, &result.candidates[i], &r)
+                    .map_or(0.0, AfterANumber::costs_more);
             }
         }
         let best = costs.iter().flatten().fold(f32::INFINITY, |a, &b| a.min(b));
@@ -767,6 +777,7 @@ pub(super) fn order_candidates_with(
                             .or_else(|| needless_katakana(list, t, &order, &costs, scored))
                             .or_else(|| needless_katakana_word(lex, list, t, &order, scored))
                             .or_else(|| with_its_kana(list, t, &order, &costs, scored))
+                            .or_else(|| counter_for_kana(lex, list, t, &order, &r))
                     })
                     .flatten()
                     .unwrap_or(t)
@@ -799,6 +810,75 @@ pub(super) fn order_candidates_with(
     if scored {
         result.scores = order.iter().map(|&i| scores[i]).collect();
     }
+}
+
+const COUNTER_BELOW: f32 = 4.0;
+
+#[derive(Clone, Copy)]
+enum AfterANumber {
+    Counter,
+    Noun,
+    Other,
+}
+
+impl AfterANumber {
+    fn costs_more(self) -> f32 {
+        match self {
+            AfterANumber::Counter => 0.0,
+            AfterANumber::Noun => 4.0,
+            AfterANumber::Other => 10.0,
+        }
+    }
+}
+
+fn past_the_number(text: &str) -> Option<&str> {
+    let last = text.rfind(|c: char| c.is_ascii_digit())?;
+    Some(&text[last + 1..])
+}
+
+fn after_a_number(
+    lex: &crate::lexicon::Lexicon,
+    text: &str,
+    reading: &str,
+) -> Option<AfterANumber> {
+    let said = past_the_number(reading)?;
+    let text: String = unicode_normalization::UnicodeNormalization::nfkc(text).collect();
+    let word = past_the_number(&text)?;
+    if !word.chars().any(crate::reading_align::is_kanji) {
+        return None;
+    }
+    let entries = lex.get(word);
+    if entries.is_empty() {
+        let split = word.starts_with(|c: char| matches!(c, 'ぁ'..='ゖ'));
+        return (split && lex.counts_things(said)).then_some(AfterANumber::Other);
+    }
+    entries
+        .iter()
+        .filter(|e| e.reading == said)
+        .map(|e| match crate::lexicon::CLASSES[usize::from(e.class)] {
+            "suff" => AfterANumber::Counter,
+            "noun" | "adjn" | "pref" => AfterANumber::Noun,
+            _ => AfterANumber::Other,
+        })
+        .min_by(|a, b| a.costs_more().total_cmp(&b.costs_more()))
+}
+
+fn counter_for_kana(
+    lex: &crate::lexicon::Lexicon,
+    list: &[String],
+    top: usize,
+    order: &[usize],
+    reading: &str,
+) -> Option<usize> {
+    let said = past_the_number(reading)?;
+    if past_the_number(&list[top]) != Some(said) || !lex.is_no_ending(said) {
+        return None;
+    }
+    order.iter().copied().find(|&i| {
+        past_the_number(&list[i]).is_some_and(|word| {
+            word.chars().any(crate::reading_align::is_kanji) && lex.is_a_counter(word, said)
+        })
+    })
 }
 
 const TYPED_AT: usize = 8;
