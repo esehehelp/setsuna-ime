@@ -317,6 +317,25 @@ mod tests {
     }
 
     #[test]
+    fn names_of_kinds_of_signs_list_them() {
+        for (reading, word, signs) in [
+            ("まるすうじ", "丸数字", &["①", "⑳"][..]),
+            ("うえつき", "上付き", &["²", "ⁿ"]),
+            ("したつき", "下付き", &["₂"]),
+            ("ぎりしゃもじ", "ギリシャ文字", &["α", "ω"]),
+            ("えくすくらめーしょん", "エクスクラメーション", &["！"]),
+            ("れじすたーど", "レジスタード", &["®"]),
+            ("すうがくきごう", "数学記号", &["≠", "√"]),
+        ] {
+            let out = builtin().insert(reading, v(&[word]));
+            assert_eq!(out[0], word);
+            for sign in signs {
+                assert!(out.contains(&sign.to_string()), "{sign} for {reading}");
+            }
+        }
+    }
+
+    #[test]
     fn other_readings_are_left_alone() {
         let c = v(&["記号", "号", "きごう", "キゴウ"]);
         assert_eq!(

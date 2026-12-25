@@ -19,9 +19,9 @@ const EMOJI_BEFORE_KAOMOJI: usize = 9;
 const KAOMOJI_INLINE: usize = 2;
 
 const COMMON: &str = "\
-    ⭐️ 🌟 ✨️ 🌙 🌕️ ☀️ ☁️ 🌤️ ☔️ 🌧️ ⛄️ ❄️ ⚡️ 🌈 🌊 🔥 💧 💦 🌸 🌹 🌻 🌷 🌺 💐 🍀 🐱 🐈️ 🐶 🐕️ 🐰 🐻 🐼 🐵 🐴 🐦️ 🐤 \
+    ⭐️ 🌟 ✨️ 🌙 🌕️ ☀️ ☁️ 🌤️ ☔️ 🌧️ ⛄️ ❄️ ⚡️ 🌈 🌊 🔥 💧 💦 🌸 🌹 🌻 🌷 🌺 💐 🍀 🐱 🐈️ 🐶 🐕️ 🐰 🐻 🐼 🐵 🐴 🐦️ 🐤 🐟️ 🐠 🐮 🐷 \
     🍎 🍊 🍇 🍓 🍌 🍑 🍅 🥕 🍆 🍉 🍙 🍚 🍞 🍣 🍕 🍔 🍰 🎂 🍺 🍻 ☕️ 🍵 🍷 🍶 \
-    🚗 🚙 🚌 🚃 🚄 🚲️ ✈️ 🚀 🏠️ 🏢 🏫 🏥 ⏰️ ⌚️ ⏳️ 📱 💻️ 📷️ 📞 ☎️ ✉️ 📧 📚️ 📖 📝 💴 🎁 🎉 🎊 🎄 🎅 🎵 🎶 🎤 🎸 🎹 ⚽️ ⚾️ 🏀 🎾 🏃 🚶 \
+    🚗 🚙 🚌 🚃 🚄 🚲️ ✈️ 🚀 🏠️ 🏢 🏫 🏥 ⏰️ ⌚️ ⏳️ 📱 💻️ 📷️ 📞 ☎️ ✉️ 📧 📚️ 📖 📝 💴 🎁 🎉 🎊 🎄 🎅 🎵 🎶 🎤 🎸 🎹 ⚽️ ⚾️ 🏀 🎾 👩 👨 👧 👦 👶 🧑 👤 👥 🏃 🚶 \
     ❤️ 💕 💖 💗 💔 💙 💚 💛 🧡 💜 🖤 🤍 ➡️ ⬅️ ⬆️ ⬇️ ✅️ ☑️ ⭕️ ❌️ ❗️ ❓️ ‼️ ⁉️ ⚠️ 💯 💡 💢 💤 \
     ✋️ 👍️ 👎️ 👌 ✌️ ✊️ 👊 👏 🙏 👋 🙌 💪 👉️ 👈️ 👆️ 👇️ 🤝 🙇 🙆 🙅 👀";
 
@@ -56,9 +56,10 @@ const ALSO: &[(&str, &[&str])] = &[
     ("ぺこぺこ", &["ぺこり"]),
     ("おねがい", &["ぺこり"]),
     ("おねがいします", &["おねがい", "ぺこり"]),
-    ("すみません", &["ごめん"]),
-    ("すいません", &["ごめん"]),
-    ("すまん", &["ごめん"]),
+    ("すみません", &["ごめん", "ごめんなさい"]),
+    ("すいません", &["ごめん", "ごめんなさい"]),
+    ("すまん", &["ごめん", "ごめんなさい"]),
+    ("ひと", &["ひとかげ", "ふたり"]),
     ("さんきゅー", &["ありがとう"]),
     ("かんしゃ", &["ありがとう"]),
     ("おつ", &["ぺこり"]),
@@ -134,7 +135,7 @@ const ALSO: &[(&str, &[&str])] = &[
     ("ありがと", &["ありがとう"]),
     ("さんくす", &["ありがとう"]),
     ("あざす", &["ありがとう"]),
-    ("ごめんね", &["ごめん"]),
+    ("ごめんね", &["ごめん", "ごめんなさい"]),
     ("ぱちぱちぱち", &["ぱちぱち"]),
     ("わーいわーい", &["わーい"]),
     ("いえーい", &["いえい", "ぴーす"]),
@@ -221,6 +222,12 @@ fn named_or_alike(reading: &str) -> Vec<(&'static str, bool)> {
     found
 }
 
+fn is_composed(emoji: &str) -> bool {
+    emoji
+        .chars()
+        .any(|c| matches!(c, '\u{200d}' | '\u{1f1e6}'..='\u{1f1ff}'))
+}
+
 fn common_first(reading: &str, found: &mut [(&'static str, bool)]) {
     static PLACES: OnceLock<HashMap<&str, (bool, usize)>> = OnceLock::new();
     let places = PLACES.get_or_init(|| {
@@ -232,7 +239,7 @@ fn common_first(reading: &str, found: &mut [(&'static str, bool)]) {
     let faces_first = matches!(reading, "かお" | "えもじ");
     found.sort_by_cached_key(|(symbol, _)| match places.get(symbol) {
         Some(&(face, i)) => (usize::from(face != faces_first), i),
-        None => (2, 0),
+        None => (2 + usize::from(is_composed(symbol)), 0),
     });
 }
 
@@ -331,6 +338,24 @@ mod tests {
 
     fn list(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn plain_emoji_come_before_composed_ones() {
+        let first = |reading: &str| candidates(reading).0;
+        assert_eq!(first("おんな")[..2], ["👩", "👧"]);
+        assert_eq!(first("おとこ")[0], "👨");
+        assert_eq!(first("あかちゃん")[0], "👶");
+        assert_eq!(first("ひと")[..2], ["👤", "👥"]);
+        assert!(first("すみません").contains(&"🙇".to_string()));
+        assert_eq!(first("さかな")[..2], ["🐟️", "🐠"]);
+        for reading in ["はた", "こども", "ひと", "かぞく"] {
+            let (inline, end) = candidates(reading);
+            let all: Vec<bool> = inline.iter().chain(&end).map(|e| is_composed(e)).collect();
+            let emoji = &all[..all.len().min(INLINE + EMOJI_BEFORE_KAOMOJI)];
+            assert!(emoji.windows(2).all(|w| w[0] <= w[1]), "{reading}");
+            assert!(!emoji[0], "{reading}");
+        }
     }
 
     #[test]
