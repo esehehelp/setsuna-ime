@@ -220,6 +220,7 @@ struct WordEntry {
 const SAME_READING: usize = 5;
 const WORD_GOING_ON: usize = 3;
 const USED_WITHIN: f32 = 3.0;
+const USED_OFTEN_WITHIN: f32 = 5.0;
 
 /// A learned choice, by index.
 enum Learned {
@@ -930,6 +931,19 @@ pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
         return;
     }
     let top = result.scores[0];
+    let kanji = |s: &str| s.chars().any(crate::reading_align::is_kanji);
+    if let Some((last, often)) = history.last_of(&result.reading) {
+        let within = if often {
+            USED_OFTEN_WITHIN
+        } else {
+            USED_WITHIN
+        };
+        let at = result.candidates.iter().position(|c| *c == last);
+        if let Some(i) = at.filter(|&i| kanji(&last) && top - result.scores[i] <= within) {
+            put_first(result, i);
+            return;
+        }
+    }
     let used = (1..n)
         .filter(|&i| top - result.scores[i] <= USED_WITHIN)
         .find(|&i| {
@@ -943,13 +957,17 @@ pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
                     .iter()
                     .all(|w| words::both_in_kanji(w) && is_used_more(w, history) == Some(true))
         });
-    let Some(i) = used else {
-        return;
-    };
+    if let Some(i) = used {
+        put_first(result, i);
+    }
+}
+
+fn put_first(result: &mut EngineResult, i: usize) {
+    let top = result.scores[0];
     result.candidates[..=i].rotate_right(1);
     result.scores[..=i].rotate_right(1);
     result.scores[0] = result.scores[0].max(top);
-    if result.reading_pos.len() == n {
+    if result.reading_pos.len() == result.candidates.len() {
         result.reading_pos[..=i].rotate_right(1);
     }
 }
@@ -1556,6 +1574,31 @@ mod tests {
             h.record(reading, &surface, "").unwrap();
         }
         assert_eq!(first(&mut h, "けんしゅうできる", &both), "検収できる");
+    }
+
+    #[test]
+    fn a_phrase_comes_as_it_was_committed_last_when_the_engine_nearly_agrees() {
+        let first = |commits: &[(&str, &str)], tag: &str, reading: &str, list: &[(&str, f32)]| {
+            let (_t, mut h) = history(tag, commits);
+            let mut r = result(reading, list);
+            most_used_first(&mut r, &mut h);
+            r.candidates[0].clone()
+        };
+        let once = [("たいせつな", "大切な")];
+        let often = [("たいせつな", "大切な"), ("たいせつな", "大切な")];
+        let near = [("たいせつな", -1.0), ("大切な", -3.0)];
+        assert_eq!(first(&once, "last-1", "たいせつな", &near), "大切な");
+        let farther = [("たいせつな", -1.0), ("大切な", -5.0)];
+        assert_eq!(first(&once, "last-2", "たいせつな", &farther), "たいせつな");
+        assert_eq!(first(&often, "last-3", "たいせつな", &farther), "大切な");
+        let far = [("たいせつな", -1.0), ("大切な", -8.0)];
+        assert_eq!(first(&often, "last-4", "たいせつな", &far), "たいせつな");
+        let broken = [("これはね", "これ派ね"), ("これはね", "これ派ね")];
+        let list = [("これはね", -1.0), ("コレはね", -2.0)];
+        assert_eq!(first(&broken, "last-5", "これはね", &list), "これはね");
+        let changed = [("そうさで", "捜査で"), ("そうさで", "操作で")];
+        let list = [("捜査で", -1.0), ("操作で", -2.0)];
+        assert_eq!(first(&changed, "last-6", "そうさで", &list), "操作で");
     }
 
     #[test]

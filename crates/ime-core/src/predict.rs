@@ -399,6 +399,20 @@ impl Predictor {
         uses
     }
 
+    pub fn last_of(&mut self, reading: &str) -> Option<(String, bool)> {
+        self.sync();
+        let commits: Vec<(&String, &Stat)> = self
+            .stats
+            .iter()
+            .filter(|((r, _), _)| r == reading)
+            .map(|((_, s), stat)| (s, stat))
+            .collect();
+        let (surface, stat) = commits.iter().max_by_key(|(_, stat)| stat.last)?;
+        let all: u32 = commits.iter().map(|(_, stat)| stat.count).sum();
+        let often = stat.count >= 2 && 2 * stat.count > all;
+        Some((surface.to_string(), often))
+    }
+
     pub fn reading_of(&mut self, surface: &str) -> Option<String> {
         self.sync();
         self.stats
