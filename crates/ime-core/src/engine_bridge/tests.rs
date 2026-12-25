@@ -2135,7 +2135,13 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
         "関わる\tかかわる\t8.0\tverb\n子\tね\t9.0\tnoun\nね\tね\t3.0\tpart\n\
          この\tこの\t3.0\tadnom\n旨\tむね\t5.0\tnoun\n好む\tこのむ\t12.0\tverb\n\
          ドル\tどる\t6.0\tnoun\n化\tか\t3.0\tsuff\n取る\tどる\t14.0\tverb\nか\tか\t3.0\tpart\n\
-         引く\tひく\t7.0\tverb\n低\tひく\t14.0\tadj\n下\tか\t9.0\tnoun\n",
+         引く\tひく\t7.0\tverb\n低\tひく\t14.0\tadj\n下\tか\t9.0\tnoun\n\
+         伝票\tでんぴょう\t9.0\tnoun\n屋根\tやね\t8.0\tnoun\nやね\tやね\t9.2\taux\n\
+         瓦屋根\tかわらやね\t9.0\tnoun\n瓦\tかわら\t9.0\tnoun\n\
+         対応\tたいおう\t7.0\tnoun\n歯科\tしか\t8.0\tnoun\nしか\tしか\t7.5\tpart\n\
+         小児歯科\tしょうにしか\t9.0\tnoun\n小児\tしょうに\t9.0\tnoun\n\
+         研究家\tけんきゅうか\t11.0\tnoun\nな\tな\t5.0\taux\n\
+         研究\tけんきゅう\t7.0\tnoun\nかな\tかな\t7.0\tpart\n",
     );
     for (reading, top, other, first) in [
         ("かかわるね", "関わる子", "関わるね", "関わるね"),
@@ -2144,6 +2150,11 @@ fn a_verb_and_its_ending_go_before_a_noun_that_costs_as_much() {
         ("どるか", "ドル化", "取るか", "ドル化"),
         ("ひくか", "低下", "引くか", "引くか"),
         ("ひくか？", "低下？", "引くか？", "引くか？"),
+        ("でんぴょうやね", "伝票屋根", "伝票やね", "伝票やね"),
+        ("かわらやね", "瓦屋根", "瓦やね", "瓦屋根"),
+        ("たいおうしか", "対応歯科", "対応しか", "対応しか"),
+        ("しょうにしか", "小児歯科", "小児しか", "小児歯科"),
+        ("けんきゅうかな", "研究家な", "研究かな", "研究かな"),
     ] {
         for order in [Order::Quick, Order::Whole] {
             for (mend, first) in [(Mend::AsTyped, first), (Mend::Never, top)] {
