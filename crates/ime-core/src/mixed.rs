@@ -784,7 +784,9 @@ impl MixedModel {
                 .find(|&i| !chars[i].is_ascii_alphanumeric() && !".-_".contains(chars[i]))
                 .unwrap_or(chars.len());
             let word: String = chars[start..end].iter().collect();
-            let alone = self.segment_once(&word, None, fin || end < chars.len(), lexicon);
+            let done = fin || end < chars.len();
+            let alone = self.segment_once(&word, None, done, lexicon);
+            let alone = self.words_shown_whole(&word, None, done, lexicon, alone);
             if alone.first().is_some_and(|s| {
                 s.lang == Lang::En && s.start == 0 && s.end >= SHORTEST_AFTER_A_SIGN
             }) {
@@ -813,7 +815,7 @@ impl MixedModel {
             if !(fin && s.end == chars.len() || chars.get(s.end) == Some(&' ')) {
                 continue;
             }
-            let words = self.words_taken_apart(&chars[s.start..s.end], lexicon);
+            let words = self.words_taken_apart(&chars[..s.end], s.start, lexicon);
             if words.is_empty() {
                 continue;
             }
@@ -828,7 +830,13 @@ impl MixedModel {
         protect_ranges(&whole, spans)
     }
 
-    fn words_taken_apart(&self, run: &[char], lexicon: Option<&Lexicon>) -> Vec<usize> {
+    fn words_taken_apart(
+        &self,
+        upto: &[char],
+        from: usize,
+        lexicon: Option<&Lexicon>,
+    ) -> Vec<usize> {
+        let run = &upto[from..];
         let mut found = Vec::new();
         let mut kana = String::new();
         let mut stray = false;
@@ -846,7 +854,20 @@ impl MixedModel {
                 continue;
             }
             let seen = self.tables.word(&word).map_or(0, |(ja, en)| ja + en);
-            if seen >= SHOWN_WORD_SEEN && (stray || lexicon.is_some_and(|l| !l.has_word(&kana))) {
+            let known =
+                seen >= SHOWN_WORD_SEEN && (stray || lexicon.is_some_and(|l| !l.has_word(&kana)));
+            let first = &upto[..from + u.start];
+            let alone = stray
+                && word.len() <= LONGEST_SHOWN_ALONE
+                && (first.last().is_none_or(|c| *c == ' ') || opens_a_word(first))
+                && !PARTICLES_AFTER_A_LETTER
+                    .iter()
+                    .chain(ENDINGS_AFTER_A_WORD)
+                    .any(|p| {
+                        word.strip_suffix(p)
+                            .is_some_and(|rest| rest.len() >= SHOWN_WORD)
+                    });
+            if known || alone {
                 found.push(u.start);
             }
         }
@@ -4511,6 +4532,8 @@ fn starts_with_particle(chars: &[char], span: Span) -> bool {
 }
 
 const SHOWN_WORD: usize = 3;
+const LONGEST_SHOWN_ALONE: usize = 5;
+const ENDINGS_AFTER_A_WORD: &[&str] = &["na", "ne", "yo"];
 
 const SHOWN_WORD_SEEN: u32 = 20;
 
@@ -6813,6 +6836,30 @@ pub(crate) mod tests {
             ("Di", "Di"),
         ] {
             assert_eq!(cased(&m, typed, None).to_lowercase(), read.to_lowercase());
+        }
+    }
+
+    #[test]
+    fn a_short_word_shown_in_letters_is_not_committed_as_kana_with_a_letter_left_over() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let shown = |typed: &str, fin: bool| {
+            let (chars, spans) = m.cased_with(typed, None, fin, Casing::default(), None);
+            let (text, pending) = render_parts(&chars, &spans, fin, &HashMap::new());
+            (text + &pending).to_ascii_lowercase()
+        };
+        for word in ["venv", "kegg", "runx", "tba", "vre"] {
+            assert_eq!(shown(word, false), word);
+            assert_eq!(shown(word, true), word);
+            assert_eq!(shown(&format!("({word}"), true), format!("（{word}"));
+        }
+        for (typed, read) in [
+            ("kyou", "きょう"),
+            ("tabeta", "たべた"),
+            ("komattx", "こまっtx"),
+            ("bagna", "ばgな"),
+        ] {
+            assert_eq!(shown(typed, true), read);
         }
     }
 
