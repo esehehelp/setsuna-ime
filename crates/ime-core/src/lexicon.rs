@@ -300,6 +300,7 @@ const PREFIX: usize = 12;
 const KNOWN_WORD: f32 = 14.0;
 const COUNTERS_AMONG: usize = 12;
 const KNOWN_WORD_KANA: usize = 3;
+const KNOWN_WORD_ALONE_KANA: usize = 2;
 const AFTER_A_KNOWN_WORD: &[&str] = &[
     "が", "を", "は", "に", "で", "と", "も", "の", "へ", "か", "ね", "よ", "から", "まで", "けど",
     "ので", "のは", "なら", "とき",
@@ -985,8 +986,12 @@ impl Lexicon {
             }
         });
         ends.into_iter().any(|len| {
-            reading[..len].chars().count() >= KNOWN_WORD_KANA
-                && (len == reading.len() || AFTER_A_KNOWN_WORD.contains(&&reading[len..]))
+            let kana = reading[..len].chars().count();
+            if len == reading.len() {
+                kana >= KNOWN_WORD_ALONE_KANA
+            } else {
+                kana >= KNOWN_WORD_KANA && AFTER_A_KNOWN_WORD.contains(&&reading[len..])
+            }
         })
     }
 

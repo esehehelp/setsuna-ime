@@ -7233,6 +7233,7 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
 
     let lexicon = crate::lexicon::Lexicon::from_table(
         "出会う\tであう\t11.3\tverb\nマスタ\tますた\t12.0\tnoun\n珍\tまれな\t18.0\tnoun\n\
+         鮎\tあゆ\t12.0\tnoun\nある\tある\t4.0\tverb\n彩\tあゃ\t18.0\tpropn\n\
          です\tです\t2.0\taux\nました\tました\t2.0\taux\nが\tが\t2.0\tpart\nう\tう\t2.0\taux\n",
     );
     for (typed, fixed, slip) in [
@@ -7243,6 +7244,9 @@ fn a_reading_as_natural_as_its_correction_stays_as_typed() {
         ("ますたが", "ましたが", false),
         ("ますたう", "ました", true),
         ("まれな", "です", true),
+        ("あゆ", "ある", false),
+        ("あゃ", "ある", true),
+        ("あゆう", "ある", true),
     ] {
         let result = result(typed, fixed, &[(fixed, -0.1), (typed, -0.2)]);
         assert_eq!(
