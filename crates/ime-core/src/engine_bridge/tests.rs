@@ -816,6 +816,31 @@ fn mixed_bridge() -> (EngineBridge, MockClient) {
 }
 
 #[test]
+fn a_sign_beside_a_digit_has_the_width_the_list_gives_it_while_typed() {
+    for (typed, shown) in [
+        ("+", "＋"),
+        ("+3", "+3"),
+        ("+30", "+30"),
+        ("3+", "3+"),
+        ("-3", "-3"),
+        ("3%", "3％"),
+        ("$3", "$3"),
+        ("1:3", "1:3"),
+        ("3<5", "3<5"),
+        ("\\3", "¥3"),
+        ("\\30", "¥30"),
+        ("3>5", "3>5"),
+    ] {
+        let (mut bridge, _mock) = mixed_bridge();
+        bridge.cfg.symbol_width = crate::config::SymbolWidth::Auto;
+        type_str(&mut bridge, typed);
+        assert_eq!(bridge.live_preedit(), shown, "{typed}");
+        let committed = commits(&bridge.handle_enter().actions);
+        assert_eq!(committed, vec![shown], "{typed}");
+    }
+}
+
+#[test]
 fn mixed_shift_letters_type_into_the_composition() {
     let (mut bridge, _mock) = mixed_bridge();
     for c in "GitHub".chars() {

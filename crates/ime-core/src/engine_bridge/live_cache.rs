@@ -194,6 +194,17 @@ impl EngineBridge {
         if self.composing.is_ascii_mode() || !matches!(self.input_mode, Hiragana | Katakana) {
             return text;
         }
+        let digit = |c: char| crate::postprocess::to_half(c).is_ascii_digit();
+        let number = text.contains(digit) && text.chars().all(|c| digit(c) || !c.is_alphanumeric());
+        let text = if number {
+            let (width, context) = (self.cfg.symbol_width, &self.ctx.context);
+            let plain = unicode_normalization::UnicodeNormalization::nfkc(text.as_str());
+            crate::postprocess::apply(&text, vec![plain.collect()], width, context, false)
+                .pop()
+                .unwrap_or(text)
+        } else {
+            text
+        };
         self.cfg.char_rules.with_marks(text)
     }
 

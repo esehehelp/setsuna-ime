@@ -374,6 +374,7 @@ const FILES: &[&str] = &[
     "gif", "svg", "webp", "bmp", "zip", "mp3", "mp4", "mov", "wav", "html", "htm", "css", "js",
     "json", "xml", "yml", "yaml", "toml", "log", "lnk", "exe", "dll", "psd",
 ];
+const BEFORE_AN_ENDING: &[&str] = &["wo", "ha", "ga", "no", "ni", "to", "mo"];
 const DOT_FILES: &[&str] = &[
     "env",
     "gitignore",
@@ -3764,19 +3765,27 @@ fn dot_file(chars: &[char], dot: usize) -> Option<usize> {
     {
         return None;
     }
+    if starts_in(&chars[dot + 1..], "NET") {
+        return Some(dot + 4);
+    }
     let run = (dot + 1..chars.len())
         .find(|&i| !chars[i].is_ascii_lowercase())
         .unwrap_or(chars.len());
-    DOT_FILES
-        .iter()
-        .filter(|name| {
-            let end = dot + 1 + name.len();
-            end <= run
-                && name.chars().eq(chars[dot + 1..end].iter().copied())
-                && leftover(&chars[end..run], run < chars.len()).is_none()
-        })
-        .map(|name| dot + 1 + name.len())
-        .max()
+    let named = |name: &&&str| {
+        let end = dot + 1 + name.len();
+        end <= run
+            && starts_in(&chars[dot + 1..end], name)
+            && leftover(&chars[end..run], run < chars.len()).is_none()
+    };
+    let opens = dot == 0
+        || chars[dot - 1] == ' '
+        || BEFORE_AN_ENDING.iter().any(|p| ends_in(&chars[..dot], p));
+    let endings = FILES.iter().chain(DOMAINS).filter(|name| {
+        let next = chars.get(dot + 1 + name.len());
+        opens && next.is_none_or(|c| !"aiueoy".contains(*c))
+    });
+    let names = DOT_FILES.iter().chain(endings).filter(named);
+    names.map(|name| dot + 1 + name.len()).max()
 }
 
 fn said_ok(run: &[char], done: bool) -> Option<(usize, usize)> {
@@ -5192,6 +5201,14 @@ pub(crate) mod tests {
             (".gitignoreni", ".gitignoreに"),
             (".tugini", "。つぎに"),
             (".enwo", "。えんを"),
+            (".NET", ".NET"),
+            (".NETno", ".NETの"),
+            (".txt", ".txt"),
+            (".txtno", ".txtの"),
+            ("kono.jsonwo", "この.jsonを"),
+            (".comno", ".comの"),
+            (".gifuno", "。ぎふの"),
+            (".kore", "。これ"),
             ("a", "あ"),
         ] {
             for fin in [true, false] {

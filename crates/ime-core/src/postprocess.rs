@@ -1541,6 +1541,7 @@ pub(crate) fn usually_full(c: char, beside: usize) -> bool {
             })
             .collect()
     });
+    let c = if c == '<' && beside > 0 { '>' } else { c };
     table.get(&c).is_some_and(|p| p[beside.min(2)] > 50)
 }
 
