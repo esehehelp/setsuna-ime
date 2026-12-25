@@ -5787,6 +5787,26 @@ fn keys_typed_one_after_the_other_are_all_kept() {
 }
 
 #[test]
+fn a_mark_that_comes_as_a_mark_is_one_of_two_keys_too() {
+    for (before, marks, want) in [
+        ("souda", &["。", "、"][..], "そうだ。"),
+        ("soudam", &["、"], "そうだ、"),
+    ] {
+        let (mut bridge, _) = voicing_bridge();
+        type_at(&mut bridge, &[(before, 90)]);
+        let mut at = (u32::MAX - 500).wrapping_add(90 * before.len() as u32);
+        if marks.len() == 2 {
+            at = at.wrapping_add(90);
+        }
+        for mark in marks {
+            bridge.key_came_at(at);
+            bridge.handle_punctuation(mark);
+        }
+        assert_eq!(bridge.composing.full_reading(), want);
+    }
+}
+
+#[test]
 fn a_pair_that_reads_well_either_way_is_kept() {
     let (mut bridge, _) = voicing_bridge();
     type_at(

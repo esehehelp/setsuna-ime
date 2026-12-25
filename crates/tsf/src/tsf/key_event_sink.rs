@@ -206,6 +206,14 @@ impl SetsunaTextService_Impl {
         let cleared = self.inner.borrow_mut().engine.cancel_translate();
         let mut outcome = {
             let mut inner = self.inner.borrow_mut();
+            let types = match &kind {
+                KeyKind::Char(c) => !c.is_ascii_uppercase(),
+                KeyKind::Comma | KeyKind::Period | KeyKind::Punctuation(_) => true,
+                _ => false,
+            };
+            if types {
+                inner.engine.key_came_at(unsafe { GetMessageTime() } as u32);
+            }
             match kind {
                 KeyKind::Char(c) if c.is_ascii_uppercase() => {
                     // Shift+letter: enter (or extend) the temporary
@@ -214,10 +222,7 @@ impl SetsunaTextService_Impl {
                     // modifier was held at the time of the keypress.
                     inner.engine.handle_shifted_alpha(c)
                 }
-                KeyKind::Char(c) => {
-                    inner.engine.key_came_at(unsafe { GetMessageTime() } as u32);
-                    inner.engine.handle_char(c)
-                }
+                KeyKind::Char(c) => inner.engine.handle_char(c),
                 KeyKind::Backspace => inner.engine.handle_backspace(),
                 KeyKind::Enter => inner.engine.handle_enter(),
                 KeyKind::Escape => inner.engine.handle_escape(),

@@ -79,8 +79,22 @@ impl EngineBridge {
     }
 
     pub fn handle_char(&mut self, c: char) -> KeyOutcome {
+        self.press(c, |bridge| bridge.take_char(c))
+    }
+
+    pub fn handle_punctuation(&mut self, kana: &str) -> KeyOutcome {
+        let key = match kana {
+            "、" | "，" => ',',
+            "。" | "．" => '.',
+            "・" | "／" => '/',
+            _ => kana.chars().next().unwrap_or(' '),
+        };
+        self.press(key, |bridge| bridge.take_punctuation(kana))
+    }
+
+    fn press(&mut self, c: char, take: impl FnOnce(&mut Self) -> KeyOutcome) -> KeyOutcome {
         let Some(at) = self.presses.came.take() else {
-            return self.take_char(c);
+            return take(self);
         };
         let typing = self.cfg.typo_correction
             && matches!(self.phase, Phase::Composing { .. })
@@ -115,11 +129,11 @@ impl EngineBridge {
             }
             Extra::Either | Extra::Neither => {}
         }
-        let out = self.take_char(c);
+        let out = take(self);
         let len = self.composing.raw_len();
         if extra == Extra::Either {
-            self.presses.pair = Some(Pair {
-                first: len - 2,
+            self.presses.pair = len.checked_sub(2).map(|first| Pair {
+                first,
                 len,
                 keys: 0,
             });

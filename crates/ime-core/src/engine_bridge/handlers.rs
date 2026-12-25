@@ -1782,7 +1782,7 @@ impl EngineBridge {
         }
     }
 
-    pub fn handle_punctuation(&mut self, kana: &str) -> KeyOutcome {
+    pub(super) fn take_punctuation(&mut self, kana: &str) -> KeyOutcome {
         // `/command`, `$skill`, `@file` at a line's start or after a space:
         // to the app as typed, its name too
         let ascii = |c: char| match c {
