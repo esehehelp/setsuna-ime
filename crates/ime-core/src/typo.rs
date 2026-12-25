@@ -31,6 +31,11 @@ const WORD_SHORTEST: usize = 3;
 const WORD_COST: f32 = 17.0;
 const SPELT_BETTER: f32 = 1.0;
 const VOICING_PLAIN: f64 = 9.5;
+const VOWELS: [char; 5] = ['あ', 'い', 'う', 'え', 'お'];
+const AFTER_N: [char; 5] = ['な', 'に', 'ぬ', 'ね', 'の'];
+const N_WORD_COST: f32 = 14.2;
+const N_WORD_BETTER: f32 = 3.0;
+const N_READS_BETTER: f32 = 4.0;
 /// Short of `VOICING_FIX`, the reading with them swapped is converted too,
 /// its candidates after the first (気づく for きずく, 横綱 for よこずな).
 pub const VOICING_OFFER: f64 = 0.5;
@@ -346,6 +351,82 @@ pub fn voicing_with(
     changed.then(|| chars.into_iter().collect())
 }
 
+fn has_an_n_too_few(typed: &str) -> bool {
+    let typed: Vec<char> = typed.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let short = |i: usize| {
+        typed[i..].starts_with(&['n', 'n'])
+            && typed.get(i + 2).is_some_and(|c| "aiueo".contains(*c))
+            && (i == 0 || typed[i - 1] != 'n')
+    };
+    typed.iter().all(char::is_ascii)
+        && !typed.contains(&'\'')
+        && !typed.windows(2).any(|w| w == ['x', 'n'])
+        && (0..typed.len()).any(short)
+}
+
+fn word_across(lexicon: &Lexicon, chars: &[char], at: usize) -> f32 {
+    let mut best = f32::INFINITY;
+    for start in at.saturating_sub(WORD_BEFORE + 2)..at {
+        let part: String = chars[start..chars.len().min(start + WORD_LONGEST)]
+            .iter()
+            .collect();
+        lexicon.reading_prefixes(&part, |bytes, _, entry| {
+            let len = part[..bytes].chars().count();
+            let goes_on = start + len > at + 1;
+            let ends = start + len == at + 1 && (chars[at] == 'な' || VOWELS.contains(&chars[at]));
+            if len >= WORD_SHORTEST && (goes_on || ends) {
+                best = best.min(entry.cost);
+            }
+        });
+    }
+    best
+}
+
+pub fn with_the_n_left_out(
+    typed: &str,
+    kana: &str,
+    lm: &MixedModel,
+    lexicon: &Lexicon,
+) -> Option<String> {
+    if crate::romaji_table::active().is_some() || !has_an_n_too_few(typed) {
+        return None;
+    }
+    let mut chars: Vec<char> = kana.chars().collect();
+    let mut found = false;
+    for at in 1..chars.len() {
+        let Some(k) = VOWELS.iter().position(|v| *v == chars[at]) else {
+            continue;
+        };
+        if chars[at - 1] != 'ん' {
+            continue;
+        }
+        let mut meant = chars.clone();
+        meant[at] = AFTER_N[k];
+        let word = word_across(lexicon, &meant, at);
+        if word > N_WORD_COST || word_across(lexicon, &chars, at) < word + N_WORD_BETTER {
+            continue;
+        }
+        let near = |chars: &[char]| -> String {
+            let end = chars.len().min(at + WORD_BEFORE + 2);
+            chars[at.saturating_sub(WORD_BEFORE + 1)..end]
+                .iter()
+                .collect()
+        };
+        let cost = |text: &str| lexicon.convert(text, 1).first().map(|c| c.1);
+        let (as_typed, as_meant) = (near(&chars), near(&meant));
+        let reads_better = match (cost(&as_typed), cost(&as_meant)) {
+            (Some(typed), Some(meant)) => typed - meant >= N_READS_BETTER,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if reads_better && lm.kana_cost(&as_typed) >= lm.kana_cost(&as_meant) {
+            chars = meant;
+            found = true;
+        }
+    }
+    found.then(|| chars.into_iter().collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +434,39 @@ mod tests {
     fn lm() -> crate::mixed::MixedModel {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
         crate::mixed::MixedModel::load(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_word_typed_with_one_n_too_few_is_that_word() {
+        let m = lm();
+        let lexicon = Lexicon::from_table(
+            "女\tおんな\t9.0\tnoun\n子\tこ\t7.0\tnoun\nの\tの\t2.0\tpart\n\
+             筋肉\tきんにく\t9.3\tnoun\n今日は\tこんにちは\t11.6\tnoun\n懇意\tこんい\t14.9\tnoun\n\
+             範囲\tはんい\t8.0\tnoun\n原因\tげんいん\t8.0\tnoun\n犯人\tはんにん\t12.0\tnoun\n\
+             班員\tはんいん\t9.3\tnoun\n電源\tでんげん\t9.0\tnoun\nオフ\tおふ\t9.0\tnoun\n\
+             単位\tたんい\t9.0\tnoun\nに\tに\t2.0\tpart\nな\tな\t2.0\tpart\n",
+        );
+        let put = |typed: &str, kana: &str| with_the_n_left_out(typed, kana, &m, &lexicon);
+        for (typed, kana, meant) in [
+            ("onna", "おんあ", "おんな"),
+            ("onnanoko", "おんあのこ", "おんなのこ"),
+            ("kinniku", "きんいく", "きんにく"),
+            ("konnichiha", "こんいちは", "こんにちは"),
+        ] {
+            assert_eq!(put(typed, kana).as_deref(), Some(meant), "{typed}");
+        }
+        for (typed, kana) in [
+            ("on'na", "おんあ"),
+            ("onnna", "おんな"),
+            ("hanni", "はんい"),
+            ("gennin", "げんいん"),
+            ("hanninn", "はんいん"),
+            ("tanni", "たんい"),
+            ("dengennohu", "でんげんおふ"),
+            ("dengenno", "でんげんお"),
+        ] {
+            assert_eq!(put(typed, kana), None, "{typed}");
+        }
     }
 
     #[test]

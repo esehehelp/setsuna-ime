@@ -606,6 +606,7 @@ impl ComposingText {
     pub fn voicing_alt(&self) -> Option<String> {
         let mixed = self.mixed.as_ref().filter(|_| self.voicing)?;
         let typed = self.convert_as_typed(&self.raw, true).text;
+        let typed = self.with_the_n_left_out(&self.raw, typed);
         let voiced = self.voiced(typed.clone());
         if voiced != typed {
             // not where all of it is sure (つずく: no word)
@@ -707,7 +708,16 @@ impl ComposingText {
             end: chars.len(),
         }];
         let (text, pending) = crate::mixed::render_parts(&chars, &all, true, &mixed.symbols);
-        self.voiced(text) + &pending
+        self.voiced(self.with_the_n_left_out(source, text)) + &pending
+    }
+
+    fn with_the_n_left_out(&self, typed: &str, text: String) -> String {
+        let mixed = self.mixed.as_ref().filter(|_| self.voicing);
+        let lexicon = self.lexicon.as_ref().and_then(|l| l.get());
+        mixed
+            .zip(lexicon)
+            .and_then(|(m, l)| crate::typo::with_the_n_left_out(typed, &text, &m.model, l))
+            .unwrap_or(text)
     }
 
     /// Whether the whole input is one word the mixed model has seen as
@@ -1391,7 +1401,7 @@ impl ComposingText {
     /// and づ as the kana model reads them (`voicing`).
     fn convert(&self, raw: &str, flush_final_n: bool) -> Converted {
         let mut converted = self.convert_as_typed(raw, flush_final_n);
-        converted.text = self.voiced(converted.text);
+        converted.text = self.voiced(self.with_the_n_left_out(raw, converted.text));
         converted
     }
 
