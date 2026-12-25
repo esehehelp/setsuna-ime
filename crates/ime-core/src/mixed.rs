@@ -314,6 +314,9 @@ const KNOWN_WORD: u64 = 300;
 const KNOWN_WORD_OF_FOUR: u64 = 100;
 const KNOWN_LONG_WORD: u64 = 40;
 const KNOWN_WORD_GAIN: f64 = 3.0;
+const LISTED_NAME: u64 = 1000;
+const NO_KANA_LETTERS: u64 = 50;
+const NO_KANA_WORD: u64 = 4;
 const STRAY_LETTER: f64 = 20.0;
 const DOUBLED_D: f64 = 10.0;
 const FAR_RARER: u64 = 500;
@@ -540,6 +543,8 @@ const PARTICLES: &[&str] = &[
     "ga", "wo", "de", "no", "ni", "ha", "to", "mo", "he", "kara", "yori", "raga", "rawo", "rade",
     "rano", "rani", "raha", "rato", "ramo",
 ];
+
+const PARTICLES_AFTER_A_KNOWN_WORD: &[&str] = &["ka", "da", "tte", "made"];
 
 const PARTICLES_AFTER_A_LETTER: &[&str] = &[
     "ga", "wo", "de", "no", "ni", "ha", "to", "mo", "he", "ka", "da", "ya", "kara", "yori", "made",
@@ -826,6 +831,7 @@ impl MixedModel {
                 let spans = self.letter_and_a_word(lexicon, typed, spans);
                 let spans = self.japanese_in_romaji(lexicon, typed, before, fin, spans);
                 let spans = self.known_word_and_a_particle(lexicon, typed, fin, spans);
+                let spans = self.name_cut_by_a_word(typed, spans);
                 let spans = self.word_before_a_sign(lexicon, typed, spans);
                 self.file_names(lexicon, typed, spans)
             }
@@ -1098,6 +1104,42 @@ impl MixedModel {
         spans
     }
 
+    fn is_a_listed_name(&self, word: &[char]) -> bool {
+        let word: String = word.iter().collect();
+        word.len() >= WORD_BEGUN
+            && (self.names.contains_key(&word) || self.romaji_names.contains_key(&word))
+    }
+
+    fn name_cut_by_a_word(&self, typed: &str, spans: Vec<Span>) -> Vec<Span> {
+        let chars: Vec<char> = typed.chars().collect();
+        let mut whole = Vec::new();
+        for s in spans.iter().filter(|s| s.lang == Lang::En) {
+            let opens = s.start == 0 || !chars[s.start - 1].is_ascii_alphanumeric();
+            if !opens || s.end - s.start < 2 {
+                continue;
+            }
+            let end = (s.start..chars.len())
+                .find(|&i| !chars[i].is_ascii_lowercase())
+                .unwrap_or(chars.len());
+            let name = (s.end + 1..=end.min(s.start + KNOWN_WORD_MAX))
+                .rev()
+                .filter(|&to| {
+                    let rest: String = chars[to..end].iter().collect();
+                    rest.is_empty()
+                        || PARTICLES
+                            .iter()
+                            .chain(PARTICLES_AFTER_A_KNOWN_WORD)
+                            .any(|p| rest.starts_with(p))
+                })
+                .find(|&to| {
+                    let word: String = chars[s.start..to].iter().collect();
+                    word.len() > WORD_BEGUN && self.romaji_names.contains_key(&word)
+                });
+            whole.extend(name.map(|to| (s.start, to)));
+        }
+        protect_ranges(&whole, spans)
+    }
+
     fn kana_before_capitals(&self, lexicon: &Lexicon, typed: &str, spans: Vec<Span>) -> Vec<Span> {
         if !typed.contains(|c: char| c.is_ascii_uppercase()) {
             return spans;
@@ -1314,6 +1356,14 @@ impl MixedModel {
             .iter()
             .find(|s| s.start < at && s.end > at)
             .map_or(at, |s| s.start.max(run));
+        let goes_on = std::cell::OnceCell::new();
+        let goes_on = || {
+            *goes_on.get_or_init(|| {
+                let typed: String = chars[at..end].iter().collect();
+                let (ja, en) = self.tables.prefix_counts(&typed);
+                ja + en
+            })
+        };
         let left = std::cell::OnceCell::new();
         let left = || {
             *left.get_or_init(|| {
@@ -1325,10 +1375,22 @@ impl MixedModel {
         let mut best: Option<(f64, usize, usize)> = None;
         for word in at + 2..end.min(at + KNOWN_WORD_MAX) {
             let rest: String = chars[word..end].iter().collect();
-            let Some(particle) = PARTICLES.iter().find(|p| rest.starts_with(*p)) else {
+            let usual = PARTICLES.iter().find(|p| rest.starts_with(*p));
+            let more = || {
+                PARTICLES_AFTER_A_KNOWN_WORD
+                    .iter()
+                    .find(|p| at == run && rest.starts_with(*p))
+            };
+            let Some(particle) = usual.or_else(more) else {
                 continue;
             };
-            let times = seen(at, word);
+            let times = match self.is_a_listed_name(&chars[at..word]) {
+                true => seen(at, word).max(LISTED_NAME),
+                false => seen(at, word),
+            };
+            if usual.is_none() && !done && goes_on() * FAR_RARER > times {
+                continue;
+            }
             let least = match word - at {
                 2 if at > 0 && chars[at - 1].is_ascii_lowercase() => KNOWN_LETTERS_INSIDE,
                 2 => KNOWN_LETTERS,
@@ -1336,7 +1398,14 @@ impl MixedModel {
                 4 => KNOWN_WORD_OF_FOUR,
                 _ => KNOWN_LONG_WORD,
             };
-            if times < least || whole_kana(&chars[at..word]).is_some_and(|kana| !small(&kana)) {
+            let kana = whole_kana(&chars[at..word]);
+            let no_kana = at == 0 && done && kana.is_none();
+            let least = match word - at {
+                3 if no_kana => NO_KANA_LETTERS,
+                4.. if no_kana => NO_KANA_WORD,
+                _ => least,
+            };
+            if times < least || kana.is_some_and(|kana| !small(&kana)) {
                 continue;
             }
             let to = spans
@@ -1955,7 +2024,17 @@ impl MixedModel {
                         }
                         let rest = &chars[b..span.end];
                         let read: String = kana[kb..].iter().take(2).collect();
+                        let goes_on = || {
+                            (1..=2).any(|n| {
+                                let longer: String = kana[ka..].iter().take(kb - ka + n).collect();
+                                lexicon.has_word(&longer)
+                            })
+                        };
                         let particle = PARTICLES.iter().any(|p| starts_in(rest, p))
+                            || PARTICLES_AFTER_A_KNOWN_WORD
+                                .iter()
+                                .any(|p| starts_in(rest, p))
+                                && !goes_on()
                             || b - a > WORD_BEGUN
                                 && (AFTER_NONSENSE.iter().any(|p| starts_in(rest, p))
                                     || matches!(rest.first(), Some(',' | '.'))
@@ -1964,11 +2043,7 @@ impl MixedModel {
                                                 .iter()
                                                 .chain(BEFORE_A_NOUN)
                                                 .any(before)))
-                                && !(1..=2).any(|n| {
-                                    let longer: String =
-                                        kana[ka..].iter().take(kb - ka + n).collect();
-                                    lexicon.has_word(&longer)
-                                });
+                                && !goes_on();
                         let dear = if particle && freq.is_some() {
                             DEAR_IN_KANA
                         } else {
@@ -5731,6 +5806,43 @@ pub(crate) mod tests {
             ("midino", "midiの"),
             ("andoroido", "あんどろいど"),
             ("heroku", "heroku"),
+        ] {
+            let spans = m.segment_with(typed, None, true, Some(&lexicon));
+            assert_eq!(render(typed, &spans, true), want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn a_known_word_ends_before_ka_da_tte_and_made() {
+        let mut m = model_with(
+            "ime\t602\t2\nrpa\t54\t0\ntoml\t4\t0\nata\t900\t10\n\
+             open\t9000\t9000\noll\t9000\t9000\nzig\t18\t0\n",
+        );
+        m.add_bundled_names();
+        let lexicon = Lexicon::from_table(
+            "か\tか\t4.0\tpart\nだ\tだ\t4.0\taux\nって\tって\t5.0\tpart\nまで\tまで\t5.0\tpart\n\
+             に\tに\t3.0\tpart\nで\tで\t3.0\tpart\nは\tは\t3.0\tpart\nも\tも\t3.0\tpart\n\
+             安宅\tあたか\t11.0\tname\n間\tあいだ\t8.0\tnoun\n甘\tあま\t9.0\tnoun\n\
+             目\tめ\t7.0\tnoun\n",
+        );
+        for (typed, want) in [
+            ("imeka", "imeか"),
+            ("imette", "imeって"),
+            ("rpaka", "rpaか"),
+            ("rpatte", "rpaって"),
+            ("rpamade", "rpaまで"),
+            ("tomlda", "tomlだ"),
+            ("ataka", "あたか"),
+            ("atoka", "あとか"),
+            ("openaida", "openaiだ"),
+            ("openaika", "openaiか"),
+            ("ollama", "ollama"),
+            ("ollamade", "ollamaで"),
+            ("ollamani", "ollamaに"),
+            ("ollamaha", "ollamaは"),
+            ("zigni", "zigに"),
+            ("nimde", "nimで"),
+            ("linodedeha", "linodeでは"),
         ] {
             let spans = m.segment_with(typed, None, true, Some(&lexicon));
             assert_eq!(render(typed, &spans, true), want, "{typed}");
