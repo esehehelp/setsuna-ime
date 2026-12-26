@@ -4376,6 +4376,47 @@ fn a_word_as_usual_in_hiragana_is_listed_in_it_too() {
 }
 
 #[test]
+fn far_fetched_conversions_of_a_phrase_are_not_listed() {
+    let table = "画像\tがぞう\t9.0\tnoun\n認識\tにんしき\t9.0\tnoun\n方式\tほうしき\t9.0\tnoun\n\
+                 報式\tほうしき\t20.5\tnoun\n方識\tほうしき\t17.0\tnoun\n\
+                 動く\tうごく\t9.0\tverb\nように\tように\t5.0\tnoun\n様に\tように\t16.5\tnoun\n\
+                 羊に\tように\t17.0\tpropn\n元\tもと\t9.0\tnoun\n種\tたね\t9.0\tnoun\n\
+                 元種\tもとたね\t15.0\tnoun\n本多根\tもとたね\t27.5\tpropn\n\
+                 検修院\tけんしゅういん\t24.0\tnoun\n研修\tけんしゅう\t7.0\tnoun\n\
+                 員\tいん\t6.0\tsuff\n";
+    let lexicon = crate::lexicon::Lexicon::from_table(table);
+    for (reading, top, other, listed) in [
+        (
+            "がぞうにんしきほうしき",
+            "画像認識方式",
+            "画像認識報式",
+            true,
+        ),
+        (
+            "がぞうにんしきほうしき",
+            "画像認識方式",
+            "画像認識方識",
+            true,
+        ),
+        ("うごくように", "動くように", "動く様に", true),
+        ("うごくように", "動くように", "動く羊に", false),
+        ("もとたね", "元種", "本多根", true),
+        ("けんしゅういん", "研修員", "検修院", true),
+    ] {
+        let mut r = EngineResult {
+            reading: reading.into(),
+            candidates: v(&[top]),
+            scores: vec![-0.1],
+            ..EngineResult::default()
+        };
+        super::order_candidates(Some(&lexicon), &mut r);
+        assert_eq!(r.candidates[0], top);
+        let has = r.candidates.contains(&other.to_string());
+        assert_eq!(has, listed, "{other}: {:?}", r.candidates);
+    }
+}
+
+#[test]
 fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list() {
     let table = "続投\tぞくとう\t15.0\tnoun\n続\tぞく\t13.3\tpref\n頭\tとう\t11.0\tnoun\n\
                  続騰\tぞくとう\t17.0\tnoun\n";

@@ -647,6 +647,7 @@ pub(super) fn order_candidates_with(
         let top = result.scores[0];
         let kanji = |c: &str| c.chars().any(crate::reading_align::is_kanji);
         let latin = |c: &str| c.chars().any(|c| c.is_ascii_alphabetic());
+        let shown: Option<String> = model_top.map(|t| result.candidates[t].nfkc().collect());
         let (conversions, over) = if mode != Order::Whole {
             (Vec::new(), 0.0)
         } else if !short {
@@ -654,7 +655,6 @@ pub(super) fn order_candidates_with(
             (found, crate::lexicon::ADDED_OVER)
         } else if r.chars().count() > crate::lexicon::ONE_WORD_READING && !latin(&r) {
             let mut found = lex.convert(&r, crate::lexicon::CONVERSIONS);
-            let shown: Option<String> = model_top.map(|t| result.candidates[t].nfkc().collect());
             found.retain(|(s, _)| {
                 kanji(s)
                     && !latin(s)
@@ -696,7 +696,17 @@ pub(super) fn order_candidates_with(
             for (surface, cost, placed) in lex.convert_words(&r, crate::lexicon::WORD_CONVERSIONS) {
                 let counted = after_a_number(lex, &surface, &r);
                 let more = counted.map_or(0.0, AfterANumber::costs_more);
-                if cost + more > cheapest + crate::lexicon::WORDS_OVER {
+                let above = cost + more - cheapest;
+                let usual = || {
+                    surface.chars().all(crate::reading_align::is_kanji)
+                        || lex.get(&surface).iter().any(|e| e.reading == r)
+                        || shown
+                            .as_ref()
+                            .is_some_and(|t| lex.spells_a_word_otherwise(t, &surface))
+                };
+                if above > crate::lexicon::WORDS_OVER
+                    || above > crate::lexicon::PHRASES_OVER && !of_one_word && !usual()
+                {
                     continue;
                 }
                 if let Some(i) = result

@@ -163,6 +163,7 @@ pub const WORD_READING: usize = 12;
 pub const ONE_WORD_READING: usize = 4;
 pub const WORD_CONVERSIONS: usize = 15;
 pub const WORDS_OVER: f32 = 13.0;
+pub const PHRASES_OVER: f32 = 10.0;
 
 /// A kana spelled as typed with no word of the lexicon over it.
 pub const KANA_COST: f32 = 9.0;
