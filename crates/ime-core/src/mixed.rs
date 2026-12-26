@@ -377,6 +377,9 @@ const NOUN_WITHIN: f32 = 1.5;
 const DOMAINS: &[&str] = &[
     "com", "org", "jp", "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp", "dev",
 ];
+const ENDS_OF_AN_ADDRESS: &[&str] = &[
+    "com", "org", "net", "jp", "dev", "ai", "io", "app", "edu", "gov", "info",
+];
 const FILES: &[&str] = &[
     "txt",
     "md",
@@ -791,7 +794,12 @@ impl MixedModel {
             let swallowed = spans
                 .iter()
                 .any(|s| s.lang == Lang::En && s.start == start && s.end >= end);
-            if !swallowed {
+            let of_an_address = || {
+                protected_ranges(&chars)
+                    .iter()
+                    .any(|&(a, b)| a <= start && end <= b)
+            };
+            if !swallowed || of_an_address() {
                 continue;
             }
             spans = protect_ranges(&[(start, cut), (cut, end)], spans);
@@ -1519,7 +1527,7 @@ impl MixedModel {
             }
             let to = spans
                 .iter()
-                .find(|s| s.lang == Lang::En && s.start > word)
+                .find(|s| s.lang == Lang::En && s.start >= word + particle.len())
                 .map_or(end, |s| s.start.min(end));
             let doubled = chars[word - 1] == 'd' && chars[word] == 'd';
             let mut now = 0.0;
@@ -3942,6 +3950,9 @@ fn address_ending(chars: &[char], from: usize, to: usize) -> Option<usize> {
             .chain(&["desu"])
             .any(|p| rest.starts_with(p))
             && !rest.contains(['/', '@', ':', '='])
+            && !rest
+                .rsplit_once('.')
+                .is_some_and(|(_, last)| ENDS_OF_AN_ADDRESS.contains(&last))
     };
     (from..to)
         .rev()
@@ -4103,6 +4114,9 @@ fn letter_before_a_digraph(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
 fn no_before_a_sequel(typed: &str, mut spans: Vec<Span>) -> Vec<Span> {
     let chars: Vec<char> = typed.chars().collect();
     for i in (1..spans.len()).rev() {
+        if i >= spans.len() {
+            continue;
+        }
         let (en, ja) = (spans[i - 1], spans[i]);
         let cut = ja.start;
         let sequel = en.lang == Lang::En
@@ -4413,10 +4427,24 @@ fn name_ending(chars: &[char], dot: usize, spans: &[Span]) -> Option<(usize, boo
     }
 }
 
+fn without_overlaps(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut sorted = ranges.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup_by(|next, last| {
+        let overlap = next.0 < last.1;
+        if overlap {
+            last.1 = last.1.max(next.1);
+        }
+        overlap
+    });
+    sorted
+}
+
 fn protect_ranges(ranges: &[(usize, usize)], spans: Vec<Span>) -> Vec<Span> {
     if ranges.is_empty() {
         return spans;
     }
+    let ranges = &without_overlaps(ranges);
     let mut out: Vec<Span> = Vec::new();
     for s in spans {
         // the parts of `s` outside every range
@@ -5732,6 +5760,7 @@ pub(crate) mod tests {
         for (typed, want) in [
             ("notsuzuki", "のつずき"),
             ("notsuzukiwo", "のつずきを"),
+            ("anotsuzuki", "あのつずき"),
             ("pagenotsuzuki", "pageのつずき"),
             ("NOTsuzuki", "NOTすずき"),
             ("petsuzuki", "petすずき"),
@@ -5740,6 +5769,44 @@ pub(crate) mod tests {
             let (chars, spans) = m.cased_with(typed, None, true, Casing::default(), None);
             let read = render_parts(&chars, &spans, true, &HashMap::new());
             assert_eq!(read.0 + &read.1, want, "{typed}");
+        }
+    }
+
+    #[test]
+    fn overlapping_and_cut_spans_neither_repeat_nor_break_what_is_typed() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("data/mixed");
+        let m = MixedModel::load(&dir).unwrap();
+        let lexicon = Lexicon::from_table("見る\tみる\t5.0\tverb\nから\tから\t3.0\tpart\n");
+        let casing = Casing {
+            sentences: false,
+            ..Casing::default()
+        };
+        for (typed, want) in [
+            ("X -=>", "X -=>"),
+            ("X -->", "X -->"),
+            ("foo -=>", "foo -=>"),
+            ("X -1e3", "X -1e3"),
+            ("foo -1e-3", "foo -1e-3"),
+            ("user@mail.common.ai", "user@mail.common.ai"),
+            ("Kaironara@example.com", "Kaironara@example.com"),
+            ("/home/Kaironara/a", "/home/Kaironara/a"),
+            ("example.comkara", "example.comから"),
+        ] {
+            let (chars, spans) = m.cased_with(typed, None, true, casing, Some(&lexicon));
+            let read = render_parts(&chars, &spans, true, &HashMap::new());
+            assert_eq!(read.0 + &read.1, want, "{typed}");
+        }
+        for word in ["pc", "css", "web", "server", "chrome", "google"] {
+            for more in ["m", "mi", "r", "ra", "s", "d", "p", "pc"] {
+                for fin in [false, true] {
+                    let typed = format!("{word}kara{more}");
+                    let (chars, spans) = m.cased_with(&typed, None, fin, casing, Some(&lexicon));
+                    let read: String = chars.iter().collect();
+                    assert!(read.eq_ignore_ascii_case(&typed), "{typed}: {read}");
+                    let cut = spans.windows(2).all(|w| w[0].end <= w[1].start);
+                    assert!(cut, "{typed}: {spans:?}");
+                }
+            }
         }
     }
 
