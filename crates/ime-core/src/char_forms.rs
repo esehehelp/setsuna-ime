@@ -402,8 +402,11 @@ pub fn annotation(candidate: &str) -> Option<&'static str> {
     let is_long = candidate.chars().nth(2).is_some();
     let mut chars = candidate.chars();
     let sign = chars.next().filter(|_| chars.next().is_none());
+    let spaced = candidate.ends_with([' ', '\u{3000}']);
     if let Some(name) = sign.and_then(sign_name) {
         Some(name)
+    } else if spaced && !candidate.trim().is_empty() {
+        Some("末尾に空白")
     } else if all(is_full_kata) {
         Some("[全] カタカナ")
     } else if all(is_half_kata) {
@@ -549,5 +552,9 @@ mod tests {
         let names: std::collections::HashSet<_> = dashes.iter().map(|d| annotation(d)).collect();
         assert_eq!(names.len(), dashes.len());
         assert_eq!(annotation(""), None);
+        assert_eq!(annotation("issue "), Some("末尾に空白"));
+        assert_eq!(annotation("これ消してok "), Some("末尾に空白"));
+        assert_eq!(annotation("A　"), Some("末尾に空白"));
+        assert_ne!(annotation(" "), Some("末尾に空白"));
     }
 }
