@@ -1589,25 +1589,24 @@ pub fn other_numerals_second(reading: &str, mut list: Vec<String>) -> Vec<String
     else {
         return list;
     };
-    let other = list
-        .iter()
-        .skip(1)
-        .position(|c| numbers_said(c).is_some_and(|(other, same)| other != form && same == said));
+    let said_so: Vec<char> = reading.chars().map(to_half).collect();
+    let digits = (form == Numerals::Kanji)
+        .then(|| in_digits(&list[0]))
+        .flatten()
+        .filter(|text| !misreads_digits(text, &said_so, false));
+    let other = list.iter().skip(1).position(|c| match &digits {
+        Some(text) => c.chars().map(to_half).eq(text.chars()),
+        None => numbers_said(c).is_some_and(|(other, same)| other != form && same == said),
+    });
     match other {
         Some(0) => {}
         Some(i) => {
             let text = list.remove(i + 1);
             list.insert(1, text);
         }
-        None if form == Numerals::Kanji => {
-            let said: Vec<char> = reading.chars().map(to_half).collect();
-            let digits = list
-                .first()
-                .and_then(|top| in_digits(top))
-                .filter(|text| !misreads_digits(text, &said, false));
+        None => {
             list.splice(1..1, digits);
         }
-        None => {}
     }
     list
 }
@@ -2021,6 +2020,15 @@ mod tests {
             "1万2千円 一万二千円 壱万円"
         );
         assert_eq!(order(&["1200円", "店", "千二百円"]), "1200円 千二百円 店");
+        assert_eq!(
+            order(&["二千円", "2千円", "に千円"]),
+            "二千円 2000円 2千円 に千円"
+        );
+        assert_eq!(order(&["三千円", "3千円", "3000円"]), "三千円 3000円 3千円");
+        assert_eq!(
+            order(&["二千円", "に千円", "２０００円"]),
+            "二千円 ２０００円 に千円"
+        );
         assert_eq!(order(&["二百五十", "に", "250"]), "二百五十 250 に");
         assert_eq!(order(&["一番目", "市", "1番目"]), "一番目 1番目 市");
         assert_eq!(order(&["一ヶ月", "一か月", "1ヶ月"]), "一ヶ月 1ヶ月 一か月");
