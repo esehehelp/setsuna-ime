@@ -82,6 +82,7 @@ pub struct Predictor {
     stats: HashMap<(String, String), Stat>,
     uses: HashMap<[String; 3], [usize; 2]>,
     ahead: Option<std::thread::JoinHandle<Self>>,
+    waited: bool,
     appends: crate::private_file::Appender,
 }
 
@@ -141,6 +142,7 @@ impl Predictor {
             stats: HashMap::new(),
             uses: HashMap::new(),
             ahead: None,
+            waited: false,
             appends: Default::default(),
         }
     }
@@ -183,6 +185,9 @@ impl Predictor {
     /// went away was cleared, and one that starts otherwise than it did was
     /// compacted (by another process): start over.
     fn sync(&mut self) {
+        if !crate::file_tail::is_read(self.ahead.as_ref(), &mut self.waited) {
+            return;
+        }
         self.take_ahead();
         if self.appends.settle() {
             self.tail.soon();

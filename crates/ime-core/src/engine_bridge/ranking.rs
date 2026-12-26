@@ -1071,9 +1071,9 @@ impl EngineBridge {
 
     pub(super) fn order_engine_result_with(&self, result: &mut EngineResult, order: Order) {
         repeats_as_typed(result);
-        if let (Some(_), Some(history)) = (&self.learning, &self.predictor) {
+        if let (Some(learning), Some(history)) = (&self.learning, &self.predictor) {
             if order != Order::Segment {
-                crate::learning::most_used_first(result, &mut history.borrow_mut());
+                learning.most_used_first(result, &mut history.borrow_mut());
             }
         }
         let lexicon = self.lexicon.as_ref().and_then(|l| l.get());

@@ -1172,6 +1172,14 @@ fn a_pause_shows_the_conversion_of_what_enter_reads() {
 
     let (mut bridge, _mock) = typed();
     assert_eq!(commits(&bridge.flush_shown().actions), ["変更しておk"]);
+
+    let (mut bridge, mock) = answered();
+    mock.state
+        .translations
+        .borrow_mut()
+        .insert("変更してOK".into(), "Changed, OK".into());
+    bridge.handle_translate();
+    assert_eq!(mock.state.translated.borrow().as_slice(), ["変更してOK"]);
 }
 
 #[test]
@@ -5020,6 +5028,102 @@ fn escape_puts_the_selected_text_back() {
     }
     type_str(&mut bridge, "a");
     assert!(commits(&bridge.handle_escape().actions).is_empty());
+}
+
+#[test]
+fn a_selection_outlives_a_mode_switch_and_what_is_typed_at_its_end() {
+    for mode in [InputMode::Katakana, InputMode::HalfKatakana] {
+        let (mut bridge, _mock) = bridge_with_mock();
+        assert!(bridge.reconvert("カナ").consumed);
+        bridge.set_input_mode(mode);
+        assert_eq!(commits(&bridge.handle_escape().actions), ["カナ"]);
+        assert!(!bridge.is_active());
+    }
+    for live in [false, true] {
+        let (mut bridge, _mock) = bridge_with_mock();
+        bridge.cfg.live_conversion = live;
+        let out = bridge.reconvert("カナ");
+        assert_eq!(preedit(&out.actions).as_deref(), Some("カナ"), "{live}");
+        assert_eq!(commits(&bridge.handle_enter().actions), ["カナ"]);
+    }
+    for steps in 0..2 {
+        let (mut bridge, mock) = bridge_with_mock();
+        assert!(bridge.reconvert("かなk").consumed);
+        mock.set_result("かな", &["仮名", "かな"]);
+        bridge.apply_async_result();
+        for _ in 0..steps {
+            bridge.handle_down();
+        }
+        let done = commits(&bridge.handle_enter().actions);
+        assert_eq!(done, [["かなk", "仮名k"][steps]]);
+    }
+}
+
+#[test]
+fn the_input_mode_is_the_same_after_a_selection_was_translated() {
+    for escape in [false, true] {
+        let (mut bridge, mock) = bridge_with_mock();
+        read_as(&mock, "傘の", &[("傘", Some("かさ")), ("の", None)]);
+        mock.state
+            .translations
+            .borrow_mut()
+            .insert("傘の".into(), "of the umbrella".into());
+        bridge.set_input_mode(InputMode::Katakana);
+        assert!(bridge.translate_selection("傘の").consumed);
+        if escape {
+            assert_eq!(commits(&bridge.handle_escape().actions), ["傘の"]);
+        } else {
+            assert_eq!(commits(&bridge.handle_enter().actions), ["of the umbrella"]);
+        }
+        type_str(&mut bridge, "ka");
+        assert_eq!(bridge.live_preedit(), "カ", "{escape}");
+    }
+}
+
+#[test]
+fn history_puts_no_forgotten_candidate_first_and_none_without_strength() {
+    for (strength, forget) in [(1.0, false), (1.0, true), (0.0, false)] {
+        let dir = std::env::temp_dir().join(format!(
+            "setsuna-bridge-history-{}-{strength}-{forget}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.space_last_segment = false;
+        let cfg = crate::config::LearningCfg {
+            strength,
+            ..Default::default()
+        };
+        bridge.set_learning(Some(Learning::at(dir.join("learning.jsonl"), &cfg)));
+        bridge.set_predictor(Some(crate::predict::Predictor::at(
+            dir.join("prediction.jsonl"),
+        )));
+        let convert = |bridge: &mut EngineBridge| {
+            type_str(bridge, "kisha");
+            answer_scored(&mock, &["記者", "汽車", "貴社"], &[-0.1, -1.0, -1.5]);
+            bridge.apply_async_result();
+            shown(&bridge.handle_space().actions).unwrap().0
+        };
+        let at = convert(&mut bridge)
+            .iter()
+            .position(|c| c == "汽車")
+            .unwrap();
+        for _ in 0..at {
+            bridge.handle_down();
+        }
+        assert_eq!(commits(&bridge.handle_enter().actions), ["汽車"]);
+        let list = convert(&mut bridge);
+        assert_eq!(list[0], if strength > 0.0 { "汽車" } else { "記者" });
+        if forget {
+            let out = bridge.handle_forget_candidate();
+            assert_eq!(status(&out.actions), Some("学習を取り消しました"));
+            while bridge.is_active() {
+                bridge.handle_escape();
+            }
+            assert_eq!(convert(&mut bridge)[0], "記者");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]

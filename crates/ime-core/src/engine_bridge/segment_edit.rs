@@ -415,17 +415,18 @@ impl EngineBridge {
         let mut again = false;
         let mut fresh = false;
         if let Phase::Converting { seg: Some(s), .. } = &mut self.phase {
-            let before = s.segs[k].cands.len();
+            let had = s.segs[k].cands.clone();
             fresh = s.segs[k].stale;
             s.take(k, with_romaji_kana(&reading, list));
             let seg = &mut s.segs[k];
-            let added = seg.cands.len() > before;
+            let new = seg.cands.iter().position(|c| !had.contains(c));
+            let added = new.is_some() && seg.cands.len() > had.len();
             if more > 0 && !added {
                 seg.exhausted = true;
             }
             if seg.advance {
                 if added && s.focus == k {
-                    seg.selected = before;
+                    seg.selected = new.unwrap_or(0);
                     seg.advance = false;
                 } else if s.focus == k && !seg.exhausted && more == 0 {
                     // its own conversion added nothing: ask for more

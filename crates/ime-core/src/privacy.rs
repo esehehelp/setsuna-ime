@@ -127,7 +127,17 @@ pub fn hits(text: &str) -> Vec<Hit> {
 const TOKEN_WORDS: &[&str] = &["token", "トークン"];
 const VALUE_LEN: usize = 4;
 
+const PARTED_VALUE_LEN: usize = 6;
+
 fn gives_value(text: &str) -> bool {
+    let of_a_value = |c: char| to_ascii(c).is_some_and(|a| a.is_ascii_alphanumeric() || a == '-');
+    let parted = text.split(|c| !of_a_value(c)).any(|run| {
+        let letters = |c: &char| to_ascii(*c) != Some('-');
+        run.chars().filter(letters).count() >= PARTED_VALUE_LEN
+    });
+    if parted {
+        return true;
+    }
     text.split(|c| !to_ascii(c).is_some_and(|a| a.is_ascii_alphanumeric()))
         .any(|run| run.chars().count() >= VALUE_LEN)
 }
@@ -565,6 +575,7 @@ mod tests {
     fn a_token_of_a_language_model_is_no_credential_on_this_machine() {
         for t in [
             "トークン数が足りない",
+            "トークンは10-20くらい",
             "トークンを512に増やす",
             "このtokenは長い",
             "Tokenの列",
@@ -577,6 +588,7 @@ mod tests {
         for t in [
             "トークンはabcd1234です",
             "トークンは ａｂｃｄ１２",
+            "トークンは123-456",
             "token: hunter2",
             "AUTH_TOKEN: x",
             "パスワードは",

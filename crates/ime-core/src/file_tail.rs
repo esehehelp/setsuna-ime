@@ -14,6 +14,21 @@ pub(crate) const FIRST_WAIT: Duration =
 const CHECK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 100 });
 const HEAD: usize = 256;
 
+pub(crate) fn is_read<T>(ahead: Option<&std::thread::JoinHandle<T>>, waited: &mut bool) -> bool {
+    let Some(ahead) = ahead else {
+        return true;
+    };
+    let until = Instant::now() + if *waited { WAIT } else { FIRST_WAIT };
+    while !ahead.is_finished() {
+        if Instant::now() >= until {
+            *waited = true;
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    true
+}
+
 type Job = Box<dyn FnOnce() + Send>;
 
 fn run(job: Job) {

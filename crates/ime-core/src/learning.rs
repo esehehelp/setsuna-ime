@@ -246,6 +246,7 @@ pub struct Learning {
     word_key: HashMap<words::Word, usize>,
     loaded: bool,
     ahead: Option<std::thread::JoinHandle<Self>>,
+    waited: bool,
     appends: crate::private_file::Appender,
 }
 
@@ -279,6 +280,7 @@ impl Learning {
             word_key: HashMap::new(),
             loaded: false,
             ahead: None,
+            waited: false,
             appends: Default::default(),
         }
     }
@@ -353,6 +355,9 @@ impl Learning {
     /// shrank or disappeared was cleared, and one that starts otherwise than
     /// it did was compacted (by another process): start over.
     fn sync(&mut self) {
+        if !crate::file_tail::is_read(self.ahead.as_ref(), &mut self.waited) {
+            return;
+        }
         self.take_ahead();
         if self.appends.settle() {
             self.tail.soon();
@@ -929,7 +934,15 @@ fn is_used_more(w: &words::Word, history: &mut Predictor) -> Option<bool> {
     }
 }
 
-pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
+impl Learning {
+    pub fn most_used_first(&self, result: &mut EngineResult, history: &mut Predictor) {
+        if self.strength > 0.0 {
+            most_used_first(result, history, self.use_words);
+        }
+    }
+}
+
+fn most_used_first(result: &mut EngineResult, history: &mut Predictor, by_words: bool) {
     let n = result.candidates.len();
     if result.scores.len() != n || n < 2 {
         return;
@@ -956,7 +969,7 @@ pub fn most_used_first(result: &mut EngineResult, history: &mut Predictor) {
         }
     }
     let used = (1..n)
-        .filter(|&i| top - result.scores[i] <= USED_WITHIN)
+        .filter(|&i| by_words && top - result.scores[i] <= USED_WITHIN)
         .find(|&i| {
             let words = words::derive(
                 &result.reading,
@@ -1568,7 +1581,7 @@ mod tests {
         );
         let first = |h: &mut Predictor, reading: &str, list: &[(&str, f32)]| {
             let mut r = result(reading, list);
-            most_used_first(&mut r, h);
+            most_used_first(&mut r, h, true);
             assert!(r.scores.windows(2).all(|w| w[0] >= w[1]));
             r.candidates[0].clone()
         };
@@ -1592,7 +1605,7 @@ mod tests {
         let first = |commits: &[(&str, &str)], tag: &str, reading: &str, list: &[(&str, f32)]| {
             let (_t, mut h) = history(tag, commits);
             let mut r = result(reading, list);
-            most_used_first(&mut r, &mut h);
+            most_used_first(&mut r, &mut h, true);
             r.candidates[0].clone()
         };
         let once = [("たいせつな", "大切な")];

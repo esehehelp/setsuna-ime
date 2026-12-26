@@ -50,6 +50,11 @@ impl EngineBridge {
             .learning
             .as_mut()
             .is_some_and(|l| l.forget(&reading, &cand).unwrap_or(false));
+        if let Some(history) = self.predictor.as_ref().filter(|_| forgot) {
+            if let Err(e) = history.borrow_mut().forget(&reading, &cand) {
+                tracing::warn!("prediction forget failed: {e}");
+            }
+        }
         // a list's last candidate and the kana stay, learned or not
         let stays =
             count <= 1 || cand == reading || cand == crate::kana_candidates::to_katakana(&reading);
@@ -1378,8 +1383,9 @@ impl EngineBridge {
                 selected,
                 ..
             } => candidates.get(*selected).cloned().unwrap_or_default(),
-            Phase::Composing { candidates } => match candidates.first() {
-                Some(top) if live => top.clone(),
+            Phase::Composing { candidates } => match (self.done_shown(), candidates.first()) {
+                (Some(done), _) => done.to_string(),
+                (None, Some(top)) if live => top.clone(),
                 _ => self.composing.kana_reading(),
             },
         };
