@@ -4333,6 +4333,49 @@ fn after_a_number_a_counter_goes_before_a_noun_and_no_name_is_added() {
 }
 
 #[test]
+fn a_word_as_usual_in_hiragana_is_listed_in_it_too() {
+    let table = "猫\tねこ\t10.0\tnoun\nが\tが\t4.0\tpart\n可愛い\tかわいい\t11.3\tadj\n\
+                 かわいい\tかわいい\t11.1\tadj\n寒い\tさむい\t11.1\tadj\n\
+                 さむい\tさむい\t16.6\tadj\n多分\tたぶん\t11.3\tadv\n\
+                 たぶん\tたぶん\t11.8\tadv\n来る\tくる\t8.0\tverb\n一\tいっ\t6.0\tnoun\n\
+                 いっ\tいっ\t6.0\tnoun\nぽん\tぽん\t9.0\tsuff\n朝\tあさ\t9.0\tnoun\n\
+                 四日\tよっか\t13.6\tnoun\nよっか\tよっか\t12.7\tverb\n";
+    let lexicon = crate::lexicon::Lexicon::from_table(table);
+    let listed = |reading: &str, top: &str| {
+        let mut r = EngineResult {
+            reading: reading.into(),
+            candidates: v(&[top]),
+            scores: vec![-0.1],
+            ..EngineResult::default()
+        };
+        super::order_candidates(Some(&lexicon), &mut r);
+        assert_eq!(r.candidates[0], top);
+        r.candidates
+    };
+    for (reading, top, other, added) in [
+        ("ねこがかわいい", "猫が可愛い", "猫がかわいい", true),
+        ("たぶんくる", "多分来る", "たぶん来る", true),
+        ("たぶんくる", "たぶん来る", "多分来る", true),
+        ("ねこがさむい", "猫が寒い", "猫がさむい", false),
+    ] {
+        let list = listed(reading, top);
+        let has = list.contains(&other.to_string());
+        assert_eq!(has, added, "{reading} {top}: {list:?}");
+    }
+    for (a, b, same) in [
+        ("猫が可愛い", "猫がかわいい", true),
+        ("猫がかわいい", "猫が可愛い", true),
+        ("猫が可愛い", "猫が可愛い", false),
+        ("朝来るよっか", "朝来る四日", false),
+        ("いっぽん", "一ぽん", false),
+        ("", "", false),
+        ("猫", "", false),
+    ] {
+        assert_eq!(lexicon.spells_a_word_otherwise(a, b), same, "{a} {b}");
+    }
+}
+
+#[test]
 fn a_live_preview_goes_without_the_lexicons_costs_until_the_idle_makes_the_list() {
     let table = "続投\tぞくとう\t15.0\tnoun\n続\tぞく\t13.3\tpref\n頭\tとう\t11.0\tnoun\n\
                  続騰\tぞくとう\t17.0\tnoun\n";

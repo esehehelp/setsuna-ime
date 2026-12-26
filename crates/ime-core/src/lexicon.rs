@@ -81,6 +81,8 @@ pub const MARGIN: f32 = 10.0;
 pub const CONVERSIONS: usize = 10;
 pub const ADDED_OVER: f32 = 8.0;
 pub const ADDED_BELOW: f32 = 8.0;
+pub const SPELLED_OVER: f32 = 2.5;
+const SPELLED_REACH: usize = 3;
 pub const PIECES_OVER: f32 = 2.0;
 /// How much of the connection table's cost a path pays where one word
 /// follows another: 0.5, 1 and 1.5 within 0.1 EM1 of each other on
@@ -1624,6 +1626,41 @@ impl Lexicon {
             }
         }
         best[n][m].take().map(|(_, _, s)| s)
+    }
+
+    pub fn spells_a_word_otherwise(&self, a: &str, b: &str) -> bool {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let before = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let most = a.len().min(b.len()) - before;
+        let after = a.iter().rev().zip(b.iter().rev());
+        let after = after.take_while(|(x, y)| x == y).count().min(most);
+        let word = |c: &[char]| c.iter().collect::<String>();
+        let hiragana = |c: &[char]| c.iter().all(|c| ('ぁ'..='ゖ').contains(c) || *c == 'ー');
+        let counts = |c: &[char]| matches!(c, [one] if crate::postprocess::numeral(*one));
+        (before.saturating_sub(SPELLED_REACH)..=before).any(|x| {
+            (after.saturating_sub(SPELLED_REACH)..=after).any(|y| {
+                let (one, other) = (&a[x..a.len() - y], &b[x..b.len() - y]);
+                let (kana, kanji) = match (hiragana(one), hiragana(other)) {
+                    (true, false) => (word(one), other),
+                    (false, true) => (word(other), one),
+                    _ => return false,
+                };
+                if kana.is_empty() || counts(kanji) {
+                    return false;
+                }
+                let written = self.get(&word(kanji));
+                self.get(&kana)
+                    .iter()
+                    .filter(|e| e.reading == kana)
+                    .any(|e| {
+                        written.iter().any(|k| {
+                            k.reading == kana
+                                && k.class == e.class
+                                && e.cost <= k.cost + SPELLED_OVER
+                        })
+                    })
+            })
+        })
     }
 
     /// The entries of `surface`.

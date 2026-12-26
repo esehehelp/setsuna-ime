@@ -645,13 +645,29 @@ pub(super) fn order_candidates_with(
         // scored `ADDED_BELOW` under its top: the lexicon's cost places
         // them
         let top = result.scores[0];
-        let conversions = if mode == Order::Whole && !short {
-            lex.convert(&r, crate::lexicon::CONVERSIONS)
+        let kanji = |c: &str| c.chars().any(crate::reading_align::is_kanji);
+        let latin = |c: &str| c.chars().any(|c| c.is_ascii_alphabetic());
+        let (conversions, over) = if mode != Order::Whole {
+            (Vec::new(), 0.0)
+        } else if !short {
+            let found = lex.convert(&r, crate::lexicon::CONVERSIONS);
+            (found, crate::lexicon::ADDED_OVER)
+        } else if r.chars().count() > crate::lexicon::ONE_WORD_READING && !latin(&r) {
+            let mut found = lex.convert(&r, crate::lexicon::CONVERSIONS);
+            let shown: Option<String> = model_top.map(|t| result.candidates[t].nfkc().collect());
+            found.retain(|(s, _)| {
+                kanji(s)
+                    && !latin(s)
+                    && shown
+                        .as_ref()
+                        .is_some_and(|t| lex.spells_a_word_otherwise(t, s))
+            });
+            (found, crate::lexicon::SPELLED_OVER)
         } else {
-            Vec::new()
+            (Vec::new(), 0.0)
         };
         for (surface, cost) in conversions {
-            if cost > cheapest + crate::lexicon::ADDED_OVER
+            if cost > cheapest + over
                 || result
                     .candidates
                     .iter()
