@@ -452,7 +452,7 @@ impl EngineBridge {
             .map(|p| p.text.clone())
     }
 
-    fn done_shown(&self) -> Option<&str> {
+    pub(super) fn done_shown(&self) -> Option<&str> {
         self.comp
             .done_shown
             .as_ref()
@@ -663,6 +663,11 @@ impl EngineBridge {
             return self.typed(self.composing.preedit());
         }
         let reading = self.composing.live_reading();
+        if let (Some(_), Some((read, text, _))) = (&self.comp.selection, &self.comp.kept) {
+            if *read == reading {
+                return text.clone();
+            }
+        }
         let cached_r = &self.comp.cached_prefix_reading;
         let cached_k = &self.comp.cached_prefix_kanji;
         if !self.cfg.live_conversion || !self.composing.cursor_at_end() || cached_r.is_empty() {

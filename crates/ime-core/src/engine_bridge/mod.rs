@@ -321,6 +321,7 @@ impl EngineBridge {
             actions.push(a);
         }
         self.input_mode = mode;
+        let selection = self.comp.selection.take();
         match &self.phase {
             Phase::Empty => {
                 self.composing.set_mode(mode);
@@ -367,6 +368,7 @@ impl EngineBridge {
                 actions.push(Action::UpdatePreedit { text: preedit });
             }
         }
+        self.comp.selection = selection;
         actions
     }
 

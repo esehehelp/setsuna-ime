@@ -1102,6 +1102,7 @@ let learned = null;
 let hasHistory = false;
 let dict = [];
 let dictEdited = false;
+let dictLoaded = false;
 let awaited = 0;
 let sentCfg = null;
 let sentDict = null;
@@ -1531,9 +1532,23 @@ function renderDict() {
   $("dict_title").textContent = dict.length ? `登録単語（${dict.length} 件）` : "登録単語";
 }
 
+function takeUntouched(mine, sent, theirs) {
+  const plain = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  for (const key of new Set([...Object.keys(sent), ...Object.keys(theirs)])) {
+    if (same(mine[key], sent[key])) {
+      if (same(sent[key], theirs[key])) continue;
+      if (key in theirs) mine[key] = structuredClone(theirs[key]);
+      else delete mine[key];
+    } else if (plain(mine[key]) && plain(sent[key]) && plain(theirs[key])) {
+      takeUntouched(mine[key], sent[key], theirs[key]);
+    }
+  }
+}
+
 function saveDict() {
   sentDict = JSON.stringify(dict);
-  return { type: "dict_save", entries: dict };
+  return { type: "dict_save", entries: dict, loaded: dictLoaded };
 }
 
 function editedDict() {
@@ -2011,6 +2026,7 @@ window.setsuna = {
         const left = msg.left ?? [];
         dict = left.concat(msg.entries);
         dictEdited = left.length > 0;
+        dictLoaded = true;
       }
       renderDict();
       changed();
@@ -2036,6 +2052,7 @@ window.setsuna = {
       saved = JSON.stringify(next);
       const shown = JSON.stringify(cfg);
       const typedOn = msg.action === "save" && sentCfg !== null && shown !== sentCfg;
+      if (typedOn) takeUntouched(cfg, JSON.parse(sentCfg), next);
       sentCfg = null;
       const redraw = !typedOn && (msg.action === "init" || shown !== saved);
       if (redraw) cfg = next;

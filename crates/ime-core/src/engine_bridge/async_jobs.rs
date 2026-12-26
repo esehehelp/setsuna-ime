@@ -747,6 +747,9 @@ impl EngineBridge {
     /// waiting for its conversion; a form kept refused Space's list).
     pub(super) fn clear_composition(&mut self) {
         self.stop_rewrite();
+        if self.comp.selection.is_some() && self.composing.is_empty() {
+            self.composing.set_mode(self.input_mode);
+        }
         self.comp.clear();
     }
 

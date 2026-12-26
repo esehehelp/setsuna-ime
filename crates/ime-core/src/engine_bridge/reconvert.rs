@@ -57,17 +57,23 @@ impl EngineBridge {
         self.composing.reset();
         self.composing.set_raw_text(&reading, InputMode::Hiragana);
         let typed = self.composing.commit_reading();
+        let converted = self.before_what_is_pending(text).to_string();
         let starts = self
-            .aligned(&typed, text)
-            .map_or_else(|| vec![0; text.chars().count()], |a| a.starts);
-        self.comp.kept = Some((typed.clone(), text.to_string(), starts));
+            .aligned(&typed, &converted)
+            .map_or_else(|| vec![0; converted.chars().count()], |a| a.starts);
+        self.comp.kept = Some((typed.clone(), converted.clone(), starts));
         self.comp.cached_prefix_reading = typed;
-        self.comp.cached_prefix_kanji = text.to_string();
+        self.comp.cached_prefix_kanji = converted;
         self.comp.selection = Some(text.to_string());
         self.phase = Phase::Composing {
             candidates: Vec::new(),
         };
         true
+    }
+
+    fn before_what_is_pending<'a>(&self, text: &'a str) -> &'a str {
+        let pending = self.composing.pending_romaji();
+        text.strip_suffix(pending).unwrap_or(text)
     }
 
     pub fn reconvert(&mut self, text: &str) -> KeyOutcome {
@@ -82,7 +88,7 @@ impl EngineBridge {
             return not_consumed();
         }
         self.phase = Phase::Converting {
-            candidates: vec![text.to_string()],
+            candidates: vec![self.before_what_is_pending(text).to_string()],
             selected: 0,
             seg: None,
         };
@@ -100,6 +106,7 @@ impl EngineBridge {
         self.invalidate_engine_results();
         self.phase = Phase::Empty;
         self.composing.reset();
+        self.composing.set_mode(self.input_mode);
         self.clear_composition();
         self.append_context(&text);
         Some(consumed(vec![

@@ -1124,6 +1124,11 @@ fn draw_late(
     let asked =
         unsafe { context.RequestEditSession(client_id, &session, TF_ES_ASYNC | TF_ES_READWRITE) };
     setsuna_core::diagnostics::log(format!("late edit asked for: {asked:?}"));
+    if !asked.is_ok_and(|session| session.is_ok()) {
+        if let Ok(mut inner) = service.inner.try_borrow_mut() {
+            inner.late = None;
+        }
+    }
 }
 
 impl SetsunaTextService_Impl {

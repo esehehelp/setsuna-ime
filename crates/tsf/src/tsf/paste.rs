@@ -49,13 +49,20 @@ fn strokes(vk: u16, ctrl: bool, shift: bool, down: impl Fn(u16) -> bool) -> Vec<
         .filter(|&(m, wanted)| wanted && !down(m))
         .map(|(m, _)| m)
         .collect();
+    let extra: Vec<u16> = [(CTRL, ctrl), (SHIFT, shift)]
+        .into_iter()
+        .filter(|&(m, wanted)| !wanted && down(m))
+        .map(|(m, _)| m)
+        .collect();
     let mut out: Vec<(u16, bool)> = Vec::new();
     if down(vk) {
         out.push((vk, false));
     }
+    out.extend(extra.iter().map(|&m| (m, false)));
     out.extend(missing.iter().map(|&m| (m, true)));
     out.extend([(vk, true), (vk, false)]);
     out.extend(missing.iter().rev().map(|&m| (m, false)));
+    out.extend(extra.iter().rev().map(|&m| (m, true)));
     out
 }
 
@@ -148,6 +155,10 @@ mod tests {
         assert_eq!(
             strokes(INSERT, false, true, |k| k == SHIFT),
             [(INSERT, true), (INSERT, false)]
+        );
+        assert_eq!(
+            strokes(V, true, false, |k| k == CTRL || k == SHIFT),
+            [(SHIFT, false), (V, true), (V, false), (SHIFT, true)]
         );
     }
 

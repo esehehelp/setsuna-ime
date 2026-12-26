@@ -141,11 +141,25 @@ fn dictionary(files: &Files, elevated: bool, action: &str, message: &Value) -> V
                     comment: s("comment"),
                 });
             }
-            if let Err(e) = user_dict::read(&path) {
-                return json!({
-                    "type": "dict",
-                    "status": format!("辞書の保存に失敗しました: 今の辞書ファイルを読めません（{e}）。上書きすると登録済みの単語が消えるため、保存していません。ファイル: {}", path.display()),
-                });
+            let now = match user_dict::read(&path) {
+                Ok(now) => now,
+                Err(e) => {
+                    return json!({
+                        "type": "dict",
+                        "status": format!("辞書の保存に失敗しました: 今の辞書ファイルを読めません（{e}）。上書きすると登録済みの単語が消えるため、保存していません。ファイル: {}", path.display()),
+                    });
+                }
+            };
+            if message["loaded"] == false {
+                let new = std::mem::replace(&mut entries, now);
+                let same = |a: &Entry, b: &Entry| {
+                    (&a.reading, &a.word, &a.pos) == (&b.reading, &b.word, &b.pos)
+                };
+                for entry in new {
+                    if !entries.iter().any(|e| same(e, &entry)) {
+                        entries.push(entry);
+                    }
+                }
             }
             if let Err(e) = user_dict::save(&path, &entries) {
                 return json!({"type": "dict", "status": format!("辞書の保存に失敗しました: {e}")});
@@ -231,6 +245,18 @@ fn with_changes(shown: &Config, sent: &Config, now: &Config) -> serde_json::Resu
     fn change(shown: &Value, sent: &Value, now: &mut Value) {
         if sent == shown {
             return;
+        }
+        if let (Some(was), Some(new), Some(there)) =
+            (shown.as_array(), sent.as_array(), now.as_array())
+        {
+            if was != there && new.iter().chain(there).any(Value::is_object) {
+                let gone = |v: &&Value| was.contains(v) && !there.contains(v);
+                let added = |v: &&Value| !was.contains(v) && !new.contains(v);
+                let mut out: Vec<Value> = new.iter().filter(|v| !gone(v)).cloned().collect();
+                out.extend(there.iter().filter(added).cloned());
+                *now = Value::Array(out);
+                return;
+            }
         }
         let (Some(was), Some(new), true) = (shown.as_object(), sent.as_object(), now.is_object())
         else {
@@ -663,6 +689,27 @@ mod tests {
     }
 
     #[test]
+    fn an_app_added_elsewhere_stays_when_another_is_changed_here() {
+        let dir = scratch("apps");
+        let path = dir.join("config.toml");
+        let app = |name: &str| format!("[[apps]]\nprocess = \"{name}\"\n");
+        std::fs::write(&path, app("a.exe") + &app("b.exe")).unwrap();
+        let mut s = settings_in(&dir, false);
+        let mut sent = s.handle("init", &json!({}))["config"].clone();
+        std::fs::write(&path, app("a.exe") + &app("c.exe")).unwrap();
+        sent["apps"][0]["learning"] = json!(false);
+        assert_eq!(s.handle("save", &json!({"config": sent}))["ok"], true);
+        let back = Config::load_from_path(&path).unwrap();
+        let apps: Vec<_> = back
+            .apps
+            .iter()
+            .map(|a| (a.process.as_str(), a.learning))
+            .collect();
+        assert_eq!(apps, [("a.exe", Some(false)), ("c.exe", None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn saving_is_refused_without_a_readable_file_or_a_place_for_it() {
         let dir = scratch("refuse");
         let path = dir.join("config.toml");
@@ -1019,6 +1066,37 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         let reply = dictionary(&files, false, "dict_save", &words);
         assert_eq!(reply["entries"][0]["word"], "今日");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_added_to_a_list_that_was_not_read_join_those_in_the_file() {
+        let dir = scratch("dict-late");
+        let path = dir.join("user_dictionary.txt");
+        std::fs::write(&path, "せつな\t刹那語\t名詞\t\n").unwrap();
+        let files = Files {
+            dictionary: Some(path.clone()),
+            ..Files::default()
+        };
+        let words = |loaded: bool| {
+            json!({"loaded": loaded, "entries": [
+                {"reading": "きょう", "word": "今日"},
+                {"reading": "せつな", "word": "刹那語"},
+            ]})
+        };
+        let saved = |loaded: bool| {
+            let reply = dictionary(&files, false, "dict_save", &words(loaded));
+            let entries = reply["entries"].as_array().unwrap().iter();
+            let mut all: Vec<_> = entries.map(|e| e["word"].to_string()).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(saved(false), ["\"今日\"", "\"刹那語\""]);
+        let more = "ほか\t他\t名詞\t\n";
+        std::fs::write(&path, more).unwrap();
+        assert_eq!(saved(false).len(), 3);
+        std::fs::write(&path, more).unwrap();
+        assert_eq!(saved(true).len(), 2);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

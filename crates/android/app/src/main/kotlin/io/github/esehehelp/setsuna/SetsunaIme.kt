@@ -500,7 +500,7 @@ class SetsunaIme : InputMethodService(), Native.Listener, KeyboardView.Listener 
             null
         }
         val took = timed("key") { Native.key(h, sym, mods, field, left) }
-        if (took) timed("render") { render() }
+        if (took || composing) timed("render") { render() }
         return took
     }
 
