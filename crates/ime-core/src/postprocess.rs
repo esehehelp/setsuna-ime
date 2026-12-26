@@ -1225,6 +1225,76 @@ pub fn one_sound_in_whole(reading: &str, mut candidates: Vec<String>) -> Vec<Str
     candidates
 }
 
+const COUNTED: &str =
+    "つカヵヶケ次進重乗色択連極種校型系万千億兆百十文字行列桁線通食泊発品組対勝敗打球手段級\
+    課限節項条版棟室戸世代両束箱袋缶皿面幕場編巡周往厘升合坪畳里丁浪軸塁投拍音局尾輪葉株粒滴房基\
+    機口戦審等流者親児女男強半国県都市町村区島駅層期学様辺角形体元値差膳報店箇大不兄姉弟妹冠";
+const NUMBERED: &str = "第約計図表式例案型版章節項問題部組班期巻号編話成和正治";
+
+pub fn drop_digits_out_of_place(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
+    if reading.chars().any(numeral) || !candidates.iter().skip(1).any(|c| has_digit(c)) {
+        return candidates;
+    }
+    let chars: Vec<Vec<char>> = candidates
+        .iter()
+        .map(|c| c.chars().map(to_half).collect())
+        .collect();
+    let mut i = 0;
+    candidates.retain(|_| {
+        let kept = i == 0 || !has_digit_out_of_place(&chars[i], &chars[..i]);
+        i += 1;
+        kept
+    });
+    candidates
+}
+
+fn has_digit(text: &str) -> bool {
+    text.chars().any(|c| to_half(c).is_ascii_digit())
+}
+
+fn has_digit_out_of_place(s: &[char], better: &[Vec<char>]) -> bool {
+    let kanji = |c: char| crate::reading_align::is_kanji(c) || c == '々';
+    let hira = |c: char| matches!(c, '\u{3041}'..='\u{3096}');
+    let particle = |c: char| "とのはがをにでもやへか".contains(c);
+    let counter = |c: char| COUNTERS.contains(c) || COUNTED.contains(c);
+    let mut i = 0;
+    while i < s.len() {
+        let start = i;
+        while i < s.len() && s[i].is_ascii_digit() {
+            i += 1;
+        }
+        if start == i {
+            i += 1;
+            continue;
+        }
+        let one_word = i == start + 1 || s[start..i] == ['1', '0'];
+        let after = s.get(i).copied();
+        if !one_word || after.is_some_and(|c| counter(c) || !(kanji(c) || hira(c))) {
+            continue;
+        }
+        let instead = |fits: fn(char) -> bool| {
+            better.iter().any(|b| {
+                b.len() == s.len() + start + 1 - i
+                    && fits(b[start])
+                    && b[..start] == s[..start]
+                    && b[start + 1..] == s[i..]
+            })
+        };
+        let glued = start.checked_sub(1).is_some_and(|b| match s[b] {
+            c if hira(c) => !particle(c) && !after.is_some_and(particle),
+            c if kanji(c) => !NUMBERED.contains(c) && !(counter(c) && b > 0 && numeral(s[b - 1])),
+            _ => false,
+        });
+        let first = s[start..i] == ['1'] && instead(|c| c == '一');
+        let for_kana =
+            !after.is_none_or(particle) && instead(|c| matches!(c, '\u{3041}'..='\u{3096}'));
+        if glued && !first || for_kana {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn numbers_for_kana_last(reading: &str, candidates: Vec<String>) -> Vec<String> {
     if reading.chars().any(numeral) {
         return candidates;
@@ -2085,6 +2155,82 @@ impl CharRules {
 mod tests {
     use super::*;
     use crate::config::{PunctuationStyle, Replacement};
+
+    #[test]
+    fn a_digit_glued_to_a_word_is_not_listed() {
+        let left = |reading: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            drop_digits_out_of_place(reading, list).join(" ")
+        };
+        for (reading, list, want) in [
+            ("ぐたいてきに", &["具体的に", "具体的2"][..], "具体的に"),
+            (
+                "きほんてきには",
+                &["基本的には", "基本的2は", "きほんてきには"],
+                "基本的には きほんてきには",
+            ),
+            (
+                "でーたきょうきゅうを",
+                &["データ供給を", "データ強9を", "データ強９を"],
+                "データ供給を",
+            ),
+            (
+                "にほんごで",
+                &["日本語で", "2本後で", "日本5で", "2本語で"],
+                "日本語で 2本後で 2本語で",
+            ),
+            (
+                "かってにけすよ",
+                &["勝手に消すよ", "勝手2消すよ"],
+                "勝手に消すよ",
+            ),
+            (
+                "についての",
+                &["についての", "2ついての"],
+                "についての 2ついての",
+            ),
+            ("にかんしては", &["に関しては", "2関しては"], "に関しては"),
+            (
+                "ごかくにんください",
+                &["ご確認ください", "5確認ください"],
+                "ご確認ください",
+            ),
+            ("たいじゅうを", &["体重を", "耐10を"], "体重を"),
+            ("ぐたいてきに", &["具体的2"], "具体的2"),
+            ("には", &["には", "2は"], "には 2は"),
+            ("ふたつ", &["二つ", "2つ"], "二つ 2つ"),
+            (
+                "りゆうはみっつ",
+                &["理由は三つ", "理由は3つ"],
+                "理由は三つ 理由は3つ",
+            ),
+            ("れべるに", &["レベルに", "レベル2"], "レベルに レベル2"),
+            ("だいに", &["第二", "第2"], "第二 第2"),
+            ("ずに", &["図に", "図2"], "図に 図2"),
+            ("にほんいち", &["日本一", "日本1"], "日本一 日本1"),
+            (
+                "きおんにじゅうご",
+                &["気温二十五", "気温25"],
+                "気温二十五 気温25",
+            ),
+            ("さんがつふつか", &["三月二日", "3月2日"], "三月二日 3月2日"),
+            ("さんたいに", &["三対二", "3対2"], "三対二 3対2"),
+            (
+                "やまださんきょうだい",
+                &["山田三兄弟", "山田3兄弟"],
+                "山田三兄弟 山田3兄弟",
+            ),
+            ("さんじげん", &["三次元", "3次元"], "三次元 3次元"),
+            (
+                "ばーじょん3に",
+                &["バージョン3に", "番3に"],
+                "バージョン3に 番3に",
+            ),
+        ] {
+            assert_eq!(left(reading, list), want, "{reading}");
+        }
+        assert!(drop_digits_out_of_place("に", Vec::new()).is_empty());
+    }
 
     #[test]
     fn a_word_drawn_out_is_listed_as_the_word_is_written() {

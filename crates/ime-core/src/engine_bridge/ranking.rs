@@ -1409,6 +1409,7 @@ impl EngineBridge {
             arranged.extend(more.filter(|w| listed.insert(w.nfkc().collect())));
         }
         arranged = crate::postprocess::one_sound_in_whole(reading, arranged);
+        arranged = crate::postprocess::drop_digits_out_of_place(reading, arranged);
         arranged = crate::postprocess::numbers_for_kana_last(reading, arranged);
         arranged = crate::postprocess::wish_in_kana(reading, &self.ctx.context, arranged);
         arranged = crate::postprocess::casual_end_in_hiragana(reading, arranged);
