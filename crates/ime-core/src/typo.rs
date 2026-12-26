@@ -121,7 +121,8 @@ pub fn correct_parts(
     let of_a_word = |c: char| c.is_ascii_alphabetic() || c == '-';
     let mut out = String::new();
     let mut fixed = false;
-    let mut rest = typed;
+    let typed = &typed.replace("n'", "nn");
+    let mut rest = typed.as_str();
     while let Some(first) = rest.chars().next() {
         let word = of_a_word(first);
         let end = rest.find(|c| of_a_word(c) != word).unwrap_or(rest.len());
@@ -247,8 +248,17 @@ pub fn voicing(kana: &str, lm: &MixedModel, margin: f64) -> Option<String> {
     voicing_with(kana, lm, None, margin)
 }
 
+fn is_with_ease(after: &[char]) -> bool {
+    match after {
+        ['に' | 'だ' | 'で' | 'を' | 'が' | 'し', ..] => true,
+        ['な', next, ..] => !"るっらりいくか".contains(*next),
+        _ => false,
+    }
+}
+
 fn hard_to_do(chars: &[char], at: usize) -> bool {
     match chars[at + 1..] {
+        ['ら', 'く', ..] if chars[at] == 'ず' && is_with_ease(&chars[at + 3..]) => false,
         ['ら', 'い' | 'く' | 'さ', ..] | ['ら', 'か', 'っ', ..] => {
             chars[at] == 'づ'
                 || at > 0
@@ -669,6 +679,22 @@ mod tests {
     }
 
     #[test]
+    fn without_and_with_ease_is_not_hard_to_do() {
+        let m = lm();
+        for (typed, meant) in [
+            ("むりせずらくに", None),
+            ("なにもせずらくをする", None),
+            ("むりせずらくなほう", None),
+            ("みせずらくなる", Some("みせづらくなる")),
+            ("きめずらい", Some("きめづらい")),
+            ("わかりずらくて", Some("わかりづらくて")),
+        ] {
+            let sure = voicing(typed, &m, VOICING_SURE);
+            assert_eq!(sure.as_deref(), meant, "{typed}");
+        }
+    }
+
+    #[test]
     fn punctuation_and_digits_do_not_stop_a_correction() {
         let m = lm();
         let fix = |typed: &str| {
@@ -687,6 +713,10 @@ mod tests {
         );
         assert_eq!(fix("kaisga,yasmi?").as_deref(), Some("かいしゃ、やすみ?"));
         assert_eq!(fix("kaisha,yasumi."), None);
+        assert_eq!(
+            fix("kin'youbi,kaisga").as_deref(),
+            Some("きんようび、かいしゃ")
+        );
         assert_eq!(fix("github,kaisga."), None);
     }
 

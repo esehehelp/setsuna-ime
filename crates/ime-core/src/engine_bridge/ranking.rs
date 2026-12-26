@@ -881,7 +881,7 @@ fn after_a_number(
     entries
         .iter()
         .filter(|e| e.reading == said)
-        .map(|e| match crate::lexicon::CLASSES[usize::from(e.class)] {
+        .map(|e| match crate::lexicon::class_name(e.class) {
             "suff" => AfterANumber::Counter,
             "noun" | "adjn" | "pref" => AfterANumber::Noun,
             _ => AfterANumber::Other,
@@ -900,9 +900,13 @@ fn counter_for_kana(
     if past_the_number(&list[top]) != Some(said) || !lex.is_no_ending(said) {
         return None;
     }
+    let up_to = |text: &str, word: &str| text[..text.len() - word.len()].to_string();
+    let same = up_to(&list[top], said);
     order.iter().copied().find(|&i| {
         past_the_number(&list[i]).is_some_and(|word| {
-            word.chars().any(crate::reading_align::is_kanji) && lex.is_a_counter(word, said)
+            up_to(&list[i], word) == same
+                && word.chars().any(crate::reading_align::is_kanji)
+                && lex.is_a_counter(word, said)
         })
     })
 }
@@ -1452,6 +1456,7 @@ impl EngineBridge {
             reading,
             context,
             arranged,
+            self.cfg.numbers_enabled,
             |text| match width {
                 SymbolWidth::Auto => crate::postprocess::auto_width(&text, context),
                 SymbolWidth::Full => text

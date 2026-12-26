@@ -323,7 +323,12 @@ fn date_or_time(reading: &str) -> Option<Vec<String>> {
     let half: String = reading.chars().map(crate::postprocess::to_half).collect();
     let mark = half.chars().find(|c| !c.is_ascii_digit())?;
     let parts: Vec<&str> = half.split(mark).collect();
-    let numbers: Vec<u32> = parts.iter().map_while(|p| p.parse().ok()).collect();
+    let digits = |p: &&str| p.bytes().all(|b| b.is_ascii_digit());
+    let numbers: Vec<u32> = parts
+        .iter()
+        .take_while(|p| digits(p))
+        .map_while(|p| p.parse().ok())
+        .collect();
     if numbers.len() != parts.len() {
         return None;
     }
@@ -621,7 +626,8 @@ fn calculation(reading: &str) -> Option<Vec<String>> {
     let expr = ascii
         .strip_suffix('=')
         .or_else(|| ascii.strip_prefix('='))?;
-    let operates = |w: &[u8]| (w[0].is_ascii_digit() || w[0] == b')') && b"+-*/^".contains(&w[1]);
+    let operates =
+        |w: &[u8]| (w[0].is_ascii_digit() || b").".contains(&w[0])) && b"+-*/^".contains(&w[1]);
     if !expr.as_bytes().windows(2).any(operates)
         || !expr
             .chars()
@@ -1175,6 +1181,9 @@ mod tests {
     #[test]
     fn calculations_and_code_points() {
         assert_eq!(candidates("1＋2＝"), ["3", "1+2=3"]);
+        assert_eq!(candidates("1.+2=")[0], "3");
+        assert!(candidates("9:+5").is_empty());
+        assert!(candidates("1/+2").is_empty());
         assert_eq!(candidates("(1+2)*3="), ["9", "(1+2)*3=9"]);
         assert_eq!(candidates("10／4＝")[0], "2.5");
         assert_eq!(candidates("2^10=")[0], "1024");

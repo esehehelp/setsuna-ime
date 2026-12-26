@@ -298,6 +298,10 @@ pub const CLASSES: [&str; 17] = [
     "other", "noun", "propn", "verb", "adj", "adjn", "adv", "adnom", "conj", "intj", "part", "aux",
     "pref", "suff", "sym", "verbta", "verbda",
 ];
+
+pub(crate) fn class_name(class: u8) -> &'static str {
+    CLASSES.get(usize::from(class)).copied().unwrap_or_default()
+}
 /// The class of a prefix.
 const PREFIX: usize = 12;
 const KNOWN_WORD: f32 = 14.0;
@@ -611,7 +615,7 @@ impl Lexicon {
     }
 
     pub fn is_a_counter(&self, word: &str, reading: &str) -> bool {
-        let counter = |e: &Entry<'_>| CLASSES[usize::from(e.class)] == "suff";
+        let counter = |e: &Entry<'_>| class_name(e.class) == "suff";
         let ids: Vec<u16> = self
             .get("匹")
             .iter()
@@ -633,7 +637,7 @@ impl Lexicon {
         !self
             .get(kana)
             .iter()
-            .any(|e| matches!(CLASSES[usize::from(e.class)], "part" | "aux" | "suff"))
+            .any(|e| matches!(class_name(e.class), "part" | "aux" | "suff"))
     }
 
     fn begins_a_word(&self, start: &str, below: f32) -> bool {
@@ -1354,9 +1358,17 @@ impl Lexicon {
                 let mut next: Vec<(usize, f32, Vec<usize>)> = Vec::new();
                 for &(at, cost, ref starts) in paths.iter().filter(|p| p.0 < r.len()) {
                     let mut take = |len: usize, c: f32| {
+                        let (to, cost) = (at + len, cost + c);
+                        let same = next.iter().position(|p| p.0 == to);
+                        if same.is_some_and(|i| next[i].1 <= cost) {
+                            return;
+                        }
                         let mut s = starts.clone();
                         s.push(at);
-                        next.push((at + len, cost + c, s));
+                        match same {
+                            Some(i) => next[i] = (to, cost, s),
+                            None => next.push((to, cost, s)),
+                        }
                     };
                     if i == guessed {
                         (1..=3)
@@ -2767,6 +2779,19 @@ mod tests {
         assert_eq!(lex.split_reading("人々", "ひとびと"), Some(vec![0, 2]));
         // a word read whole (今日) has no reading of its chars
         assert_eq!(lex.split_reading("今日", "きょう"), None);
+    }
+
+    #[test]
+    fn many_readings_of_a_long_run_are_split_at_once() {
+        let lex =
+            Lexicon::from_table("木\tき\t9.0\tnoun\n木\tき\t10.0\tpropn\n木\tもく\t9.0\tnoun\n");
+        let text = format!("{}山", "木".repeat(40));
+        let reading = format!("{}さん", "き".repeat(40));
+        let at = std::time::Instant::now();
+        let split = lex.split_by_the_rest(&text, &reading);
+        assert_eq!(split, Some((0..=40).collect()));
+        assert!(at.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(class_name(u8::MAX), "");
     }
 
     #[test]

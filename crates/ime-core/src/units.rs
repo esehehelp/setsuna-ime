@@ -360,6 +360,8 @@ const MISREAD: &[(&str, char, &str)] = &[
 
 fn mended(reading: &str, text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    let read = crate::postprocess::reading_of_each(text, reading).unwrap_or_default();
+    let said_so = |i: usize, kana: &str| read.get(i).is_none_or(|said| said == kana);
     let mut out = String::with_capacity(text.len());
     for (i, &c) in chars.iter().enumerate() {
         let digits = chars[..i]
@@ -371,10 +373,9 @@ fn mended(reading: &str, text: &str) -> String {
             '部' => digits < i && chars[i - digits - 1] == '割',
             _ => chars.get(i + 1).is_some_and(|&c| is_digit(c)),
         };
-        match MISREAD
-            .iter()
-            .find(|(kana, wrong, _)| *wrong == c && reading.contains(kana))
-        {
+        match MISREAD.iter().find(|(kana, wrong, _)| {
+            *wrong == c && reading.contains(kana) && (c == '部' || said_so(i, kana))
+        }) {
             Some((_, _, right)) if digits > 0 && then => out.push_str(right),
             _ => out.push(c),
         }
@@ -385,7 +386,14 @@ fn mended(reading: &str, text: &str) -> String {
 fn in_the_scale_said(reading: &str, text: String) -> String {
     let mut text = text;
     let said = |u: &&Unit| {
-        (u.kana.starts_with("みり") || u.kana.starts_with("めが")) && reading.contains(&u.kana)
+        let other = match u.kana.strip_prefix("みり") {
+            Some(unit) => format!("めが{unit}"),
+            None => match u.kana.strip_prefix("めが") {
+                Some(unit) => format!("みり{unit}"),
+                None => return false,
+            },
+        };
+        reading.contains(&u.kana) && !reading.contains(&other)
     };
     for sign in units().iter().filter(said).flat_map(|u| &u.signs) {
         let (scale, unit) = sign.split_at(1);
@@ -408,7 +416,7 @@ fn in_the_scale_said(reading: &str, text: String) -> String {
     text
 }
 
-fn with_a_point(text: &str) -> Option<String> {
+fn with_a_point(reading: &str, text: &str) -> Option<String> {
     let chars: Vec<char> = text.chars().collect();
     let is_numeral = |c: &char| crate::postprocess::numeral(*c) || *c == '零';
     let one = |c: char| match c {
@@ -434,21 +442,31 @@ fn with_a_point(text: &str) -> Option<String> {
             if whole.is_empty() || digits.is_empty() || !chars.get(end).is_none_or(ends) {
                 return None;
             }
+            let typed = reading.contains(&format!("てん{digits}"));
+            if typed && (digits.len() > 1 || chars.get(end) == Some(&'円')) {
+                return None;
+            }
             let whole = crate::postprocess::number_said(&whole)?;
             let [head, tail] = [&chars[..start], &chars[end..]].map(String::from_iter);
             Some(format!("{head}{whole}.{digits}{tail}"))
         })
 }
 
-fn with_points(reading: &str, list: Vec<String>, shown: impl Fn(String) -> String) -> Vec<String> {
+fn with_points(
+    reading: &str,
+    list: Vec<String>,
+    numbers: bool,
+    shown: impl Fn(String) -> String,
+) -> Vec<String> {
+    let typed = reading.contains(is_digit);
     let mut out: Vec<String> = Vec::with_capacity(list.len() + 1);
     for (i, text) in list.into_iter().enumerate() {
-        let number = with_a_point(&text);
+        let number = with_a_point(reading, &text).filter(|_| numbers || typed);
         let stays = number.is_none() || i == 0 || !text.contains(is_digit);
         out.extend(number.map(&shown));
         out.extend(stays.then_some(text));
     }
-    if let Some(number) = crate::numbers::decimal(reading) {
+    if let Some(number) = crate::numbers::decimal(reading).filter(|_| numbers) {
         let is_a_word = reading.ends_with("てんに") || reading.starts_with("はってん");
         let at = usize::from(is_a_word);
         put(&mut out, at, shown(number));
@@ -462,6 +480,7 @@ pub fn arrange(
     reading: &str,
     context: &str,
     mut list: Vec<String>,
+    numbers: bool,
     shown: impl Fn(String) -> String,
     chosen: impl FnOnce() -> Vec<(String, String)>,
 ) -> Vec<String> {
@@ -479,16 +498,16 @@ pub fn arrange(
             .collect();
     }
     if reading.contains("てん") {
-        list = with_points(reading, list, &shown);
+        list = with_points(reading, list, numbers, &shown);
     }
-    let measured = units().iter().find_map(|u| {
+    let measured = units().iter().filter(|_| numbers).find_map(|u| {
         let said = reading.strip_suffix(u.kana.as_str())?;
         let whole = || crate::numbers::kana_number(said).filter(|_| u.leads);
         let number = crate::numbers::decimal(said).or_else(|| Some(whole()?.to_string()))?;
         Some(format!("{number}{}", u.kana))
     });
     let reading = measured.as_deref().unwrap_or(reading);
-    if let Some((word, signs)) = sum(reading) {
+    if let Some((word, signs)) = sum(reading).filter(|_| numbers) {
         let named = [reading.to_string(), word.replace("かける", "掛ける")];
         if list.first().is_none_or(|top| !named.contains(top)) {
             put(&mut list, 0, shown(word));
@@ -571,7 +590,7 @@ mod tests {
 
     fn list(reading: &str, context: &str, given: &[&str]) -> Vec<String> {
         let given = given.iter().map(|s| s.to_string()).collect();
-        arrange(reading, context, given, |s| s, Vec::new)
+        arrange(reading, context, given, true, |s| s, Vec::new)
     }
 
     #[test]
@@ -597,6 +616,44 @@ mod tests {
             list("みりあんぺあ", "", &["DMA", "MAC"]),
             ["DMA", "mA", "MAC"]
         );
+    }
+
+    #[test]
+    fn no_number_is_added_when_number_candidates_are_off() {
+        for (reading, given) in [
+            ("さんてんいちよん", "三点一四"),
+            ("10たす5", "10多数5"),
+            ("さんてんごきろ", "三点五キロ"),
+        ] {
+            let with = |numbers: bool| {
+                arrange(
+                    reading,
+                    "",
+                    vec![given.to_string()],
+                    numbers,
+                    |s| s,
+                    Vec::new,
+                )
+            };
+            assert_eq!(with(false), [given]);
+            assert!(with(true).len() > 1, "{reading}");
+        }
+        let kept = arrange("10きろ", "", vec!["10キロ".into()], false, |s| s, Vec::new);
+        assert!(kept.contains(&"10km".to_string()), "{kept:?}");
+    }
+
+    #[test]
+    fn a_rule_applies_only_where_the_reading_says_so() {
+        for (reading, given) in [
+            ("1みりわっとと2めがわっと", "1mWと2MW"),
+            ("5みりぼるとと3めがぼると", "5mVと3MV"),
+            ("4く2だいをみかける", "4駆2台を見かける"),
+            ("1てん500えん", "1点500円"),
+            ("3てん100えん", "3点100円"),
+        ] {
+            assert_eq!(list(reading, "", &[given])[0], given, "{reading}");
+        }
+        assert_eq!(list("1てん5ばい", "", &["1点5倍"])[0], "1.5倍");
     }
 
     #[test]
@@ -665,7 +722,7 @@ mod tests {
                 .iter()
                 .map(|(r, c)| (r.to_string(), c.to_string()))
                 .collect();
-            arrange(reading, "", given, |s| s, || chosen)[0].clone()
+            arrange(reading, "", given, true, |s| s, || chosen)[0].clone()
         };
         let volts = [("22ぼると", "22ボルト")];
         assert_eq!(first("5ぼると", "5V", &volts), "5ボルト");

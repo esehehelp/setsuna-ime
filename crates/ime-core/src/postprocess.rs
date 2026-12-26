@@ -404,9 +404,13 @@ pub fn drop_broken_numbers(reading: &str, candidates: Vec<String>) -> Vec<String
     let zero_read = reading.contains("ぜろ")
         || reading.contains("れい")
         || reading.chars().any(|c| to_half(c) == '0');
+    let mie = reading.contains("みえ");
     candidates
         .into_iter()
-        .filter(|c| !breaks_a_number(c, zero_read))
+        .filter(|c| match mie && c.contains("三重") {
+            true => !breaks_a_number(&c.replace("三重", "県"), zero_read),
+            false => !breaks_a_number(c, zero_read),
+        })
         .collect()
 }
 
@@ -457,6 +461,13 @@ pub fn drop_misread_digits(reading: &str, candidates: Vec<String>) -> Vec<String
 
 fn particle_after_count(s: &[char], reading: &[char]) -> bool {
     let kana = |c: char| matches!(c, '\u{3041}'..='\u{3096}') && !"つかこず".contains(c);
+    let typed = std::cell::OnceCell::new();
+    let is_typed = |i: usize| {
+        typed
+            .get_or_init(|| crate::reading_align::typed_chars(s, reading))
+            .as_ref()
+            .is_some_and(|typed| typed[i].is_some())
+    };
     reading.contains(&'に')
         && (2..s.len()).any(|i| {
             matches!(s[i], '2' | '二')
@@ -465,6 +476,7 @@ fn particle_after_count(s: &[char], reading: &[char]) -> bool {
                 && s.get(i + 1).is_none_or(|&c| {
                     kana(c) || is_symbol(c) && !s.get(i + 2).is_some_and(|&n| numeral(n))
                 })
+                && !is_typed(i)
         })
 }
 
@@ -491,6 +503,10 @@ const NO_VERB_ENDS_SO: &[&str] = &[
     "自分",
 ];
 
+fn particle_or_end(c: char) -> bool {
+    "はがをにでともへのしてただるすい".contains(c)
+}
+
 pub fn hand_after_a_stop(
     reading: &str,
     context: &str,
@@ -501,8 +517,19 @@ pub fn hand_after_a_stop(
     let starts = |text: &str, i: usize| {
         let said = &text[..i];
         let before = said.chars().next_back();
+        let after_a_noun = |c: char| {
+            let noun = &said[..said.len() - c.len_utf8()];
+            let ends = |s: &str| {
+                s.chars()
+                    .next_back()
+                    .or_else(|| context.chars().next_back())
+            };
+            let before_long = noun.strip_suffix('や').filter(|_| c == 'が').map(ends);
+            let yagate = before_long.is_some_and(|c| stop(c) || c.is_some_and(particle_or_end));
+            !yagate && !stop(ends(noun))
+        };
         stop(before.or_else(|| context.chars().next_back()))
-            || before.is_some_and(|c| "はがを".contains(c))
+            || before.is_some_and(|c| "はがを".contains(c) && after_a_noun(c))
             || NO_VERB_ENDS_SO.iter().any(|w| {
                 said.strip_suffix(w)
                     .is_some_and(|b| !w.ends_with('れ') || stop(b.chars().next_back()))
@@ -920,6 +947,14 @@ const GOING_ON: &[&str] = &[
     "全部",
 ];
 
+pub(crate) fn reading_of_each(text: &str, reading: &str) -> Option<Vec<String>> {
+    let text: Vec<char> = text.chars().collect();
+    let reading: Vec<char> = reading.chars().map(to_half).collect();
+    let ranges = crate::reading_align::align(&text, &reading)?;
+    let said = |&(a, b): &(usize, usize)| reading[a..b].iter().collect();
+    Some(ranges.iter().map(said).collect())
+}
+
 pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String>) -> Vec<String> {
     let mends = reading.contains("なお");
     let scares = reading.contains("こわ") && !reading.contains("つよ");
@@ -945,17 +980,22 @@ pub fn usual_verb_first(reading: &str, context: &str, mut candidates: Vec<String
             || because
             || GOING_ON.iter().any(|w| top[..i].ends_with(w))
     };
+    let read = scares
+        .then(|| reading_of_each(top, reading))
+        .flatten()
+        .unwrap_or_default();
     let mut usual = String::with_capacity(top.len());
     let mut before = None;
-    for (i, c) in top.char_indices() {
+    for (n, (i, c)) in top.char_indices().enumerate() {
         let after = &top[i + c.len_utf8()..];
+        let is_scary = || read.get(n).is_none_or(|said| said.contains("こわ"));
         let verb = |ends: &str| after.starts_with(|c| ends.contains(c));
         let compound = before.is_some_and(|b| "政明統自完根法退主湯全難不".contains(b));
         usual.push(match c {
             '治' if mends && !compound && verb("らりるれろっしすさせそ") && !ill() => {
                 '直'
             }
-            '強' if scares && verb("いくかさ") => '怖',
+            '強' if scares && verb("いくかさ") && is_scary() => '怖',
             '勧' if begins(i)
                 && after.strip_prefix('め').is_some_and(|rest| {
                     rest.is_empty() && !context.ends_with('の')
@@ -1120,6 +1160,7 @@ pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<Stri
         return candidates;
     };
     let mut said: Vec<char> = top.chars().collect();
+    let read = reading_of_each(top, reading).unwrap_or_default();
     let no_digit = |c: &&char| !half(**c).is_ascii_digit();
     let mut last_or = false;
     for i in 1..said.len() {
@@ -1152,6 +1193,7 @@ pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<Stri
             Some(_) => false,
             None => day && (model || last_or) && typed.contains(&format!("{left}か")),
         };
+        let or = or && read.get(i).is_none_or(|said| said.starts_with('か'));
         if or {
             said[i] = 'か';
         }
@@ -1267,7 +1309,12 @@ fn particle_in_kanji(better: &[char], text: &[char]) -> Option<usize> {
     let (at, None) = (unlike.next()?, unlike.next()) else {
         return None;
     };
-    let what_does = at == 0 && better[0] != 'の' && matches!(text[1], 'が' | 'を');
+    let spelt_out = || {
+        better[0] == 'は'
+            && better.iter().all(|&c| crate::reading_align::is_kana(c))
+            && "にはもでの".contains(text[1])
+    };
+    let what_does = at == 0 && better[0] != 'の' && (matches!(text[1], 'が' | 'を') || spelt_out());
     let in_kanji = PARTICLES_IN_KANJI
         .iter()
         .any(|(kana, kanji)| better[at] == *kana && kanji.contains(text[at]));
@@ -1321,20 +1368,26 @@ fn has_digit_out_of_place(s: &[char], better: &[Vec<char>]) -> bool {
         if !one_word || after.is_some_and(|c| counter(c) || !(kanji(c) || hira(c))) {
             continue;
         }
-        let instead = |fits: fn(char) -> bool| {
-            better.iter().any(|b| {
-                b.len() == s.len() + start + 1 - i
-                    && fits(b[start])
-                    && b[..start] == s[..start]
-                    && b[start + 1..] == s[i..]
-            })
+        let stands_in = |b: &[char], fits: &dyn Fn(char) -> bool| {
+            b.len() == s.len() + start + 1 - i
+                && fits(b[start])
+                && b[..start] == s[..start]
+                && b[start + 1..] == s[i..]
         };
+        let instead = |fits: fn(char) -> bool| better.iter().any(|b| stands_in(b, &fits));
+        let value = s[start].to_digit(10).filter(|_| i == start + 1);
+        let as_the_first = better.first().is_some_and(|b| {
+            stands_in(b, &|c| match value {
+                Some(_) => digit_said(c) == value,
+                None => c == '十',
+            })
+        });
         let glued = start.checked_sub(1).is_some_and(|b| match s[b] {
             c if hira(c) => !particle(c) && !after.is_some_and(particle),
             c if kanji(c) => !NUMBERED.contains(c) && !(counter(c) && b > 0 && numeral(s[b - 1])),
             _ => false,
         });
-        let first = s[start..i] == ['1'] && instead(|c| c == '一');
+        let first = as_the_first || s[start..i] == ['1'] && instead(|c| c == '一');
         let for_kana =
             !after.is_none_or(particle) && instead(|c| matches!(c, '\u{3041}'..='\u{3096}'));
         if glued && !first || for_kana {
@@ -1709,7 +1762,10 @@ fn in_digits(text: &str) -> Option<String> {
     let mut out = String::new();
     for run in runs() {
         if numeral(run[0]) {
-            out.push_str(&crate::numbers::man(number_said(run)?));
+            match number_said(run)? {
+                0 => out.push('0'),
+                n => out.push_str(&crate::numbers::man(n)),
+            }
         } else {
             out.extend(run);
         }
@@ -3212,6 +3268,55 @@ mod tests {
         ] {
             assert_eq!(listed(reading, &[top]), [top]);
         }
+    }
+
+    #[test]
+    fn a_rule_leaves_what_is_read_otherwise_alone() {
+        let v = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for (reading, top) in [
+            ("こわいけどこころづよい", "怖いけど心強い"),
+            ("こわいけどてごわい", "怖いけど手強い"),
+        ] {
+            assert_eq!(usual_verb_first(reading, "", v(&[top])), [top]);
+        }
+        for (reading, top) in [
+            ("1か2、ひりつは1たい2", "1か2、比率は1対2"),
+            ("A4かA3で1たい1", "A4かA3で1対1"),
+        ] {
+            assert_eq!(or_between_values(reading, v(&[top])), [top]);
+        }
+        for (reading, top) in [
+            ("やがてあらいながされる", "やがて洗い流される"),
+            ("それがやがてあらわれる", "それがやがて洗われる"),
+            ("はてあらい", "はて洗い"),
+        ] {
+            assert_eq!(hand_after_a_stop(reading, "", v(&[top]), |_| false), [top]);
+        }
+        let hand = hand_after_a_stop("ははがてあらい", "", v(&["母がて洗い"]), |_| {
+            false
+        });
+        assert_eq!(hand[0], "母が手洗い");
+        assert_eq!(
+            drop_broken_numbers("みえ1くのこうほしゃ", v(&["三重1区の候補者"])),
+            ["三重1区の候補者"]
+        );
+        assert!(drop_broken_numbers("にじゅうさん", v(&["2重3"])).is_empty());
+        assert_eq!(
+            drop_misread_digits("1にち2さじ", v(&["1日2さじ", "1日2匙"])),
+            ["1日2さじ", "1日2匙"]
+        );
+        assert_eq!(
+            drop_misread_digits("3がつ5にちに", v(&["3月5日に", "3月5日2"])),
+            ["3月5日に"]
+        );
+        assert_eq!(
+            drop_digits_out_of_place("しんどごじゃく", v(&["震度五弱", "震度5弱", "震度後弱"])),
+            ["震度五弱", "震度5弱", "震度後弱"]
+        );
+        assert_eq!(
+            other_numerals_second("にじゅうじれいふん", v(&["二十時〇分"])),
+            ["二十時〇分", "20時0分"]
+        );
     }
 
     #[test]
