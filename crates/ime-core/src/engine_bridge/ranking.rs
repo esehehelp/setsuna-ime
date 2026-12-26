@@ -1432,6 +1432,9 @@ impl EngineBridge {
                 lex.is_a_drawn_out_word(kana)
             });
             arranged = crate::postprocess::drawn_out_from_its_word(lex, reading, arranged);
+            arranged = crate::postprocess::drop_particles_in_kanji(arranged, |word| {
+                !lex.get(word).is_empty()
+            });
             if rerank {
                 arranged = crate::postprocess::no_kana_left_over_at_a_start(
                     &self.ctx.context,

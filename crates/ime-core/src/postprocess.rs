@@ -1225,6 +1225,55 @@ pub fn one_sound_in_whole(reading: &str, mut candidates: Vec<String>) -> Vec<Str
     candidates
 }
 
+const PARTICLES_IN_KANJI: &[(char, &str)] = &[
+    ('は', "波歯葉刃羽覇"),
+    ('が', "画我賀蛾雅牙芽"),
+    ('に', "二似煮荷尼弐"),
+    ('と', "都戸途斗砥徒"),
+    ('も', "藻喪裳"),
+    ('の', "野之乃"),
+    ('を', "尾緒雄"),
+    ('へ', "屁辺"),
+];
+const WORD_AROUND: usize = 5;
+
+pub fn drop_particles_in_kanji(
+    mut candidates: Vec<String>,
+    is_word: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let chars: Vec<Vec<char>> = candidates.iter().map(|c| c.chars().collect()).collect();
+    let mut i = 0;
+    candidates.retain(|_| {
+        let (this, better) = (&chars[i], &chars[..i]);
+        i += 1;
+        let Some(at) = better.iter().find_map(|b| particle_in_kanji(b, this)) else {
+            return true;
+        };
+        let from = at.saturating_sub(WORD_AROUND - 1);
+        (from..=at).any(|start| {
+            let ends = (at + 1).max(start + 2)..=this.len().min(start + WORD_AROUND);
+            ends.into_iter()
+                .any(|end| is_word(&this[start..end].iter().collect::<String>()))
+        })
+    });
+    candidates
+}
+
+fn particle_in_kanji(better: &[char], text: &[char]) -> Option<usize> {
+    if better.len() != text.len() || text.len() < 3 {
+        return None;
+    }
+    let mut unlike = (0..text.len()).filter(|&i| better[i] != text[i]);
+    let (at, None) = (unlike.next()?, unlike.next()) else {
+        return None;
+    };
+    let what_does = at == 0 && better[0] != 'の' && matches!(text[1], 'が' | 'を');
+    let in_kanji = PARTICLES_IN_KANJI
+        .iter()
+        .any(|(kana, kanji)| better[at] == *kana && kanji.contains(text[at]));
+    (in_kanji && !what_does).then_some(at)
+}
+
 const COUNTED: &str =
     "つカヵヶケ次進重乗色択連極種校型系万千億兆百十文字行列桁線通食泊発品組対勝敗打球手段級\
     課限節項条版棟室戸世代両束箱袋缶皿面幕場編巡周往厘升合坪畳里丁浪軸塁投拍音局尾輪葉株粒滴房基\
@@ -2155,6 +2204,44 @@ impl CharRules {
 mod tests {
     use super::*;
     use crate::config::{PunctuationStyle, Replacement};
+
+    #[test]
+    fn a_particle_written_in_kanji_is_not_listed() {
+        let words = ["衝撃波", "映画", "今野", "煮だし", "問題"];
+        let left = |list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            drop_particles_in_kanji(list, |w| words.contains(&w)).join(" ")
+        };
+        for (list, want) in [
+            (
+                &["問題は", "問題波", "問題派", "問題歯"][..],
+                "問題は 問題派",
+            ),
+            (&["人間はもっと", "人間波もっと"], "人間はもっと"),
+            (&["ユーザーが", "ユーザー画"], "ユーザーが"),
+            (&["に戻そう", "似戻そう", "2戻そう"], "に戻そう 2戻そう"),
+            (&["にだして", "煮だして", "二だして"], "にだして 煮だして"),
+            (
+                &["ラヴィとコックス", "ラヴィ都コックス"],
+                "ラヴィとコックス",
+            ),
+            (&["今のところ", "今野ところ"], "今のところ 今野ところ"),
+            (&["衝撃は", "衝撃波"], "衝撃は 衝撃波"),
+            (&["問題波", "問題は"], "問題波 問題は"),
+            (&["木は", "木葉"], "木は 木葉"),
+            (
+                &["はがいたい", "歯がいたい", "葉がいたい"],
+                "はがいたい 歯がいたい 葉がいたい",
+            ),
+            (&["にもかかわらず", "似もかかわらず"], "にもかかわらず"),
+            (&["のがいい", "野がいい"], "のがいい"),
+            (&["問題が", "問題は"], "問題が 問題は"),
+            (&["は", "波"], "は 波"),
+            (&[], ""),
+        ] {
+            assert_eq!(left(list), want);
+        }
+    }
 
     #[test]
     fn a_digit_glued_to_a_word_is_not_listed() {
