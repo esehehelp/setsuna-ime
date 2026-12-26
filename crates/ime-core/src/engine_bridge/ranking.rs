@@ -1420,6 +1420,7 @@ impl EngineBridge {
             arranged = crate::postprocess::drawn_out_in_hiragana(reading, arranged, |kana| {
                 lex.is_a_drawn_out_word(kana)
             });
+            arranged = crate::postprocess::drawn_out_from_its_word(lex, reading, arranged);
             if rerank {
                 arranged = crate::postprocess::no_kana_left_over_at_a_start(
                     &self.ctx.context,

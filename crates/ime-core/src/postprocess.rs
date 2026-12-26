@@ -1020,6 +1020,99 @@ pub fn drawn_out_in_hiragana(
     candidates
 }
 
+const DRAWN_OUT_KANA: std::ops::RangeInclusive<usize> = 2..=8;
+const DRAWN_OUT_FROM: usize = 6;
+const DRAWN_OUT_WORD: f32 = 15.0;
+const DRAWN_OUT_NEAR: f32 = 2.0;
+const DRAWN_OUT_LISTED: f32 = 4.0;
+const DRAWN_OUT_FAR: f32 = 10.0;
+const DRAWN_OUT_AT: usize = 2;
+const LOANWORD_FIRST: usize = 4;
+const DRAWN_OUT_APART: f32 = 1.0;
+const USUAL_WORD: f32 = 11.0;
+
+pub fn drawn_out_from_its_word(
+    lexicon: &crate::lexicon::Lexicon,
+    reading: &str,
+    mut candidates: Vec<String>,
+) -> Vec<String> {
+    let word = reading.trim_end_matches('ー');
+    let mark = &reading[word.len()..];
+    if mark.is_empty()
+        || !DRAWN_OUT_KANA.contains(&word.chars().count())
+        || !word.chars().all(|c| ('ぁ'..='ゖ').contains(&c))
+    {
+        return candidates;
+    }
+    let words = lexicon.convert(word, DRAWN_OUT_FROM);
+    let Some((plain, usual)) = words.first().filter(|w| w.1 <= DRAWN_OUT_WORD) else {
+        return candidates;
+    };
+    let said = lexicon.is_a_drawn_out_word(reading);
+    let loanword = || {
+        let katakana = crate::kana_candidates::to_katakana(reading);
+        lexicon.get(&katakana).iter().any(|e| e.reading == reading)
+    };
+    if !said && !loanword() {
+        return candidates;
+    }
+    let plain_kanji = |w: &str| {
+        let one_word = || lexicon.get(w).iter().any(|e| e.reading == word);
+        w.chars().any(crate::reading_align::is_kanji)
+            && !w.chars().any(|c| to_half(c).is_ascii_alphanumeric())
+            && (!w.chars().any(numeral) || one_word())
+    };
+    let written: Vec<&(String, f32)> = words.iter().filter(|(w, _)| plain_kanji(w)).collect();
+    if said {
+        let kana = |c: &str| {
+            c.chars()
+                .all(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー'))
+        };
+        let read = |c: &str| lexicon.cost(c.trim_end_matches('ー'), word);
+        let far = |c: &str| !kana(c) && read(c).is_none_or(|c| c > usual + DRAWN_OUT_FAR);
+        if candidates.first().is_some_and(|top| far(top)) {
+            let one_writing = match written[..] {
+                [(w, _)] => w == plain,
+                [(w, cost), (_, next), ..] => w == plain && next - cost >= DRAWN_OUT_APART,
+                _ => false,
+            };
+            let whole = if one_writing {
+                format!("{plain}{mark}")
+            } else {
+                reading.to_string()
+            };
+            candidates.retain(|c| *c != whole);
+            candidates.insert(0, whole);
+        }
+        candidates.retain(|c| !c.chars().any(|c| to_half(c).is_ascii_alphabetic()));
+    }
+    let (most, dearest) = if said {
+        (DRAWN_OUT_AT, usual + DRAWN_OUT_NEAR)
+    } else {
+        (LOANWORD_FIRST, USUAL_WORD.min(usual + DRAWN_OUT_NEAR))
+    };
+    let whole = |w: &(String, f32)| format!("{}{mark}", w.0);
+    let listed = candidates
+        .iter()
+        .find(|c| {
+            let mut near = written.iter().filter(|w| w.1 <= usual + DRAWN_OUT_LISTED);
+            near.any(|w| **c == whole(w))
+        })
+        .cloned();
+    let usual_one = || {
+        let found = written.iter().find(|(_, c)| *c <= dearest);
+        found.map(|w| whole(w))
+    };
+    if let Some(text) = listed.or_else(usual_one) {
+        let at = most.min(candidates.len());
+        if !candidates[..at].contains(&text) {
+            candidates.retain(|c| *c != text);
+            candidates.insert(at.min(candidates.len()), text);
+        }
+    }
+    candidates
+}
+
 pub fn or_between_values(reading: &str, mut candidates: Vec<String>) -> Vec<String> {
     let half = |c: char| to_half(c).to_ascii_lowercase();
     let typed: String = reading.chars().map(half).collect();
@@ -1992,6 +2085,61 @@ impl CharRules {
 mod tests {
     use super::*;
     use crate::config::{PunctuationStyle, Replacement};
+
+    #[test]
+    fn a_word_drawn_out_is_listed_as_the_word_is_written() {
+        let lexicon = crate::lexicon::Lexicon::from_table(
+            "無理\tむり\t9.6\tnoun\n凄い\tすごい\t11.9\tadj\nすごい\tすごい\t10.7\tadj\n\
+             了解\tりょうかい\t11.5\tnoun\n領海\tりょうかい\t13.0\tnoun\n好き\tすき\t8.8\tadjn\n\
+             スキー\tすきー\t11.0\tnoun\nユーザー\tゆーざー\t9.0\tnoun\nだめ\tだめ\t11.3\tadjn\n\
+             乙\tおつ\t14.0\tnoun\nカレー\tかれー\t11.0\tnoun\nお疲れ\tおつかれ\t13.2\tnoun\n\
+             東京\tとうきょう\t8.0\tnoun\n強い\tこわい\t10.4\tadj\n怖い\tこわい\t11.0\tadj\n\
+             ごめん\tごめん\t9.0\tint\n面\tめん\t9.0\tnoun\n五\tご\t2.0\tnoun\n\
+             いく\tいく\t7.2\tverb\n行く\tいく\t9.1\tverb\n育\tいく\t12.7\tpropn\nタクシー\tたくしー\t10.0\tnoun\n\
+             託し\tたくし\t13.3\tverb\n",
+        );
+        let listed = |reading: &str, list: &[&str]| {
+            let list = list.iter().map(|c| c.to_string()).collect();
+            drawn_out_from_its_word(&lexicon, reading, list).join(" ")
+        };
+        for (reading, list, want) in [
+            ("むりー", &["むりー", "ムリー"][..], "むりー ムリー 無理ー"),
+            ("むりー", &["無理ー", "むりー"], "無理ー むりー"),
+            ("むりーー", &["むりーー"], "むりーー 無理ーー"),
+            ("すごいー", &["すごE", "すごいー"], "すごいー 凄いー"),
+            (
+                "りょうかいー",
+                &["良かE", "良かいー", "了解ー"],
+                "了解ー 良かいー",
+            ),
+            (
+                "おつかれー",
+                &["乙カレー", "おつかれー", "オツカレー"],
+                "お疲れー 乙カレー おつかれー オツカレー",
+            ),
+            ("すきー", &["スキー", "すきー"], "スキー すきー 好きー"),
+            ("だめー", &["だめー", "ダメー"], "だめー ダメー"),
+            (
+                "こわいー",
+                &["こわE", "強いー", "怖いー"],
+                "こわいー 強いー 怖いー",
+            ),
+            ("ごめんー", &["ごめんー", "ゴメンー"], "ごめんー ゴメンー"),
+            (
+                "いくー",
+                &["いくー", "イクー", "育ー", "行くー"],
+                "いくー イクー 行くー 育ー",
+            ),
+            ("たくしー", &["タクシー", "たくしー"], "タクシー たくしー"),
+            ("ゆーざー", &["ユーザー"], "ユーザー"),
+            ("むり", &["無理"], "無理"),
+            ("ー", &["ー"], "ー"),
+            ("とうきょうー", &["東京ー"], "東京ー"),
+        ] {
+            assert_eq!(listed(reading, list), want, "{reading}");
+        }
+        assert!(drawn_out_from_its_word(&lexicon, "むりー", Vec::new()).len() == 1);
+    }
 
     #[test]
     fn a_number_in_the_other_numerals_comes_second() {
