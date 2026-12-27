@@ -15,6 +15,8 @@ name = "setsuna-engine"
 path = "src/bin/main.rs"
 
 [dependencies]
+# Only the daemon links the host's reading lexicon; EngineSession stays dictionary-free.
+setsuna-core = { path = "../ime-core" }
 memmap2 = "0.9"
 setsuna-artifact = { path = "../artifact" }
 # `--analyzer`: the daemon answers `analyze` requests too

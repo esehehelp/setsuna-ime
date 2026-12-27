@@ -2488,6 +2488,7 @@ dependencies = [
  "serde_json",
  "setsuna-analyzer",
  "setsuna-artifact",
+ "setsuna-core",
  "setsuna-pipe",
  "unicode-normalization",
 ]

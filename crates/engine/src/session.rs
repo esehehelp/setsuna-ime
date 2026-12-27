@@ -137,7 +137,10 @@ impl Beside {
     }
 }
 
+type SegmentScore = Arc<dyn Fn(&str, &mut [Candidate]) + Send + Sync>;
+
 pub struct EngineSession {
+    segment_score: Option<(SegmentScore, bool)>,
     pub tokenizer: Arc<SharedCharTokenizer>,
     /// The proposal graph (CTC) or the AR decoder's graphs.
     model: Arc<Model>,
@@ -228,6 +231,27 @@ impl ProposalCache {
 const CHUNK_CACHE: usize = 64;
 
 impl EngineSession {
+    /// Install a reading prior when starting the session, before its first conversion.
+    pub fn with_segment_score(
+        mut self,
+        score: impl Fn(&str, &mut [Candidate]) + Send + Sync + 'static,
+    ) -> Self {
+        self.segment_score = Some((Arc::new(score), true));
+        self.chunk_cache.clear();
+        self.beside = None;
+        self
+    }
+
+    pub fn enable_segment_score(&mut self, enabled: bool) {
+        if let Some((_, active)) = &mut self.segment_score {
+            if *active != enabled {
+                *active = enabled;
+                self.chunk_cache.clear();
+                self.beside = None;
+            }
+        }
+    }
+
     pub fn from_manifest(manifest: &CtcNatManifest) -> Result<Self> {
         Self::from_manifest_with_corrector(manifest, None, None)
     }
@@ -326,6 +350,7 @@ impl EngineSession {
             crf,
             reranker,
             reranker_source,
+            segment_score: None,
             seq_len: manifest.max_seq_len,
             config,
             chunk_cache: HashMap::new(),
@@ -343,6 +368,7 @@ impl EngineSession {
             crf: self.crf.clone(),
             reranker: self.reranker.as_ref().map(NativeReranker::twin),
             reranker_source: self.reranker_source.clone(),
+            segment_score: self.segment_score.clone(),
             seq_len: self.seq_len,
             config: self.config.clone(),
             chunk_cache: HashMap::new(),
@@ -654,6 +680,9 @@ impl EngineSession {
         } else {
             self.convert_span(context, reading)?
         };
+        if let Some((score, true)) = &self.segment_score {
+            score(reading, &mut candidates);
+        }
         if let Some(reranker) = self.reranker.as_mut() {
             reranker.rescore_candidates(context, &mut candidates);
         }

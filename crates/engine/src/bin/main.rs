@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use setsuna_analyzer::{Analyzer, Token};
 use setsuna_artifact::CtcNatManifest;
 use setsuna_engine::candidate::identity_pos;
+use setsuna_engine::pipeline::symtoken::restore_width;
 use setsuna_engine::translate::background::Background;
 use setsuna_engine::translate::Translator;
 use setsuna_engine::{Candidate, CandidateSource, ConversionRequest, EngineSession};
@@ -91,6 +92,22 @@ struct EngineArgs {
     /// Overrides any reranker bundled in `--manifest`.
     #[arg(long)]
     reranker: Option<PathBuf>,
+
+    /// Opt in to the host's reading cost on the final beam. Leave unset if the host scores it.
+    #[arg(long)]
+    reading_lexicon: Option<PathBuf>,
+
+    /// Penalty per nat of excess reading cost (capped at 20 nats).
+    #[arg(long, requires = "reading_lexicon")]
+    reading_weight: Option<f32>,
+
+    /// Apply the reading prior to each segment before the LM gate, not to the final list.
+    #[arg(long, requires = "reading_lexicon")]
+    reading_before_rerank: bool,
+
+    /// Restore the width of matching punctuation after scoring the folded text.
+    #[arg(long)]
+    preserve_symbol_width: bool,
 
     /// A reading corrector's manifest, run before each conversion: a reading with a slip is converted as it
     /// reads it, the reading as typed offered too. Default: the model's own
@@ -208,6 +225,56 @@ fn decode_one(
     })
 }
 
+fn apply_reading_cost(
+    cands: &mut [Candidate],
+    weight: f32,
+    before_rerank: bool,
+    cost: impl Fn(&str) -> Option<f32>,
+) {
+    const CAP: f32 = 20.0;
+    if weight == 0.0 || cands.len() < 2 {
+        return;
+    }
+    // Before the LM, include its shortlist margin.
+    let extra = if before_rerank { 2.5 } else { 0.0 };
+    let floor = cands[0].score - CAP * weight - extra;
+    let count = cands
+        .iter()
+        .take_while(|c| c.source == CandidateSource::Beam && c.score >= floor)
+        .count();
+    if count < 2 {
+        return;
+    }
+    let (head, tail) = cands.split_at_mut(count);
+    let costs: Vec<_> = head.iter().map(|c| cost(&c.text)).collect();
+    let Some(best) = costs.iter().flatten().copied().min_by(f32::total_cmp) else {
+        return;
+    };
+    for (c, value) in head.iter_mut().zip(costs) {
+        c.score -= weight * value.map_or(CAP, |x| (x - best).min(CAP));
+    }
+    if before_rerank {
+        let beams = cands
+            .iter()
+            .take_while(|c| c.source == CandidateSource::Beam)
+            .count();
+        cands[..beams].sort_by(|a, b| b.score.total_cmp(&a.score));
+    } else {
+        // Scores in the tail lack the penalty and aren't comparable.
+        head.sort_by(|a, b| b.score.total_cmp(&a.score));
+        let mut ceiling = head[count - 1].score;
+        for c in tail
+            .iter_mut()
+            .take_while(|c| c.source == CandidateSource::Beam)
+        {
+            if c.score > ceiling {
+                c.score = ceiling - 1e-3;
+            }
+            ceiling = c.score;
+        }
+    }
+}
+
 /// Greedy decoding has one answer for each reading converted: the first
 /// candidate, and with a reading corrector's two readings the other's too,
 /// which `correct::merge` puts second.
@@ -227,6 +294,8 @@ struct Request {
     reading: Option<String>,
     #[serde(default)]
     continue_beam: usize,
+    #[serde(default)]
+    host_postprocess: bool,
     /// Texts to analyze instead of a conversion.
     #[serde(default)]
     analyze: Option<Vec<Analyze>>,
@@ -600,6 +669,8 @@ fn reading_of(tokens: &[Token]) -> String {
 
 /// A loaded session answering request lines, the daemon's and the server's.
 struct Daemon {
+    preserve_symbol_width: bool,
+    lexical: Option<(setsuna_core::lexicon::Lexicon, f32)>,
     session: EngineSession,
     analyzer: Option<AnalyzerSlot>,
     translator: Option<TranslatorSlot>,
@@ -633,7 +704,30 @@ impl Daemon {
         let translations = translator
             .clone()
             .map(|s| translations_of(s, args.translate_whole));
+        let lexical = match args.reading_lexicon {
+            Some(path) => {
+                let weight = args.reading_weight.unwrap_or(0.05);
+                anyhow::ensure!((0.0..=1.0).contains(&weight), "invalid reading weight");
+                eprintln!(
+                    "[engine] reading lexicon {} weight {weight}",
+                    path.display()
+                );
+                Some((setsuna_core::lexicon::Lexicon::open(&path)?, weight))
+            }
+            None => None,
+        };
+        let (session, lexical) = match lexical {
+            Some((lex, weight)) if args.reading_before_rerank => {
+                let session = session.with_segment_score(move |reading, cands| {
+                    apply_reading_cost(cands, weight, true, |text| lex.cost(text, reading));
+                });
+                (session, None)
+            }
+            other => (session, other),
+        };
         let daemon = Self {
+            preserve_symbol_width: args.preserve_symbol_width,
+            lexical,
             session,
             analyzer,
             translator,
@@ -714,13 +808,22 @@ impl Daemon {
         } else {
             self.said_of(context)
         };
-        let result = decode_one(
+        self.session.enable_segment_score(!req.host_postprocess);
+        let mut result = decode_one(
             &mut self.session,
             context,
             reading,
             req.continue_beam,
             said.as_ref().map(|(t, r)| (t.as_str(), r.as_str())),
         );
+        if let Some(d) = result.as_mut().ok().filter(|_| !req.host_postprocess) {
+            if let (Some((lex, weight)), None) = (&self.lexical, &d.corrected_reading) {
+                apply_reading_cost(&mut d.cands, *weight, false, |text| lex.cost(text, reading));
+            }
+            if self.preserve_symbol_width {
+                restore_width(reading, &mut d.cands);
+            }
+        }
         let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
         match result {
             Ok(d) => to_line(&Response::ok(
@@ -977,6 +1080,75 @@ mod tests {
         let json = serde_json::to_string(&scores.map(finite_score)).unwrap();
         let back: Vec<f32> = serde_json::from_str(&json).unwrap();
         assert_eq!(back, vec![f32::MIN, f32::MIN, f32::MAX, -1.5]);
+    }
+
+    #[test]
+    fn reading_cost_is_bounded_stable_and_keeps_alignment() {
+        let beam = |text: &str, score, pos| Candidate {
+            text: text.into(),
+            score,
+            source: CandidateSource::Beam,
+            reading_pos: vec![pos],
+        };
+        let mut v = [beam("A", 0.0, 1), beam("B", -0.1, 2), beam("C", -1.1, 3)];
+        apply_reading_cost(&mut v, 0.05, false, |_| None);
+        assert_eq!(v[0].score, 0.0);
+        apply_reading_cost(&mut v, 0.05, false, |s| match s {
+            "A" => None,
+            "B" => Some(10.0),
+            _ => panic!("outside the competitive prefix"),
+        });
+        assert_eq!(v[0].text, "B");
+        assert_eq!(v[0].reading_pos, [2]);
+        assert_eq!(v[1].score, -1.0);
+        assert_eq!(v[2].score, -1.1);
+        apply_reading_cost(&mut v, 0.0, false, |_| panic!("disabled"));
+        let mut v = [beam("A", 0.0, 1), beam("B", -0.4, 2), beam("C", -1.1, 3)];
+        apply_reading_cost(&mut v, 0.05, false, |s| (s == "A").then_some(0.0));
+        assert_eq!(v[1].text, "B");
+        assert_eq!(v[1].score, -1.4);
+        assert!(v[2].score < v[1].score);
+        let mut v = [
+            beam("A", 0.0, 1),
+            beam("B", -0.1, 2),
+            beam("C", -1.1, 3),
+            beam("D", -1.2, 4),
+        ];
+        v[3].source = CandidateSource::Fallback;
+        apply_reading_cost(&mut v, 0.05, true, |text| match text {
+            "A" | "B" => Some(20.0),
+            "C" => Some(0.0),
+            _ => panic!("non-beam"),
+        });
+        assert_eq!(v[0].score, -1.0);
+        assert_eq!(v[1].text, "B");
+        assert_eq!(v[3].text, "D");
+    }
+
+    #[test]
+    fn unjudged_beams_stay_below_the_rescored_prefix() {
+        let mut v: Vec<_> = [0.0, -0.4, -1.1, -1.2, -2.0, 0.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, score)| Candidate {
+                text: i.to_string(),
+                score,
+                source: CandidateSource::Beam,
+                reading_pos: vec![i as u32],
+            })
+            .collect();
+        v[5].source = CandidateSource::Fallback;
+        apply_reading_cost(&mut v, 0.05, false, |text| match text {
+            "0" => Some(0.0),
+            "1" => None,
+            _ => panic!("uncompetitive"),
+        });
+        assert!(v[..5].windows(2).all(|c| c[0].score > c[1].score));
+        assert_eq!((v[4].score, v[5].score), (-2.0, 0.0));
+        for (i, c) in v.iter().enumerate() {
+            assert_eq!(c.text, i.to_string());
+            assert_eq!(c.reading_pos, [i as u32]);
+        }
     }
 
     #[test]

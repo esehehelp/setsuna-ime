@@ -7,7 +7,7 @@
 //! What counts as a symbol (`is_symbol`, `is_symbol_at`) must match the
 //! rules the training rows were written with; the tests hold their cases.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use setsuna_artifact::SymbolRule;
 
@@ -79,13 +79,15 @@ pub fn folded(c: char, rule: SymbolRule) -> char {
     }
 }
 
+fn width_mark(c: &char) -> bool {
+    matches!(
+        folded(*c, SymbolRule::V3),
+        '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}'
+    )
+}
+
 pub fn is_symbol_at_by(chars: &[char], i: usize, rule: SymbolRule) -> bool {
-    if rule == SymbolRule::V3
-        && matches!(
-            folded(chars[i], rule),
-            '!' | '?' | '(' | ')' | '[' | ']' | '{' | '}'
-        )
-    {
+    if rule == SymbolRule::V3 && width_mark(&chars[i]) {
         return false;
     }
     is_symbol_at(chars, i)
@@ -220,10 +222,51 @@ impl Tokenized {
     }
 }
 
+/// Restore widths only if the full sequence of v3 punctuation matches.
+pub fn restore_width(reading: &str, candidates: &mut Vec<Candidate>) {
+    let fold = |c| folded(c, SymbolRule::V3);
+    let typed: Vec<_> = reading.chars().filter(width_mark).collect();
+    if typed.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
+    candidates.retain_mut(|candidate| {
+        let marks = candidate.text.chars().filter(width_mark);
+        if marks.map(fold).eq(typed.iter().copied().map(fold)) {
+            let mut original = typed.iter().copied();
+            candidate.text = candidate
+                .text
+                .chars()
+                .map(|c| {
+                    if width_mark(&c) {
+                        original.next().unwrap_or(c)
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+        }
+        seen.insert(candidate.text.clone())
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::candidate::CandidateSource;
+
+    #[test]
+    fn restores_matching_widths_without_losing_positions_or_changing_other_marks() {
+        let beam = |text: &str, score| Candidate {
+            text: text.into(),
+            score,
+            source: CandidateSource::Beam,
+            reading_pos: vec![0, 1, 2, 3],
+        };
+        let mut candidates = vec![beam("(A)!", 0.0), beam("（A）!", -0.1), beam("(C)?", -0.2)];
+        restore_width("（a）!", &mut candidates);
+        assert_eq!(candidates, [beam("（A）!", 0.0), beam("(C)?", -0.2)]);
+    }
 
     fn tok(s: &str) -> (String, Vec<String>) {
         let t = tokenize(s);

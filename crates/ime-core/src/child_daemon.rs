@@ -43,6 +43,7 @@ struct DaemonRequest<'a> {
     id: u64,
     context: &'a str,
     reading: &'a str,
+    host_postprocess: bool,
     #[serde(skip_serializing_if = "is_zero")]
     continue_beam: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,6 +561,7 @@ fn request_line(shared: &Shared, pending: &Pending) -> Option<String> {
         id: pending.req_id,
         context: &context,
         reading: &reading,
+        host_postprocess: true,
         continue_beam: pending.continue_beam,
         analyze: (!pending.analyze.is_empty()).then_some(&pending.analyze[..]),
         translate: pending.translate.as_deref().filter(|_| !pending.ahead),
@@ -1163,6 +1165,9 @@ mod tests {
                 assert!(take_response(&shared, &answer).is_none());
                 let second = next_request(&shared).unwrap();
                 assert_eq!((second.req_id, second.analyze.len()), (7, 0));
+                let line = request_line(&shared, &second).unwrap();
+                let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(v["host_postprocess"], true);
             })
         };
         let words = shared
