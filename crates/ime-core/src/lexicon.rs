@@ -2148,6 +2148,10 @@ impl Shared {
     pub fn get(&self) -> Option<&Lexicon> {
         self.opened().as_deref()
     }
+
+    pub(crate) fn get_if_ready(&self) -> Option<&Lexicon> {
+        self.lexicon.get()?.as_deref()
+    }
 }
 
 fn formal(word: &str, reading: &str) -> bool {

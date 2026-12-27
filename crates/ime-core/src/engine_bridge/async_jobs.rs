@@ -33,21 +33,21 @@ impl EngineBridge {
         let Some(job) = self.comp.translate.as_ref().filter(|j| j.req_id == req_id) else {
             return Vec::new();
         };
-        let (source, live) = (job.source.clone(), job.live);
-        self.comp.translate = None;
+        if self.translation_expired() {
+            return self.translation_failed();
+        }
+        let (live, since) = (job.live, job.nonblocking_since);
         match self.translate_source() {
-            Some(now) if now == source => {}
-            Some(_) => return self.handle_translate_async().actions,
+            Some(now) if now == job.source => {}
+            Some(_) => {
+                self.comp.translate = None;
+                return self.start_translation(since).actions;
+            }
             None => return self.cancel_translate().into_iter().collect(),
         }
         match result {
             Some(text) => self.apply_translation(text, live),
-            None => {
-                self.comp.translate_status = true;
-                vec![Action::Status {
-                    text: "英訳できませんでした".to_string(),
-                }]
-            }
+            None => self.translation_failed(),
         }
     }
 
@@ -670,6 +670,9 @@ impl EngineBridge {
     /// without (`finish_list_now`), then the underlines of the segments a
     /// pause in typing found uncertain (`uncertain_marks`).
     pub fn tick(&mut self) -> Vec<Action> {
+        if self.translation_expired() {
+            return self.translation_failed();
+        }
         let finished = self.finish_list_now(false);
         if !finished.is_empty() {
             return finished;

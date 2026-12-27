@@ -18,6 +18,7 @@ struct MockState {
     analyses: RefCell<HashMap<String, Vec<crate::engine_client::Word>>>,
     asked: RefCell<Vec<crate::engine_client::AnalyzeRequest>>,
     translations: RefCell<HashMap<String, String>>,
+    translation: RefCell<Option<(u64, Option<String>)>>,
     translated: RefCell<Vec<String>>,
     ahead: RefCell<Vec<String>>,
     /// Readings answered as soon as they are dispatched, within the
@@ -138,6 +139,14 @@ impl EngineClient for MockClient {
     fn translate(&self, text: &str, _timeout: std::time::Duration) -> Option<String> {
         self.state.translated.borrow_mut().push(text.to_string());
         self.state.translations.borrow().get(text).cloned()
+    }
+    fn start_translate(&self, req_id: u64, text: &str) -> bool {
+        let answer = self.state.translations.borrow().get(text).cloned();
+        *self.state.translation.borrow_mut() = Some((req_id, answer));
+        true
+    }
+    fn take_translation(&self) -> Option<(u64, Option<String>)> {
+        self.state.translation.borrow_mut().take()
     }
     fn pretranslate(&self, text: &str) {
         self.state.ahead.borrow_mut().push(text.to_string());
@@ -5169,6 +5178,65 @@ fn a_selection_is_translated_by_the_same_way_in() {
 }
 
 #[test]
+fn translating_a_selection_does_not_wait_for_a_reading_or_lose_its_tail() {
+    for text in ["今日は晴れです", "傘の", "かさk"] {
+        let (mut bridge, mock) = bridge_with_mock();
+        mock.state
+            .translations
+            .borrow_mut()
+            .insert(text.into(), "answer".into());
+        for cancel in [true, false] {
+            let out = bridge.translate_selection_nonblocking(text);
+            assert!(mock.state.asked.borrow().is_empty());
+            assert!(out.consumed);
+            assert_eq!(preedit(&out.actions).as_deref(), Some(text));
+            if cancel {
+                assert_eq!(commits(&bridge.handle_enter().actions), [text]);
+                assert!(bridge.apply_async_result().is_empty());
+            } else {
+                assert_eq!(
+                    preedit(&bridge.apply_async_result()).as_deref(),
+                    Some("answer")
+                );
+                assert_eq!(commits(&bridge.handle_escape().actions), [text]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nonblocking_translation_times_out_even_if_its_reply_beats_the_timer() {
+    for timer_first in [true, false] {
+        let (mut bridge, mock) = bridge_with_mock();
+        bridge.cfg.translate_wait = Duration::from_millis(250);
+        mock.state
+            .translations
+            .borrow_mut()
+            .insert("かさ".into(), "umbrella".into());
+        type_str(&mut bridge, "kasa");
+        let out = bridge.handle_translate_nonblocking();
+        assert_eq!(status(&out.actions), Some("英訳中…"));
+        assert!(bridge.deferred_for().unwrap() <= bridge.cfg.translate_wait);
+        bridge.comp.translate.as_mut().unwrap().nonblocking_since =
+            Some(Instant::now() - Duration::from_millis(300));
+        assert_eq!(bridge.deferred_for(), Some(Duration::ZERO));
+        let actions = if timer_first {
+            bridge.tick()
+        } else {
+            bridge.apply_async_result()
+        };
+        assert_eq!(status(&actions), Some("英訳できませんでした"));
+        assert!(bridge.apply_async_result().is_empty());
+        assert_eq!(bridge.live_preedit(), "かさ");
+        assert!(bridge.handle_translate_nonblocking().consumed);
+        assert_eq!(
+            preedit(&bridge.apply_async_result()).as_deref(),
+            Some("umbrella")
+        );
+    }
+}
+
+#[test]
 fn the_translate_key_shows_the_conversion_in_english_for_enter_to_commit() {
     let (mut bridge, mock) = bridge_with_mock();
     mock.state
@@ -6662,6 +6730,7 @@ fn composition_state_clear_resets_all_transient_fields() {
             req_id: 1,
             source: "今日".into(),
             live: true,
+            nonblocking_since: Some(Instant::now()),
         }),
         translate_status: true,
         external_shown: [("a".to_string(), "b".to_string())].into_iter().collect(),

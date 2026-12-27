@@ -1014,6 +1014,49 @@ mod tests {
         assert!(!s.view().candidates.is_empty());
     }
 
+    fn mixed_suggestion_session() -> (Session, Echo) {
+        session_with(|c| {
+            c.frontend.live_conversion = Some(false);
+            c.frontend.mixed_model =
+                Some(concat!(env!("CARGO_MANIFEST_DIR"), "/data/mixed").into());
+        })
+    }
+
+    #[test]
+    fn mixed_suggestions_clear_when_the_pending_letter_changes_the_reading() {
+        let (mut s, echo) = mixed_suggestion_session();
+        type_str(&mut s, "genndaibunnmei");
+        echo.answer("げんだいぶんめい", &["現代文明"]);
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().suggestions[0], "現代文明");
+        type_str(&mut s, "o");
+        assert_eq!(s.view().suggestions[0], "現代文明");
+        type_str(&mut s, "k");
+        assert_eq!(s.view().preedit.concat(), "げんだいぶんめいおk");
+        assert!(s.view().suggestions.is_empty());
+        echo.answer("げんだいぶんめいお", &["現代文明お"]);
+        assert!(s.apply_async_result());
+        assert!(!s.bridge.suggestions_coming());
+        assert!(s.view().suggestions.is_empty());
+        assert!(s.view().suggestion_comments.is_empty());
+    }
+
+    #[test]
+    fn mixed_suggestions_stay_up_across_an_ordinary_pending_consonant() {
+        let (mut s, echo) = mixed_suggestion_session();
+        type_str(&mut s, "kyouha");
+        echo.answer("きょうは", &["今日は"]);
+        assert!(s.apply_async_result());
+        type_str(&mut s, "k");
+        assert_eq!(s.view().preedit.concat(), "きょうはk");
+        assert_eq!(s.view().suggestions[0], "今日は");
+        type_str(&mut s, "a");
+        assert_eq!(s.view().suggestions[0], "今日は");
+        echo.answer("きょうはか", &["今日はか"]);
+        assert!(s.apply_async_result());
+        assert_eq!(s.view().suggestions[0], "今日はか");
+    }
+
     #[test]
     fn suggestions_stay_up_until_the_next_conversion_is_in() {
         let (mut s, echo) = session_with(|c| c.frontend.live_conversion = Some(false));

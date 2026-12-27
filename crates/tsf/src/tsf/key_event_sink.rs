@@ -12,13 +12,17 @@ use crate::keymap::{classify_vk, Mods, OnOff};
 use crate::placement::Rect;
 use crate::tsf::edit_control;
 use crate::tsf::edit_session::ActionEditSession;
-use crate::tsf::text_input_processor::SetsunaTextService_Impl;
+use crate::tsf::paste;
+use crate::tsf::text_input_processor::{arm_deferred, SetsunaTextService_Impl};
 use setsuna_core::engine_bridge::{can_be_reconverted, Action, KeyKind, LONGEST_SELECTION};
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // OnPreservedKey takes *const GUID per the TSF interface
 impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
-    fn OnSetFocus(&self, _fforeground: BOOL) -> Result<()> {
+    fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
         setsuna_core::diagnostics::log("OnSetFocus");
+        if !foreground.as_bool() {
+            self.cancel_unfocused_translation();
+        }
         Ok(())
     }
 
@@ -29,6 +33,7 @@ impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
         _lparam: LPARAM,
     ) -> Result<BOOL> {
         let vk = wparam.0 as u32;
+        paste::before_key_down(vk);
         setsuna_core::diagnostics::log(format!("OnTestKeyDown vk={}", key_for_log(vk)));
         self.guarded("OnTestKeyDown", pic, Ok(FALSE), || {
             let eaten = self.test_key_down(pic, vk);
@@ -41,6 +46,7 @@ impl ITfKeyEventSink_Impl for SetsunaTextService_Impl {
 
     fn OnKeyDown(&self, pic: Option<&ITfContext>, wparam: WPARAM, _lparam: LPARAM) -> Result<BOOL> {
         let vk = wparam.0 as u32;
+        paste::before_key_down(vk);
         setsuna_core::diagnostics::log(format!(
             "OnKeyDown vk={} pic={} at={}",
             key_for_log(vk),
@@ -140,23 +146,30 @@ impl SetsunaTextService_Impl {
         }
 
         if self.translate_key(vk) {
-            let outcome = self.inner.borrow_mut().engine.handle_translate();
+            let outcome = self
+                .inner
+                .borrow_mut()
+                .engine
+                .handle_translate_nonblocking();
+            arm_deferred(self);
             if let Some(context) = pic {
                 apply_actions(self, context, outcome.actions)?;
             }
             return Ok(BOOL::from(outcome.consumed));
         }
 
-        if let Some(form) = self.ctrl_conversion(vk) {
-            let outcome = self.inner.borrow_mut().engine.handle_convert_to(form);
-            if let Some(context) = pic {
-                apply_actions(self, context, outcome.actions)?;
-            }
-            return Ok(BOOL::from(outcome.consumed));
-        }
-
-        if self.ctrl_forget(vk) {
-            let outcome = self.inner.borrow_mut().engine.handle_forget_candidate();
+        let form = self.ctrl_conversion(vk);
+        if form.is_some() || self.ctrl_forget(vk) {
+            let outcome = {
+                let mut inner = self.inner.borrow_mut();
+                let cleared = inner.engine.cancel_translate();
+                let mut outcome = match form {
+                    Some(form) => inner.engine.handle_convert_to(form),
+                    None => inner.engine.handle_forget_candidate(),
+                };
+                outcome.actions.splice(0..0, cleared);
+                outcome
+            };
             if let Some(context) = pic {
                 apply_actions(self, context, outcome.actions)?;
             }
@@ -347,10 +360,17 @@ impl SetsunaTextService_Impl {
             outcome.actions.splice(0..0, cleared);
             (outcome, inner.notify_hwnd)
         };
-        if let Err(e) = apply_actions(self, context, outcome.actions) {
-            setsuna_core::diagnostics::log(format!("commit before a paste failed: {e:?}"));
+        let again = paste::Paste::of_the_focus(vk, mods_down());
+        let rendered =
+            apply_actions_with_status(self, context, outcome.actions).unwrap_or_else(|e| {
+                setsuna_core::diagnostics::log(format!("commit before a paste failed: {e:?}"));
+                false
+            });
+        let flags = unsafe { context.GetStatus() }.ok().map(|s| s.dwStaticFlags);
+        if !paste_needs_replay(rendered, flags) {
+            self.note_passthrough(vk);
+            return false;
         }
-        let again = crate::tsf::paste::Paste::of_the_focus(vk, mods_down());
         let waits = again.is_some_and(|p| p.send_later(hwnd));
         setsuna_core::diagnostics::log(format!(
             "a paste: what is typed is committed first, the key sent again: {waits}"
@@ -412,7 +432,7 @@ impl SetsunaTextService_Impl {
             let mut inner = self.inner.borrow_mut();
             match on {
                 OnSelection::Reconvert => inner.engine.reconvert(text),
-                OnSelection::Translate => inner.engine.translate_selection(text),
+                OnSelection::Translate => inner.engine.translate_selection_nonblocking(text),
             }
         };
         setsuna_core::diagnostics::log(format!(
@@ -421,6 +441,9 @@ impl SetsunaTextService_Impl {
             outcome.consumed
         ));
         if outcome.consumed {
+            if matches!(on, OnSelection::Translate) {
+                arm_deferred(self);
+            }
             apply_actions(self, context, outcome.actions)?;
         }
         Ok(outcome.consumed)
@@ -716,6 +739,10 @@ impl SetsunaTextService_Impl {
     }
 }
 
+fn paste_needs_replay(rendered: bool, flags: Option<u32>) -> bool {
+    !rendered || flags.is_none_or(|flags| flags & TF_SS_TRANSITORY != 0)
+}
+
 fn pastes(vk: u32, mods: Mods) -> bool {
     !mods.alt && !mods.win && (mods.ctrl && vk == 0x56 || mods.shift && !mods.ctrl && vk == 0x2D)
 }
@@ -787,6 +814,14 @@ pub(crate) fn apply_actions(
     context: &ITfContext,
     actions: Vec<Action>,
 ) -> Result<()> {
+    apply_actions_with_status(service, context, actions).map(|_| ())
+}
+
+fn apply_actions_with_status(
+    service: &SetsunaTextService_Impl,
+    context: &ITfContext,
+    actions: Vec<Action>,
+) -> Result<bool> {
     setsuna_core::diagnostics::log(format!("apply_actions n={}", actions.len()));
     // Split: edit-session-bound actions vs candidate-window-bound actions.
     // The edit session needs synchronous TSF access (TF_ES_SYNC); candidate
@@ -982,7 +1017,7 @@ pub(crate) fn apply_actions(
         }
     }
 
-    Ok(())
+    Ok(rendered)
 }
 
 struct Drawing {
@@ -1567,6 +1602,14 @@ mod tests {
         for vk in [0x0D, 0x20, 0x08, 0x25, 0x76, 0x10, 0x16] {
             assert_eq!(key_for_log(vk), format!("{vk:#x}"));
         }
+    }
+
+    #[test]
+    fn a_synchronous_document_commit_lets_the_original_paste_through() {
+        assert!(!paste_needs_replay(true, Some(0)));
+        assert!(paste_needs_replay(true, Some(TF_SS_TRANSITORY)));
+        assert!(paste_needs_replay(false, Some(0)));
+        assert!(paste_needs_replay(true, None));
     }
 
     #[test]

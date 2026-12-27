@@ -15,7 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MS
 
 use crate::tsf::key_event_sink::{apply_actions, takes_no_text};
 use crate::tsf::text_input_processor::SetsunaTextService;
-use setsuna_core::engine_bridge::Action;
+use setsuna_core::engine_bridge::{Action, EngineBridge};
+use setsuna_core::engine_client::{EngineClient, EngineResult};
 
 #[derive(Default)]
 struct Field {
@@ -453,6 +454,156 @@ fn the_convert_key_takes_the_selected_text_and_escape_puts_it_back() {
     assert!(t.press(0x0D, &[], true));
     assert!(!t.composing());
     assert_eq!(t.field.shown(), "あのキシャが、abc");
+}
+
+#[derive(Default)]
+struct Translator {
+    requests: RefCell<Vec<(u64, String)>>,
+    reply: Cell<Option<(u64, Option<String>)>>,
+    conversion_id: Cell<u64>,
+    conversion: Cell<Option<EngineResult>>,
+    synchronous: Cell<bool>,
+    refuse: Cell<bool>,
+}
+
+struct TranslationClient(Rc<Translator>);
+
+impl EngineClient for TranslationClient {
+    fn dispatch(&self, id: u64, _: &str, _: &str) {
+        self.0.conversion_id.set(id);
+    }
+
+    fn take_latest(&self) -> Option<EngineResult> {
+        self.0.conversion.take()
+    }
+
+    fn is_ready(&self) -> bool {
+        true
+    }
+
+    fn has_translator(&self) -> bool {
+        true
+    }
+
+    fn translate(&self, _: &str, _: Duration) -> Option<String> {
+        self.0.synchronous.set(true);
+        None
+    }
+
+    fn start_translate(&self, id: u64, text: &str) -> bool {
+        self.0.requests.borrow_mut().push((id, text.into()));
+        !self.0.refuse.get()
+    }
+
+    fn take_translation(&self) -> Option<(u64, Option<String>)> {
+        self.0.reply.take()
+    }
+}
+
+impl Typing {
+    fn translator(&self) -> Rc<Translator> {
+        let client = Rc::new(Translator::default());
+        let mut inner = self.service.inner.borrow_mut();
+        inner.translate_keys = crate::keymap::TranslateKeys::from_config(&inner.cfg.frontend).0;
+        inner.engine = EngineBridge::new(Some(Box::new(TranslationClient(client.clone()))));
+        client
+    }
+
+    fn deliver(&self, client: &Translator, request: usize, text: &str) {
+        let id = client.requests.borrow()[request].0;
+        client.reply.set(Some((id, Some(text.into()))));
+        let actions = self.service.inner.borrow_mut().engine.apply_async_result();
+        self.apply(false, actions);
+        self.field.grant_waiting();
+    }
+}
+
+const F11: u16 = 0x7A;
+
+#[test]
+fn f11_queues_once_and_never_waits_even_if_the_queue_refuses() {
+    let t = Typing::new();
+    let client = t.translator();
+    assert!(!t.press(F11, &[], true));
+    for key in *b"KA" {
+        assert!(t.press(key.into(), &[], true));
+    }
+    client.refuse.set(true);
+    assert!(t.press(F11, &[], true));
+    assert!(!client.synchronous.get());
+    assert_eq!(t.field.shown(), "か");
+    client.refuse.set(false);
+    assert!(t.press(F11, &[], true));
+    assert!(t.press(F11, &[], false));
+    assert_eq!(client.requests.borrow().len(), 2);
+    assert_eq!(client.requests.borrow()[1].1, "か");
+    t.deliver(&client, 1, "English");
+    assert_eq!(t.field.shown(), "English");
+    assert!(t.press(0x0D, &[], true));
+    assert!(!t.composing());
+    assert_eq!(t.field.shown(), "English");
+}
+
+#[test]
+fn f11_keeps_the_selection_until_delivery_and_ignores_a_cancelled_reply() {
+    let t = Typing::new();
+    let client = t.translator();
+    t.field
+        .replace(0, 0, &"前かさ後".encode_utf16().collect::<Vec<_>>());
+    t.field.selection.set((1, 3));
+    assert!(t.press(F11, &[], true));
+    assert!(!client.synchronous.get());
+    assert!(t.composing());
+    assert_eq!(t.field.shown(), "前かさ後");
+    assert_eq!(client.requests.borrow()[0].1, "かさ");
+    assert!(t.press(0x1B, &[], true));
+    assert!(!t.composing());
+    t.field.selection.set((1, 3));
+    assert!(t.press(F11, &[], false));
+    t.deliver(&client, 0, "stale");
+    assert_eq!(t.field.shown(), "前かさ後");
+    t.deliver(&client, 1, "umbrella");
+    assert_eq!(t.field.shown(), "前umbrella後");
+    assert!(t.press(0x1B, &[], true));
+    assert_eq!(t.field.shown(), "前かさ後");
+}
+
+#[test]
+fn f11_retries_a_changed_source_without_falling_back_to_sync() {
+    let t = Typing::new();
+    let client = t.translator();
+    for key in *b"KASANO" {
+        assert!(t.press(key.into(), &[], true));
+    }
+    assert!(t.press(F11, &[], true));
+    client.conversion.set(Some(EngineResult {
+        req_id: client.conversion_id.get(),
+        reading: "かさの".into(),
+        candidates: vec!["傘の".into()],
+        ..Default::default()
+    }));
+    client.refuse.set(true);
+    t.deliver(&client, 0, "stale");
+    assert_eq!(t.field.shown(), "傘の");
+    assert_eq!(client.requests.borrow()[1].1, "傘の");
+    assert!(!client.synchronous.get());
+}
+
+#[test]
+fn f11_replies_do_not_follow_a_ctrl_conversion_or_focus_change() {
+    let t = Typing::new();
+    let client = t.translator();
+    assert!(t.press(b'A'.into(), &[], true));
+    assert!(t.press(F11, &[], true));
+    assert!(t.press(b'I'.into(), &[0x11], true));
+    t.deliver(&client, 0, "stale");
+    assert_eq!(t.field.shown(), "ア");
+    assert_eq!(client.requests.borrow().len(), 1);
+    assert!(t.press(F11, &[], true));
+    let sink: ITfThreadMgrEventSink = t.service.to_interface();
+    unsafe { sink.OnSetFocus(None, None) }.unwrap();
+    t.deliver(&client, 1, "stale");
+    assert_eq!(t.field.shown(), "ア");
 }
 
 impl Drop for Typing {

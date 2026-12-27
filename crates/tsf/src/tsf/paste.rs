@@ -88,6 +88,12 @@ impl Paste {
     }
 }
 
+pub(crate) fn before_key_down(vk: u32) {
+    if !matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3) && WAITING.with(Cell::take).is_some() {
+        setsuna_core::diagnostics::log("a paste: another key came first, the replay is dropped");
+    }
+}
+
 pub(crate) fn send_waiting() {
     let Some(paste) = WAITING.with(Cell::take) else {
         return;
@@ -130,6 +136,47 @@ mod tests {
     use super::*;
 
     const V: u16 = 0x56;
+
+    #[test]
+    fn a_waiting_paste_is_not_replayed_after_ctrl_a() {
+        use crate::tsf::text_input_processor::SetsunaTextService;
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardState, SetKeyboardState};
+        use windows::Win32::UI::TextServices::ITfKeyEventSink;
+
+        let keys: ITfKeyEventSink = SetsunaTextService::new().into();
+        let mut saved = [0; 256];
+        unsafe { GetKeyboardState(&mut saved) }.unwrap();
+        let mut state = [0; 256];
+        state[usize::from(CTRL)] = 0x80;
+        unsafe { SetKeyboardState(&state) }.unwrap();
+        let paste = Paste {
+            vk: V,
+            ctrl: true,
+            shift: false,
+            focus: HWND::default(),
+        };
+        for test_first in [true, false] {
+            let press = |vk| unsafe {
+                if test_first {
+                    keys.OnTestKeyDown(None, WPARAM(vk), LPARAM(0))
+                } else {
+                    keys.OnKeyDown(None, WPARAM(vk), LPARAM(0))
+                }
+                .unwrap()
+                .as_bool()
+            };
+            WAITING.with(|w| w.set(Some(paste)));
+            assert!(!press(usize::from(SHIFT)));
+            assert!(WAITING.with(Cell::get).is_some());
+            assert!(!press(usize::from(b'A')));
+            assert!(
+                WAITING.with(Cell::take).is_none(),
+                "test_first={test_first}"
+            );
+        }
+        unsafe { SetKeyboardState(&saved) }.unwrap();
+    }
 
     #[test]
     fn the_modifiers_let_go_meanwhile_are_pressed_again() {

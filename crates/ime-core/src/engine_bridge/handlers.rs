@@ -1400,6 +1400,9 @@ impl EngineBridge {
     }
 
     pub(super) fn translate_ahead(&mut self) {
+        if self.translation_timeout_for().is_some() {
+            return;
+        }
         if matches!(self.phase, Phase::Converting { .. }) {
             self.translate_conversion_ahead();
             return;
@@ -1508,10 +1511,7 @@ impl EngineBridge {
             .as_ref()
             .and_then(|c| c.translate(&source, self.cfg.translate_wait));
         let Some(text) = translation else {
-            self.comp.translate_status = true;
-            return consumed(vec![Action::Status {
-                text: "英訳できませんでした".to_string(),
-            }]);
+            return consumed(self.translation_failed());
         };
         consumed(self.apply_translation(text, live))
     }
@@ -1521,6 +1521,17 @@ impl EngineBridge {
     /// [`Self::apply_async_result`] takes the answer; falls back to
     /// [`Self::handle_translate`] otherwise.
     pub fn handle_translate_async(&mut self) -> KeyOutcome {
+        self.start_translation(None)
+    }
+
+    pub fn handle_translate_nonblocking(&mut self) -> KeyOutcome {
+        self.start_translation(Some(std::time::Instant::now()))
+    }
+
+    pub(super) fn start_translation(
+        &mut self,
+        nonblocking_since: Option<std::time::Instant>,
+    ) -> KeyOutcome {
         self.finish_list_now(true);
         if matches!(self.phase, Phase::Empty) {
             return not_consumed();
@@ -1535,6 +1546,7 @@ impl EngineBridge {
             .translate
             .as_ref()
             .is_some_and(|j| j.source == source)
+            && !self.translation_expired()
         {
             return consumed(vec![translating()]);
         }
@@ -1548,11 +1560,32 @@ impl EngineBridge {
                 req_id,
                 source,
                 live,
+                nonblocking_since,
             });
             self.comp.translate_status = true;
             return consumed(vec![translating()]);
         }
+        if nonblocking_since.is_some() {
+            return consumed(self.translation_failed());
+        }
         self.handle_translate()
+    }
+
+    pub(super) fn translation_timeout_for(&self) -> Option<std::time::Duration> {
+        let since = self.comp.translate.as_ref()?.nonblocking_since?;
+        Some(self.cfg.translate_wait.saturating_sub(since.elapsed()))
+    }
+
+    pub(super) fn translation_expired(&self) -> bool {
+        self.translation_timeout_for().is_some_and(|d| d.is_zero())
+    }
+
+    pub(super) fn translation_failed(&mut self) -> Vec<Action> {
+        self.comp.translate = None;
+        self.comp.translate_status = true;
+        vec![Action::Status {
+            text: "英訳できませんでした".to_string(),
+        }]
     }
 
     /// Drop any in-flight async translation and clear its status line when the

@@ -365,7 +365,7 @@ unsafe extern "system" fn notify_wnd_proc(
 const TIMER_DEFERRED: usize = 0x5E7;
 
 /// Set the deferred preedit's timer when one waits.
-fn arm_deferred(svc: &SetsunaTextService_Impl) {
+pub(crate) fn arm_deferred(svc: &SetsunaTextService_Impl) {
     let (wait, hwnd) = {
         let Ok(inner) = svc.inner.try_borrow() else {
             return;
@@ -717,6 +717,18 @@ impl SetsunaTextService_Impl {
                 }
             }
         }
+    }
+
+    pub(crate) fn cancel_unfocused_translation(&self) {
+        self.guarded("translation focus change", None, (), || {
+            let cancelled = self
+                .inner
+                .try_borrow_mut()
+                .is_ok_and(|mut i| i.engine.cancel_translate().is_some());
+            if cancelled {
+                self.hide_window();
+            }
+        });
     }
 
     /// Read `config.toml` again when it changed since it was read (and, with
@@ -1234,6 +1246,7 @@ impl SetsunaTextService_Impl {
         // instead of losing every in-flight startup to a transient Deactivate.
         let (thread_mgr, client_id, advised, preserved, window) = {
             let mut inner = self.inner.borrow_mut();
+            inner.engine.cancel_translate();
             inner.composition = None;
             inner.late = None;
             let window = inner.candidate_window.take();
@@ -1373,6 +1386,7 @@ impl ITfThreadMgrEventSink_Impl for SetsunaTextService_Impl {
         self.guarded("thread mgr OnSetFocus", None, Ok(()), || {
             setsuna_core::diagnostics::log("thread mgr OnSetFocus: forget context");
             if let Ok(mut inner) = self.inner.try_borrow_mut() {
+                inner.engine.cancel_translate();
                 inner.engine.forget_context();
             }
             self.hide_window();
@@ -1385,10 +1399,12 @@ impl ITfThreadMgrEventSink_Impl for SetsunaTextService_Impl {
     }
 
     fn OnPushContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        self.cancel_unfocused_translation();
         Ok(())
     }
 
     fn OnPopContext(&self, _pic: Option<&ITfContext>) -> Result<()> {
+        self.cancel_unfocused_translation();
         Ok(())
     }
 }

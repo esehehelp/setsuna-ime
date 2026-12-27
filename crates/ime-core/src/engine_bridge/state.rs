@@ -156,6 +156,7 @@ pub(super) struct TranslateJob {
     pub(super) req_id: u64,
     pub(super) source: String,
     pub(super) live: bool,
+    pub(super) nonblocking_since: Option<Instant>,
 }
 
 /// An F6–F10 conversion on screen: the form, the press count (F9 / F10

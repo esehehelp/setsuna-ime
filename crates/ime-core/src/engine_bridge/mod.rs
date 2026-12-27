@@ -489,6 +489,10 @@ impl EngineBridge {
         {
             return false;
         }
+        let pending = !self.composing.pending_romaji().is_empty();
+        if pending && self.composing.reads_otherwise_when_done() {
+            return false;
+        }
         let reading = self.composing.live_reading();
         let asked = self
             .comp
@@ -496,7 +500,7 @@ impl EngineBridge {
             .as_ref()
             .is_some_and(|(_, out)| *out == reading)
             && self.client.as_ref().is_some_and(|c| c.is_alive());
-        asked || !self.composing.pending_romaji().is_empty() && self.comp.list_reading == reading
+        asked || pending && self.comp.list_reading == reading
     }
 
     /// Whether a conversion is on screen (the candidate window or an F6–F10
@@ -961,7 +965,8 @@ impl EngineBridge {
             self.end_reveal_for(),
             self.done_for(),
             self.uncertain_for(),
-            self.translate_ahead_for(),
+            self.translation_timeout_for()
+                .or_else(|| self.translate_ahead_for()),
         ]
         .into_iter()
         .flatten()
