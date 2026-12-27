@@ -1143,7 +1143,9 @@ function showPage(id) {
     p.classList.toggle("shown", p.dataset.page === currentPage);
   }
   $("page_title").textContent = btn.textContent;
-  try { history.replaceState(null, "", `#${currentPage}`); } catch (_) { }
+  if (location.protocol !== "about:") {
+    try { history.replaceState(null, "", `#${currentPage}`); } catch (_) { }
+  }
   if (changed) window.scrollTo(0, 0);
 }
 

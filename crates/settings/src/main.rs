@@ -314,6 +314,37 @@ fn main() -> wry::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a graphical session with WebKitGTK"]
+    fn inline_settings_page_sends_init_over_webkitgtk_ipc() {
+        use std::time::{Duration, Instant};
+        use wry::WebViewBuilderExtUnix;
+
+        gtk::init().unwrap();
+        let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _view = WebViewBuilder::new()
+            .with_html(INDEX)
+            .with_ipc_handler(move |req| {
+                let _ = tx.send(req.into_body());
+            })
+            .build_gtk(&container)
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            gtk::main_iteration_do(false);
+            if let Ok(body) = rx.try_recv() {
+                let message: Value = serde_json::from_str(&body).unwrap();
+                if message["type"] == "init" {
+                    return;
+                }
+            }
+            assert!(Instant::now() < deadline, "no init message from the page");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn unsaved_edits_are_asked_about_once_before_the_window_closes() {
         let mut close = Close::default();
