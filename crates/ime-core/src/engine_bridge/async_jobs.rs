@@ -81,6 +81,8 @@ impl EngineBridge {
             self.live_rtt_ms = if self.live_rtt_ms == 0.0 {
                 ms
             } else {
+                let error = (ms - self.live_rtt_ms).abs();
+                self.live_rtt_deviation_ms = 0.8 * self.live_rtt_deviation_ms + 0.2 * error;
                 0.8 * self.live_rtt_ms + 0.2 * ms
             };
         }
@@ -644,7 +646,7 @@ impl EngineBridge {
             return Vec::new();
         }
         // an engine that takes longer than the wait: its kana, as before
-        if self.live_rtt_ms > budget.as_secs_f64() * 1000.0 {
+        if self.live_rtt_ms + self.live_rtt_deviation_ms > budget.as_secs_f64() * 1000.0 {
             return Vec::new();
         }
         let reading = self.composing.live_reading();

@@ -1309,6 +1309,35 @@ fn a_key_can_wait_for_its_conversion_and_show_it_at_once() {
 }
 
 #[test]
+fn live_settle_skips_unpredictable_replies_and_recovers_when_they_stabilize() {
+    let (mut bridge, mock) = bridge_with_mock();
+    let budget = std::time::Duration::from_millis(4);
+    let sample = |b: &mut EngineBridge, ms| {
+        mock.answer_last(&["記者"]);
+        mock.state.next.borrow_mut().as_mut().unwrap().round_trip_ms = ms;
+        b.apply_async_result();
+    };
+    for c in "kisha".chars() {
+        bridge.handle_char(c);
+    }
+    sample(&mut bridge, 2.0);
+    bridge.handle_char('a');
+    sample(&mut bridge, 9.0);
+    assert!(bridge.live_rtt_ms < 4.0);
+    bridge.handle_char('a');
+    let waits = mock.state.waits.get();
+    assert!(bridge.settle_live(budget).is_empty());
+    assert_eq!(mock.state.waits.get(), waits);
+    for _ in 0..10 {
+        sample(&mut bridge, 2.0);
+        bridge.handle_char('a');
+    }
+    let waits = mock.state.waits.get();
+    bridge.settle_live(budget);
+    assert_eq!(mock.state.waits.get(), waits + 1);
+}
+
+#[test]
 fn mixed_enter_and_space_convert_the_reading_shown() {
     // the shipped model shows Nandinaha as Nandina + は; read again when
     // done it was Nand + いなは, and Enter committed Nand否は; Space froze

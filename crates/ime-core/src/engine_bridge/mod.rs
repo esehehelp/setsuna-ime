@@ -216,6 +216,7 @@ pub struct EngineBridge {
     /// 0 before one): `settle_live` waits only for an engine that answers
     /// within the wait (a phone's may take longer a conversion).
     live_rtt_ms: f64,
+    live_rtt_deviation_ms: f64,
     /// Conversion backend. `None` in hosts where the engine daemon failed
     /// to spawn — live conversion then degrades to a raw-hiragana preedit.
     client: Option<Box<dyn EngineClient>>,
@@ -263,6 +264,7 @@ impl EngineBridge {
             req_counter: AtomicU64::new(0),
             result_floor: 1,
             live_rtt_ms: 0.0,
+            live_rtt_deviation_ms: 0.0,
             client,
             analyses: Default::default(),
             translated_at: None,
