@@ -58,7 +58,20 @@ impl<'t> Worker<'t> {
             return;
         }
         self.lattice.set_boundary(self.boundary);
-        self.tokenizer.build_lattice(&self.sent, &mut self.lattice);
+        self.tokenizer
+            .build_lattice(&self.sent, &mut self.lattice, self.sent.len_char(), &[]);
+        self.lattice.append_top_nodes(&mut self.top_nodes);
+    }
+
+    #[allow(missing_docs)]
+    pub fn tokenize_after(&mut self, context: &str) {
+        if context.is_empty() || self.sent.chars().is_empty() {
+            return self.tokenize();
+        }
+        let prefix = self.tokenizer.prefix_nodes(context, &self.sent);
+        self.lattice.set_boundary(None);
+        self.tokenizer
+            .build_lattice(&self.sent, &mut self.lattice, self.sent.len_char(), &prefix);
         self.lattice.append_top_nodes(&mut self.top_nodes);
     }
 
@@ -174,15 +187,18 @@ where
         }
     }
     order.sort_unstable();
-    let mut states = vec![State {
-        end: 0,
-        node: 0,
-        at: 0,
-        cost: 0,
-        prev: usize::MAX,
-    }];
+    let mut states = Vec::new();
     let mut by_end: Vec<Vec<usize>> = vec![Vec::new(); len + 1];
-    by_end[0].push(0);
+    for (node, initial) in ends[0].iter().enumerate() {
+        by_end[0].push(node);
+        states.push(State {
+            end: 0,
+            node,
+            at: 0,
+            cost: initial.min_cost,
+            prev: usize::MAX,
+        });
+    }
     let mut best: HashMap<(usize, usize, u32), usize> = HashMap::new();
     let mut reach = Vec::new();
     for &(start, end, idx) in &order {
@@ -245,7 +261,7 @@ where
         .min_by_key(|&(c, _)| c)?;
     let mut path = Vec::new();
     let mut s = last;
-    while s != 0 {
+    while states[s].end != 0 {
         let st = &states[s];
         let mut node = ends[st.end][st.node].clone();
         node.min_cost = st.cost;

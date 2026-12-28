@@ -83,11 +83,27 @@ fn options(w: &Word) -> Vec<(Vec<char>, i32)> {
 /// read as `reading`; `None` when no way does.
 pub fn word_starts(words: &[Word], reading: &str) -> Option<Vec<usize>> {
     let r = hira(reading);
+    let mut at = 0;
+    let mut starts = Vec::with_capacity(words.len());
+    let mut remaining = words.iter().map(options).peekable();
+    while let Some(opts) = remaining.peek() {
+        let width = opts.first()?.0.len();
+        if opts.iter().any(|(o, _)| o.len() != width)
+            || !opts.iter().any(|(o, _)| r[at..].starts_with(o))
+        {
+            break;
+        }
+        starts.push(at);
+        at += width;
+        remaining.next();
+    }
+    if remaining.peek().is_none() {
+        return (at == r.len()).then_some(starts);
+    }
     let ru: Vec<char> = r.iter().map(|&c| unvoiced(c)).collect();
     // reading position -> (cost, each word's start so far)
-    let mut best: HashMap<usize, (i64, Vec<usize>)> = HashMap::from([(0, (0, Vec::new()))]);
-    for w in words {
-        let opts = options(w);
+    let mut best: HashMap<usize, (i64, Vec<usize>)> = HashMap::from([(at, (0, starts))]);
+    for opts in remaining {
         let mut next: HashMap<usize, (i64, Vec<usize>)> = HashMap::new();
         for (&p, (c, path)) in &best {
             for (o, d) in &opts {
@@ -868,6 +884,16 @@ mod tests {
             texts("魔法の呪文", "まほうのじゅもん", &segs),
             pairs(&[("魔法の", "まほうの"), ("呪文", "じゅもん")])
         );
+    }
+
+    #[test]
+    fn exact_prefix_starts_survive_a_later_choice_of_reading_length() {
+        let mut w = words("今日/きょう/名詞/普通名詞 は/は/助詞/係助詞 川/かわ/名詞/普通名詞");
+        assert_eq!(word_starts(&w, "きょうはかわ"), Some(vec![0, 3, 4]));
+        assert_eq!(word_starts(&w, "きょうはかわの"), None);
+        w[2].alts = vec![("りばー".into(), 1)];
+        assert_eq!(word_starts(&w, "きょうはりばー"), Some(vec![0, 3, 4]));
+        assert_eq!(word_starts(&w, "きょうはがわ"), Some(vec![0, 3, 4]));
     }
 
     #[test]

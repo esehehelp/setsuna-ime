@@ -15,7 +15,6 @@
 
 pub mod packed;
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::path::Path;
 
@@ -145,15 +144,12 @@ impl AnalyzeWorker<'_> {
         if text.is_empty() {
             return Vec::new();
         }
-        let at = context.chars().count();
-        let sentence = format!("{context}{text}");
         let analyzer = self.analyzer;
         let worker = &mut self.inner;
-        worker.reset_sentence(&sentence);
-        worker.set_boundary((at > 0).then_some(at));
-        worker.tokenize();
+        worker.reset_sentence(text);
+        worker.tokenize_after(context);
         if !worker.is_connected() {
-            return if at > 0 {
+            return if !context.is_empty() {
                 self.analyze_in("", text, reading)
             } else {
                 Vec::new()
@@ -162,21 +158,24 @@ impl AnalyzeWorker<'_> {
         if let Some(reading) = reading {
             let typed = hira(reading);
             let flat: Vec<char> = typed.iter().map(|&c| unvoiced(c)).collect();
-            let chars: Vec<char> = sentence.chars().collect();
+            let offsets: Vec<_> = text
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([text.len()])
+                .collect();
             let dict = analyzer.tokenizer.dictionary();
-            let mut cache: HashMap<
-                (usize, usize, vibrato_packed::dictionary::WordIdx),
-                Vec<Vec<char>>,
-            > = HashMap::new();
+            let mut cached = None;
+            let mut opts = Vec::new();
             let goal = u32::try_from(typed.len()).unwrap_or(u32::MAX);
-            worker.tokenize_constrained(at, goal, |s, e, w, from, out| {
-                let opts = cache.entry((s, e, w)).or_insert_with(|| {
-                    let surface: String = chars[s..e].iter().collect();
-                    let (_, _, r) = analyzer.codes.read(&surface, dict.word_feature(w));
-                    options(&surface, r.as_deref())
-                });
+            worker.tokenize_constrained(0, goal, |s, e, w, from, out| {
+                if cached != Some((s, e, w)) {
+                    let surface = &text[offsets[s]..offsets[e]];
+                    let r = analyzer.codes.reading(surface, dict.word_feature(w));
+                    opts = options(surface, r.as_deref());
+                    cached = Some((s, e, w));
+                }
                 let p = from as usize;
-                for o in opts.iter() {
+                for o in &opts {
                     let q = p + o.len();
                     if q > typed.len() {
                         continue;
@@ -198,14 +197,13 @@ impl AnalyzeWorker<'_> {
         }
         (0..worker.num_tokens())
             .map(|i| worker.token(i))
-            .filter(|t| t.range_char().start >= at)
             .map(|t| {
                 let (pos, pos2, reading) = analyzer.codes.read(t.surface(), t.feature());
                 let range = t.range_char();
                 Token {
                     surface: t.surface().to_string(),
-                    start: range.start - at,
-                    end: range.end - at,
+                    start: range.start,
+                    end: range.end,
                     reading,
                     pos,
                     pos2,

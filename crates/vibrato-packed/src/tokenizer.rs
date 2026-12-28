@@ -6,8 +6,16 @@ use crate::dictionary::connector::{ConnectorCost, ConnectorWrapper};
 use crate::dictionary::Dictionary;
 use crate::errors::{Result, VibratoError};
 use crate::sentence::Sentence;
-use crate::tokenizer::lattice::Lattice;
+use crate::tokenizer::lattice::{Lattice, Node};
 use crate::tokenizer::worker::Worker;
+use std::sync::{Arc, Mutex};
+
+struct Prefix {
+    text: String,
+    continuation: usize,
+    grouping: Option<usize>,
+    ends: Arc<[Node]>,
+}
 
 /// Tokenizer.
 pub struct Tokenizer {
@@ -15,6 +23,7 @@ pub struct Tokenizer {
     // For the MeCab compatibility
     space_cateset: Option<u32>,
     max_grouping_len: Option<usize>,
+    prefix: Mutex<Option<Prefix>>,
 }
 
 impl Tokenizer {
@@ -28,6 +37,7 @@ impl Tokenizer {
             dict,
             space_cateset: None,
             max_grouping_len: None,
+            prefix: Mutex::new(None),
         }
     }
 
@@ -51,6 +61,7 @@ impl Tokenizer {
         } else {
             self.space_cateset = None;
         }
+        self.prefix = Mutex::new(None);
         Ok(self)
     }
 
@@ -83,7 +94,46 @@ impl Tokenizer {
         Worker::new(self)
     }
 
-    pub(crate) fn build_lattice(&self, sent: &Sentence, lattice: &mut Lattice) {
+    fn prefix_nodes(&self, context: &str, suffix: &Sentence) -> Arc<[Node]> {
+        let last = self
+            .dict
+            .char_prop()
+            .char_info(context.chars().next_back().unwrap());
+        let continuation = if last.cate_idset() & suffix.char_info(0).cate_idset() != 0 {
+            suffix.groupable(0)
+        } else {
+            0
+        };
+        let cached = || self.prefix.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = cached().as_ref() {
+            if p.text == context
+                && p.continuation == continuation
+                && p.grouping == self.max_grouping_len
+            {
+                return p.ends.clone();
+            }
+        }
+        let mut sent = Sentence::new();
+        sent.set_sentence(format!("{context}{}", suffix.raw()));
+        sent.compile(self.dict.char_prop());
+        let at = sent.len_char() - suffix.len_char();
+        let mut lattice = Lattice::default();
+        lattice.set_boundary(Some(at));
+        self.build_lattice(&sent, &mut lattice, at, &[]);
+        let ends: Arc<[Node]> = lattice.ends()[at].as_slice().into();
+        if at <= 256 {
+            *cached() = Some(Prefix {
+                text: context.to_owned(),
+                continuation,
+                grouping: self.max_grouping_len,
+                ends: ends.clone(),
+            });
+        }
+        ends
+    }
+
+    fn build_lattice(&self, sent: &Sentence, lattice: &mut Lattice, end: usize, initial: &[Node]) {
+        lattice.reset(end, initial);
         match self.dict.connector() {
             ConnectorWrapper::Matrix(c) => self.build_lattice_inner(sent, lattice, c),
             ConnectorWrapper::Raw(c) => self.build_lattice_inner(sent, lattice, c),
@@ -95,8 +145,6 @@ impl Tokenizer {
     where
         C: ConnectorCost,
     {
-        lattice.reset(sent.len_char());
-
         // These variables indicate the starting character positions of words currently stored
         // in the lattice. If ignore_space() is unset, these always have the same values, and
         // start_node is practically non-functional. If ignore_space() is set, start_node and
@@ -106,7 +154,7 @@ impl Tokenizer {
         let mut start_node = 0;
         let mut start_word = 0;
 
-        while start_word < sent.len_char() {
+        while start_word < lattice.len_char() {
             if !lattice.has_previous_node(start_node) {
                 start_word += 1;
                 start_node = start_word;
@@ -125,7 +173,7 @@ impl Tokenizer {
             }
 
             // Does the input end with spaces?
-            if start_word == sent.len_char() {
+            if start_word >= lattice.len_char() {
                 break;
             }
 
@@ -135,7 +183,9 @@ impl Tokenizer {
             start_node = start_word;
         }
 
-        lattice.insert_eos(start_node, connector);
+        if lattice.len_char() == sent.len_char() {
+            lattice.insert_eos(start_node, connector);
+        }
     }
 
     fn add_lattice_edges<C>(
@@ -202,6 +252,44 @@ mod tests {
     use super::*;
 
     use crate::dictionary::SystemDictionaryBuilder;
+
+    #[test]
+    fn prefix_costs_match_the_whole_lattice_including_unknown_groups() {
+        let dict = SystemDictionaryBuilder::from_readers(
+            "前,0,0,1,a\n前,0,1,5,b\n前後,0,0,-10,c\n後,1,0,2,d\n日,0,1,1,e".as_bytes(),
+            "2 2\n0 0 0\n0 1 10\n1 0 8\n1 1 0".as_bytes(),
+            "DEFAULT 0 1 1\nALPHA 1 1 1\n0x0061..0x007A ALPHA".as_bytes(),
+            "DEFAULT,0,0,100,*\nALPHA,0,0,100,alpha".as_bytes(),
+        )
+        .unwrap();
+        let tokenizer = Tokenizer::new(dict).max_grouping_len(3);
+        let mut whole = tokenizer.new_worker();
+        let mut suffix = tokenizer.new_worker();
+        let words = |w: &Worker<'_>, from: usize| {
+            w.token_iter()
+                .filter(|t| t.range_char().start >= from)
+                .map(|t| (t.surface().to_owned(), t.word_idx(), t.total_cost()))
+                .collect::<Vec<_>>()
+        };
+        for ctx in ["前", "日前", "a", "abc", "abcde", "前", ""] {
+            let at = ctx.chars().count();
+            for text in ["後", "後日", "b", "ba", "ba", "b日", "日", "後"] {
+                whole.reset_sentence(format!("{ctx}{text}"));
+                whole.set_boundary((at != 0).then_some(at));
+                whole.tokenize();
+                suffix.reset_sentence(text);
+                suffix.tokenize_after(ctx);
+                assert_eq!(words(&whole, at), words(&suffix, 0), "{ctx}|{text}");
+                let step = |s: usize, e: usize, _, p: u32, out: &mut Vec<(u32, i32)>| {
+                    out.push((p + (e - s) as u32, 0));
+                };
+                let goal = text.chars().count() as u32;
+                assert!(whole.tokenize_constrained(at, goal, step));
+                assert!(suffix.tokenize_constrained(0, goal, step));
+                assert_eq!(words(&whole, at), words(&suffix, 0), "{ctx}|{text}");
+            }
+        }
+    }
 
     #[test]
     fn test_tokenize_1() {

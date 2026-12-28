@@ -84,8 +84,17 @@ impl Codes {
             .and_then(|i| self.pos.get(i))
             .cloned()
             .unwrap_or_else(|| (String::new(), "*".to_string()));
-        let rest = chars.as_str();
-        let reading = match rest {
+        (pos1, pos2, self.decode_reading(surface, chars.as_str()))
+    }
+
+    pub(crate) fn reading(&self, surface: &str, feature: &str) -> Option<String> {
+        let mut chars = feature.chars();
+        chars.next();
+        self.decode_reading(surface, chars.as_str())
+    }
+
+    fn decode_reading(&self, surface: &str, rest: &str) -> Option<String> {
+        match rest {
             "" | "*" => None,
             "=" => Some(hiragana(surface)),
             _ => match rest.strip_prefix('~') {
@@ -95,8 +104,7 @@ impl Codes {
                     .map(|c| code_index(c).and_then(|i| self.kana.get(i).copied()))
                     .collect(),
             },
-        };
-        (pos1, pos2, reading)
+        }
     }
 }
 

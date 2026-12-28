@@ -45,11 +45,15 @@ pub struct Lattice {
 }
 
 impl Lattice {
-    pub fn reset(&mut self, len_char: usize) {
+    pub fn reset(&mut self, len_char: usize, initial: &[Node]) {
         Self::reset_vec(&mut self.ends, len_char + 1);
         self.len_char = len_char;
         self.eos = None;
-        self.insert_bos();
+        if initial.is_empty() {
+            self.insert_bos();
+        } else {
+            self.ends[0].extend_from_slice(initial);
+        }
     }
 
     fn reset_vec<T>(data: &mut Vec<Vec<T>>, new_len: usize) {
