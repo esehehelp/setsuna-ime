@@ -109,6 +109,7 @@ struct Asked {
     config: DecodeConfig,
     context: String,
     reading: String,
+    said: String,
     continue_beam: usize,
 }
 
@@ -379,7 +380,7 @@ impl EngineSession {
         }
     }
 
-    fn ask_beside(&mut self, request: ConversionRequest<'_>) -> bool {
+    fn ask_beside(&mut self, request: ConversionRequest<'_>, said: &str) -> bool {
         if self.alone {
             return false;
         }
@@ -387,17 +388,21 @@ impl EngineSession {
             let mut twin = self.twin();
             self.beside = Beside::start(move |a| {
                 twin.config = a.config;
-                twin.convert_reading(ConversionRequest {
-                    context: &a.context,
-                    reading: &a.reading,
-                    continue_beam: a.continue_beam,
-                })
+                twin.convert_with_prefix(
+                    ConversionRequest {
+                        context: &a.context,
+                        reading: &a.reading,
+                        continue_beam: a.continue_beam,
+                    },
+                    Some(&a.said),
+                )
             });
         }
         let asked = Asked {
             config: self.config.clone(),
             context: request.context.to_string(),
             reading: request.reading.to_string(),
+            said: said.to_string(),
             continue_beam: request.continue_beam,
         };
         let sent = self
@@ -564,11 +569,11 @@ impl EngineSession {
             reading: &reading,
             continue_beam: request.continue_beam,
         };
-        let asked = self.ask_beside(with_said);
+        let asked = self.ask_beside(with_said, said);
         let set = self.convert(request);
         let theirs = match asked.then(|| self.answer_beside()).flatten() {
             Some(theirs) => theirs,
-            None => self.convert_reading(with_said),
+            None => self.convert_with_prefix(with_said, Some(said)),
         };
         let (mut set, theirs) = (set?, theirs?);
         let shift = said_reading.chars().count() as u32;
@@ -606,19 +611,31 @@ impl EngineSession {
 
     /// [`Self::convert`] of the reading as given.
     fn convert_reading(&mut self, request: ConversionRequest<'_>) -> Result<CandidateSet> {
+        self.convert_with_prefix(request, None)
+    }
+
+    fn convert_with_prefix(
+        &mut self,
+        request: ConversionRequest<'_>,
+        said: Option<&str>,
+    ) -> Result<CandidateSet> {
         if request.continue_beam == 0 {
-            return self.convert_at(request);
+            return self.convert_at(request, said);
         }
         let saved = self.config.clone();
         let extra = CONTINUE_STEP * request.continue_beam;
         self.config.beam_width += extra;
         self.config.max_candidates += extra;
-        let out = self.convert_at(request);
+        let out = self.convert_at(request, said);
         self.config = saved;
         out
     }
 
-    fn convert_at(&mut self, request: ConversionRequest<'_>) -> Result<CandidateSet> {
+    fn convert_at(
+        &mut self,
+        request: ConversionRequest<'_>,
+        said: Option<&str>,
+    ) -> Result<CandidateSet> {
         let max_chunk = chunk::MAX_CHUNK.min(self.seq_len.saturating_sub(2));
         let chunks = chunk::split_with_tokens_by(
             request.reading,
@@ -643,7 +660,7 @@ impl EngineSession {
                 self.convert_chunk(c, r)
             })?
         } else {
-            self.convert_segment(request.context, request.reading)?
+            self.convert_segment(request.context, request.reading, said)?
         };
         candidates.truncate(self.config.max_candidates);
         Ok(CandidateSet {
@@ -663,7 +680,7 @@ impl EngineSession {
         if let Some(hit) = self.chunk_cache.get(&key) {
             return Ok(hit.clone());
         }
-        let candidates = self.convert_segment(context, reading)?;
+        let candidates = self.convert_segment(context, reading, None)?;
         if self.chunk_cache.len() >= CHUNK_CACHE {
             self.chunk_cache.clear();
         }
@@ -674,7 +691,12 @@ impl EngineSession {
     /// A reading the model takes in one sequence: with symbol
     /// token, one pass over it with its runs of symbols as tokens; else one
     /// pass of the pipeline. Candidates up to the pool limit.
-    fn convert_segment(&mut self, context: &str, reading: &str) -> Result<Vec<Candidate>> {
+    fn convert_segment(
+        &mut self,
+        context: &str,
+        reading: &str,
+        said: Option<&str>,
+    ) -> Result<Vec<Candidate>> {
         let mut candidates = if self.config.symbol_token {
             self.convert_tokenized(context, reading)?
         } else {
@@ -684,6 +706,9 @@ impl EngineSession {
             score(reading, &mut candidates);
         }
         if let Some(reranker) = self.reranker.as_mut() {
+            if said.is_some_and(|prefix| !joint::can_extend(&candidates, prefix)) {
+                return Ok(Vec::new());
+            }
             reranker.rescore_candidates(context, &mut candidates);
         }
         Ok(candidates)
@@ -844,6 +869,7 @@ mod tests {
                     config: DecodeConfig::of(&DecodeDefaults::default()),
                     context: String::new(),
                     reading: reading.into(),
+                    said: String::new(),
                     continue_beam: 0,
                 })
                 .is_ok()

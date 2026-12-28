@@ -4,11 +4,18 @@ use crate::candidate::{Candidate, CandidateSource};
 
 const ABSENT: f32 = 1.0;
 
+fn extension<'a>(text: &'a str, said: &str) -> Option<&'a str> {
+    text.strip_prefix(said).filter(|rest| !rest.is_empty())
+}
+
+pub(crate) fn can_extend(candidates: &[Candidate], said: &str) -> bool {
+    candidates
+        .iter()
+        .any(|c| extension(&c.text, said).is_some())
+}
+
 pub fn rest_of(c: Candidate, said: &str, shift: u32) -> Option<Candidate> {
-    let rest = c.text.strip_prefix(said)?;
-    if rest.is_empty() {
-        return None;
-    }
+    let rest = extension(&c.text, said)?;
     let skip = said.chars().count();
     let reading_pos = if c.reading_pos.len() == c.text.chars().count() {
         c.reading_pos[skip..]
@@ -80,6 +87,15 @@ mod tests {
             source: CandidateSource::Beam,
             reading_pos: pos.to_vec(),
         }
+    }
+
+    #[test]
+    fn only_skip_a_joint_pool_when_no_candidate_can_extend_the_prefix() {
+        let mut pool = vec![beam("おちゃ。熱い", -0.1, &[]), beam("お茶。", -1.0, &[])];
+        assert!(!can_extend(&pool, "お茶。"));
+        pool.push(beam("お茶。熱い", -5.0, &[0, 1, 2, 2, 2]));
+        assert!(can_extend(&pool, "お茶。"));
+        assert!(rest_of(pool.pop().unwrap(), "お茶。", 4).is_some());
     }
 
     #[test]
