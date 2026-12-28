@@ -102,6 +102,9 @@ impl ActionEditSession {
     }
 
     fn ensure_composition(&self, ec: u32) -> Result<()> {
+        if self.composition.borrow().is_none() {
+            crate::tsf::edit_control::position_mintty_preedit(&self.context);
+        }
         let mut comp = self.composition.borrow_mut();
         if comp.is_some() {
             return Ok(());

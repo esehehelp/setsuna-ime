@@ -1,11 +1,16 @@
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Controls::RichEdit::{CHARRANGE, EM_GETTEXTRANGE, TEXTRANGEW};
 use windows::Win32::UI::Controls::{EM_GETPASSWORDCHAR, EM_GETSEL};
-use windows::Win32::UI::Input::Ime::{IMR_RECONVERTSTRING, RECONVERTSTRING};
+use windows::Win32::UI::Input::Ime::{
+    ImmGetCompositionWindow, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
+    CFS_DEFAULT, CFS_POINT, COMPOSITIONFORM, IMR_RECONVERTSTRING, RECONVERTSTRING,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::TextServices::{ITfContext, TF_SS_TRANSITORY};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, IsWindowUnicode, SendMessageW, WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_REQUEST,
+    GetClassNameW, GetClientRect, GetGUIThreadInfo, IsWindowUnicode, SendMessageW, GUITHREADINFO,
+    WM_GETTEXT, WM_GETTEXTLENGTH, WM_IME_REQUEST,
 };
 
 const LONGEST_TEXT: usize = 1 << 20;
@@ -24,6 +29,61 @@ pub(crate) fn focused_without_a_document(context: &ITfContext) -> Option<HWND> {
     }
     let window = unsafe { GetFocus() };
     (window.0 as usize != 0 && unsafe { IsWindowUnicode(window) }.as_bool()).then_some(window)
+}
+
+pub(crate) fn position_mintty_preedit(context: &ITfContext) {
+    static MINTTY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        std::env::current_exe().is_ok_and(|p| {
+            p.file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("mintty.exe"))
+        })
+    });
+    if !*MINTTY {
+        return;
+    }
+    let Some(window) = focused_without_a_document(context) else {
+        return;
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let mut client = RECT::default();
+    unsafe {
+        if GetGUIThreadInfo(GetCurrentThreadId(), &mut info).is_err()
+            || GetClientRect(window, &mut client).is_err()
+        {
+            return;
+        }
+        let Some(point) = terminal_caret(window, &info, client) else {
+            return;
+        };
+        let imc = ImmGetContext(window);
+        if imc.is_invalid() {
+            return;
+        }
+        let mut form = COMPOSITIONFORM::default();
+        if !ImmGetCompositionWindow(imc, &mut form).as_bool() || needs_position(&form, point) {
+            form.dwStyle = CFS_POINT;
+            form.ptCurrentPos = point;
+            let _ = ImmSetCompositionWindow(imc, &form);
+        }
+        let _ = ImmReleaseContext(window, imc);
+    }
+}
+
+fn terminal_caret(window: HWND, info: &GUITHREADINFO, client: RECT) -> Option<POINT> {
+    let x = info.rcCaret.left;
+    let y = info.rcCaret.top;
+    (info.hwndFocus == window
+        && info.hwndCaret == window
+        && (client.left..client.right).contains(&x)
+        && (client.top..client.bottom).contains(&y))
+    .then_some(POINT { x, y })
+}
+
+fn needs_position(form: &COMPOSITIONFORM, point: POINT) -> bool {
+    form.dwStyle == CFS_DEFAULT || (form.dwStyle == CFS_POINT && form.ptCurrentPos != point)
 }
 
 fn kind_of(window: HWND) -> Option<Kind> {
@@ -150,6 +210,46 @@ mod tests {
             )
         }
         .unwrap()
+    }
+
+    #[test]
+    fn terminal_preedit_follows_only_the_focused_windows_own_visible_caret() {
+        let window = HWND(1 as _);
+        let mut info = GUITHREADINFO {
+            hwndFocus: window,
+            hwndCaret: window,
+            rcCaret: RECT {
+                left: 150,
+                top: 47,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let client = RECT {
+            right: 640,
+            bottom: 360,
+            ..Default::default()
+        };
+        let point = terminal_caret(window, &info, client).unwrap();
+        assert_eq!(point, POINT { x: 150, y: 47 });
+        let mut form = COMPOSITIONFORM::default();
+        assert!(needs_position(&form, point));
+        form.dwStyle = CFS_POINT;
+        assert!(needs_position(&form, point));
+        form.ptCurrentPos = point;
+        assert!(!needs_position(&form, point));
+        form.dwStyle = windows::Win32::UI::Input::Ime::CFS_RECT;
+        assert!(!needs_position(&form, POINT::default()));
+        info.hwndCaret = HWND::default();
+        assert!(terminal_caret(window, &info, client).is_none());
+        info.hwndCaret = window;
+        info.hwndFocus = HWND::default();
+        assert!(terminal_caret(window, &info, client).is_none());
+        info.hwndFocus = window;
+        info.rcCaret.top = -1;
+        assert!(terminal_caret(window, &info, client).is_none());
+        info.rcCaret.top = client.bottom;
+        assert!(terminal_caret(window, &info, client).is_none());
     }
 
     #[test]
