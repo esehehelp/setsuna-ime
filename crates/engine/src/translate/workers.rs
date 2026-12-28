@@ -2,7 +2,6 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 const SPIN: u32 = 1 << 16;
 
@@ -93,12 +92,15 @@ impl Workers {
             left: AtomicUsize::new(n),
             panicked: AtomicBool::new(false),
         });
-        *self
-            .shared
-            .job
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(job.clone());
-        self.shared.epoch.fetch_add(1, Ordering::Release);
+        {
+            let mut current = self
+                .shared
+                .job
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *current = Some(job.clone());
+            self.shared.epoch.fetch_add(1, Ordering::Release);
+        }
         self.shared.cv.notify_all();
         job.work();
         while job.left.load(Ordering::Acquire) != 0 {
@@ -128,7 +130,7 @@ impl Drop for Workers {
 }
 
 fn worker(shared: &Shared) {
-    let mut seen = shared.epoch.load(Ordering::Acquire);
+    let mut seen = 0;
     loop {
         let mut spins = 0u32;
         loop {
@@ -148,10 +150,7 @@ fn worker(shared: &Shared) {
             let g = shared.job.lock().unwrap_or_else(PoisonError::into_inner);
             if shared.epoch.load(Ordering::Acquire) == seen && !shared.stop.load(Ordering::Acquire)
             {
-                let _ = shared
-                    .cv
-                    .wait_timeout(g, Duration::from_millis(50))
-                    .unwrap_or_else(PoisonError::into_inner);
+                drop(shared.cv.wait(g).unwrap_or_else(PoisonError::into_inner));
             }
         }
         let job = shared
@@ -169,6 +168,30 @@ fn worker(shared: &Shared) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn a_worker_wakes_for_the_first_job_and_after_idle() {
+        use std::time::Duration;
+
+        let workers = Workers::new(1);
+        assert_eq!(workers.threads(), 2);
+        let caller = std::thread::current().id();
+        for _ in 0..3 {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let rx = Mutex::new(rx);
+            workers.run(2, &|_| {
+                if std::thread::current().id() == caller {
+                    rx.lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                } else {
+                    tx.send(()).unwrap();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(60));
+        }
+    }
 
     #[test]
     fn every_task_runs_once_whatever_the_threads() {
