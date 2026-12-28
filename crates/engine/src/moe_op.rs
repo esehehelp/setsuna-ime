@@ -39,6 +39,48 @@ impl Packed {
         Self::new_for(w, out, inp, blocked, detect_isa())
     }
 
+    pub(crate) fn padded(w: &[i8], out: usize, inp: usize, isa: Isa) -> Self {
+        assert_eq!(w.len(), span(out, inp));
+        let blocked = isa != Isa::Plain && inp % 4 == 0;
+        if !blocked || out % 16 == 0 {
+            return Self::new_for(w, out, inp, blocked, isa);
+        }
+        let stride = out.div_ceil(16) * 16;
+        let mut rows = vec![0; span(stride, inp)];
+        rows[..w.len()].copy_from_slice(w);
+        Self::new_for(&rows, stride, inp, true, isa)
+    }
+
+    pub(crate) fn scaled_row(&self, row: usize, scale: f32, dst: &mut [f32]) {
+        assert!(row < self.out && dst.len() == self.inp);
+        let base = row / 16 * 16 * self.inp;
+        match &self.weights {
+            WeightLayout::Raw(raw) => {
+                let start = row * self.inp;
+                for (y, &x) in dst.iter_mut().zip(&raw[start..start + self.inp]) {
+                    *y = x as f32 * scale;
+                }
+            }
+            WeightLayout::Blocked(w) => {
+                let col = row % 16 * 4;
+                for (y, block) in dst.chunks_exact_mut(4).zip(w[base..].chunks_exact(64)) {
+                    for j in 0..4 {
+                        y[j] = block[col + j] as f32 * scale;
+                    }
+                }
+            }
+            WeightLayout::Wide(w) => {
+                let col = row % 16 / 8 * 32 + row % 8 * 2;
+                for (y, block) in dst.chunks_exact_mut(4).zip(w[base..].chunks_exact(64)) {
+                    y[0] = block[col] as f32 * scale;
+                    y[1] = block[col + 1] as f32 * scale;
+                    y[2] = block[col + 16] as f32 * scale;
+                    y[3] = block[col + 17] as f32 * scale;
+                }
+            }
+        }
+    }
+
     fn new_for(w: &[i8], out: usize, inp: usize, blocked: bool, isa: Isa) -> Self {
         assert_eq!(w.len(), out * inp);
         let colsum = (0..out)
@@ -3302,6 +3344,25 @@ mod tests {
                             want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
                             "AVX from 16 bits, out {out} inp {inp} rows {rows} case {i}"
                         );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tied_embeddings_read_the_original_rows_in_every_packed_layout() {
+        for (n, k) in [(32, 4), (35, 192), (17, 7), (9, 128)] {
+            let weights: Vec<i8> = (0..n * k).map(|i| (i * 71 + i / 97) as i8).collect();
+            for isa in [Isa::Plain, Isa::Avx, Isa::Avx2, Isa::Vnni512, Isa::Dot] {
+                let packed = Packed::padded(&weights, n, k, isa);
+                let mut row = vec![f32::NAN; k];
+                for i in 0..packed.out {
+                    let scale = (i + 1) as f32 * 0.011;
+                    packed.scaled_row(i, scale, &mut row);
+                    for (j, &y) in row.iter().enumerate() {
+                        let x = weights.get(i * k + j).copied().unwrap_or(0);
+                        assert_eq!(y.to_bits(), (x as f32 * scale).to_bits());
                     }
                 }
             }

@@ -470,12 +470,8 @@ impl Lin8 {
             zero == 0,
             "{name}: zero point {zero}, the engine takes symmetric int8 weights (0)"
         );
-        let blocked = isa != Isa::Plain && inp % 4 == 0;
-        let stride = if blocked { out.div_ceil(16) * 16 } else { out };
-        let mut rows = q.to_vec();
-        rows.resize(stride * inp, 0);
         Ok(Lin8 {
-            w: Packed::new(&rows, stride, inp, blocked),
+            w: Packed::padded(q, out, inp, isa),
             scale: w.f32(&format!("{name}.scale"), &[1])?[0],
             bias: if bias {
                 Some(w.f32(&format!("{name}.bias"), &[out])?.to_vec())
@@ -1066,7 +1062,7 @@ pub struct NativeEncoder {
     config: EncoderConfig,
     isa: Isa,
     /// the input rows: the token embedding, or the tied head's rows
-    embedding: Table8,
+    embedding: Option<Table8>,
     positions: Option<Table8>,
     relative: Option<Relative>,
     ple: Option<Ple>,
@@ -1125,7 +1121,7 @@ impl NativeEncoder {
             ),
         };
         let embedding = match c.embedding.as_str() {
-            "own" => Table8::load(w, "embedding", v, d)?,
+            "own" => Some(Table8::load(w, "embedding", v, d)?),
             "tied" => {
                 anyhow::ensure!(
                     c.output == "ctc",
@@ -1135,7 +1131,7 @@ impl NativeEncoder {
                     head_rows == v,
                     "a tied embedding reads the whole head's rows, not {head_rows} of {v}"
                 );
-                Table8::load(w, "head", v, d)?
+                None
             }
             other => anyhow::bail!("embedding {other:?}, expected \"own\" or \"tied\""),
         };
@@ -1624,9 +1620,14 @@ impl NativeEncoder {
         s.seg.extend((0..t).map(|f| usize::from(f > sep)));
         // the input rows
         s.x.resize(t * d, 0.0);
-        for (f, &id) in ids.iter().enumerate() {
-            self.embedding
-                .row(id as usize, &mut s.x[f * d..(f + 1) * d]);
+        for (&id, dst) in ids.iter().zip(s.x.chunks_exact_mut(d)) {
+            if let Some(table) = &self.embedding {
+                table.row(id as usize, dst);
+            } else if let Output::Ctc { head, .. } = &self.output {
+                head.w.scaled_row(id as usize, head.scale, dst);
+            } else {
+                unreachable!();
+            }
         }
         if let Some(pt) = &self.positions {
             for f in 0..t {

@@ -986,7 +986,6 @@ pub struct NativeRerankerModel {
     pub cfg: RerankerModelConfig,
     isa: Isa,
     emb_dim: usize,
-    emb_q: Vec<i8>,
     emb_scales: Vec<f32>,
     emb_head: Packed,
     emb_in_proj: Option<Linear>,
@@ -1020,14 +1019,12 @@ impl NativeRerankerModel {
         let hd = d / cfg.heads;
         let kv_d = cfg.kv_heads * hd;
 
-        let emb_q = weights
-            .i8("tok_emb.q", &[cfg.vocab_size, emb_dim])?
-            .to_vec();
+        let emb_q = weights.i8("tok_emb.q", &[cfg.vocab_size, emb_dim])?;
         let emb_scales = weights
             .f32("tok_emb.scales", &[cfg.vocab_size])?
             .to_vec();
         let head_blocked = cfg.vocab_size % 16 == 0 && emb_dim % 4 == 0;
-        let emb_head = Packed::new(&emb_q, cfg.vocab_size, emb_dim, head_blocked);
+        let emb_head = Packed::new(emb_q, cfg.vocab_size, emb_dim, head_blocked);
         let (emb_in_proj, emb_out_proj) = if emb_dim != d {
             let in_p = Linear::load_row_i8(&weights, "emb_in_proj", d, emb_dim)?;
             let out_p = Linear::load_row_i8(&weights, "emb_out_proj", emb_dim, d).ok();
@@ -1161,7 +1158,6 @@ impl NativeRerankerModel {
             cfg,
             isa: detect_isa(),
             emb_dim,
-            emb_q,
             emb_scales,
             emb_head,
             emb_in_proj,
@@ -1428,17 +1424,17 @@ impl NativeRerankerModel {
         let total_kv = p_len + t;
 
         let ed = self.emb_dim;
+        let embeddings = if self.emb_in_proj.is_some() {
+            &mut s.emb_buf
+        } else {
+            &mut s.x
+        };
+        embeddings.resize(t * ed, 0.0);
+        for (&tid, dst) in toks.iter().zip(embeddings.chunks_exact_mut(ed)) {
+            let tid = tid.min(self.cfg.vocab_size - 1);
+            self.emb_head.scaled_row(tid, self.emb_scales[tid], dst);
+        }
         if let Some(in_proj) = &self.emb_in_proj {
-            s.emb_buf.resize(t * ed, 0.0);
-            for (r, &tid) in toks.iter().enumerate() {
-                let tid = tid.min(self.cfg.vocab_size - 1);
-                let sc = self.emb_scales[tid];
-                let qrow = &self.emb_q[tid * ed..(tid + 1) * ed];
-                let dst = &mut s.emb_buf[r * ed..(r + 1) * ed];
-                for j in 0..ed {
-                    dst[j] = qrow[j] as f32 * sc;
-                }
-            }
             in_proj.forward(
                 self.isa,
                 &s.emb_buf,
@@ -1449,17 +1445,6 @@ impl NativeRerankerModel {
                 &mut s.xs,
                 &mut s.acc,
             );
-        } else {
-            s.x.resize(t * d, 0.0);
-            for (r, &tid) in toks.iter().enumerate() {
-                let tid = tid.min(self.cfg.vocab_size - 1);
-                let sc = self.emb_scales[tid];
-                let qrow = &self.emb_q[tid * d..(tid + 1) * d];
-                let dst = &mut s.x[r * d..(r + 1) * d];
-                for j in 0..d {
-                    dst[j] = qrow[j] as f32 * sc;
-                }
-            }
         }
 
         if let Some(ple) = &self.ple {
@@ -1893,36 +1878,46 @@ impl NativeRerankerModel {
             }
             quantize_rows_u8_simd(self.isa, &s.h, u_cnt, d, &mut s.qbuf, &mut s.xs);
         }
-        s.logits.resize(u_cnt * v, 0.0);
-        let epi = Epilogue {
-            xs: &s.xs,
-            col: Some(&self.emb_scales),
-            scale: 1.0,
-            bias: None,
-            out: v,
-        };
-        gemm_u8i8_f32(
-            self.isa,
-            &s.qbuf,
-            u_cnt,
-            &self.emb_head,
-            &epi,
-            &mut s.acc,
-            &mut s.logits,
-        );
-
-        let mut lse_vals = vec![0.0f32; u_cnt];
-        for (u, lse_v) in lse_vals.iter_mut().enumerate() {
-            *lse_v = lse::row(&s.logits[u * v..(u + 1) * v]);
+        const TILE: usize = 12;
+        let mut result = vec![0.0; q_toks.len()];
+        let mut lse_vals = [0.0; TILE];
+        let len = u_cnt.min(TILE) * v;
+        if len > s.logits.len() {
+            s.logits.reserve_exact(len - s.logits.len());
+            s.logits.resize(len, 0.0);
         }
-        q_toks
-            .iter()
-            .enumerate()
-            .map(|(i, &tok)| {
+        for first in (0..u_cnt).step_by(TILE) {
+            let end = (first + TILE).min(u_cnt);
+            let epi = Epilogue {
+                xs: &s.xs[first..end],
+                col: Some(&self.emb_scales),
+                scale: 1.0,
+                bias: None,
+                out: v,
+            };
+            gemm_u8i8_f32(
+                self.isa,
+                &s.qbuf[first * ed..],
+                end - first,
+                &self.emb_head,
+                &epi,
+                &mut s.acc,
+                &mut s.logits,
+            );
+            for (lse_v, row) in lse_vals[..end - first]
+                .iter_mut()
+                .zip(s.logits.chunks_exact(v))
+            {
+                *lse_v = lse::row(row);
+            }
+            for (i, &tok) in q_toks.iter().enumerate() {
                 let u = s.local_rows[i];
-                s.logits[u * v + tok] - lse_vals[u]
-            })
-            .collect()
+                if (first..end).contains(&u) {
+                    result[i] = s.logits[(u - first) * v + tok] - lse_vals[u - first];
+                }
+            }
+        }
+        result
     }
 
     fn ensure_rev_bos_cache(&self, prefix_ids: &[usize], s: &mut RerankerScratch) {
@@ -3000,7 +2995,6 @@ mod tests {
             },
             isa: detect_isa(),
             emb_dim: d,
-            emb_q,
             emb_scales,
             emb_head,
             emb_in_proj: None,
@@ -3011,6 +3005,23 @@ mod tests {
             inv_freq,
             rope_cos,
             rope_sin,
+        }
+    }
+
+    #[test]
+    fn a_tiled_head_matches_individual_queries_including_repeated_rows() {
+        let model = make_synthetic_moe_model(64);
+        let states: Vec<_> = (0..35 * model.cfg.d_model)
+            .map(|i| (i * 29 % 79) as f32 - 37.0)
+            .collect();
+        let rows: Vec<_> = (0..80).map(|i| i * 13 % 35).collect();
+        let toks: Vec<_> = (0..80).map(|i| i * 17 % 64).collect();
+        let mut s = RerankerScratch::default();
+        let batch = model.gather_logprobs(&states, &rows, &toks, &mut s);
+        assert!(s.logits.len() <= 12 * 64);
+        for i in 0..rows.len() {
+            let single = model.gather_logprobs(&states, &[rows[i]], &[toks[i]], &mut s);
+            assert_eq!(batch[i].to_bits(), single[0].to_bits());
         }
     }
 

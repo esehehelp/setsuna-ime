@@ -314,12 +314,8 @@ impl Linear8 {
         inp: usize,
         scale_mul: f32,
     ) -> Self {
-        let blocked = isa != Isa::Plain && inp % 4 == 0;
-        let stride = if blocked { out.div_ceil(16) * 16 } else { out };
-        let mut w = q.to_vec();
-        w.resize(stride * inp, 0);
         Linear8 {
-            w: Packed::new(&w, stride, inp, blocked),
+            w: Packed::padded(q, out, inp, isa),
             scale: scale.iter().map(|&s| s * scale_mul).collect(),
             bias: bias.map_or_else(|| vec![0.0; out], <[f32]>::to_vec),
             out,
@@ -423,7 +419,6 @@ pub struct NativeDecoder {
     pub config: NativeConfig,
     isa: Isa,
     gelu: bool,
-    emb_q: Vec<i8>,
     emb_scale: Vec<f32>,
     positions: Vec<f32>,
     layers: Vec<Layer>,
@@ -519,7 +514,6 @@ impl NativeDecoder {
         Ok(NativeDecoder {
             isa,
             gelu: c.activation == "gelu",
-            emb_q: emb_q.to_vec(),
             emb_scale: emb_scale.to_vec(),
             positions: w.f32("positions", &[c.max_positions, d])?.to_vec(),
             layers,
@@ -751,9 +745,10 @@ impl<'a> NativeSearch<'a> {
         for (i, &tok) in tokens.iter().enumerate() {
             let tok = tok as usize;
             anyhow::ensure!(tok < v, "token {tok} of a vocabulary of {v}");
-            let (q, sc) = (&dec.emb_q[tok * d..(tok + 1) * d], dec.emb_scale[tok]);
-            for ((x, &qv), &p) in s.x[i * d..(i + 1) * d].iter_mut().zip(q).zip(pos) {
-                *x = qv as f32 * sc + p;
+            let dst = &mut s.x[i * d..(i + 1) * d];
+            dec.head.w.scaled_row(tok, dec.emb_scale[tok], dst);
+            for (x, &p) in dst.iter_mut().zip(pos) {
+                *x += p;
             }
         }
         let scale = 1.0 / (dh as f32).sqrt();
