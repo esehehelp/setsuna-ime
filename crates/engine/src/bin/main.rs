@@ -10,7 +10,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -503,6 +503,10 @@ impl<T: Send + Sync + 'static> LazySlot<T> {
                 return;
             };
             if release_if_idle(&slot, idle) {
+                #[cfg(all(target_os = "linux", target_env = "gnu"))]
+                unsafe {
+                    libc::malloc_trim(0);
+                }
                 eprintln!("[engine] {what} let go: nothing asked for {idle:?}");
             }
         });
@@ -673,11 +677,38 @@ struct Daemon {
     lexical: Option<(setsuna_core::lexicon::Lexicon, f32)>,
     session: EngineSession,
     analyzer: Option<AnalyzerSlot>,
-    translator: Option<TranslatorSlot>,
-    translations: Option<Background>,
+    translations: Option<Translations>,
     said: Option<(String, String)>,
     context_chars: usize,
     context_reading_max: usize,
+}
+
+struct Translations {
+    manifest: PathBuf,
+    idle: Duration,
+    whole: bool,
+    worker: OnceLock<Background>,
+}
+
+impl Translations {
+    fn cancel(&self) {
+        if let Some(b) = self.worker.get() {
+            b.cancel();
+        }
+    }
+
+    fn request(&self, text: &str, ahead: bool) -> Result<String, String> {
+        let b = self.worker.get_or_init(|| {
+            let slot = TranslatorSlot::translator(self.manifest.clone(), self.idle);
+            translations_of(slot, self.whole)
+        });
+        if ahead {
+            b.ahead(text);
+            Ok(String::new())
+        } else {
+            b.now(text, TRANSLATOR_WAIT + TRANSLATE_TIME)
+        }
+    }
 }
 
 impl Daemon {
@@ -697,13 +728,12 @@ impl Daemon {
             .analyzer
             .clone()
             .map(|m| AnalyzerSlot::new(m, secs(args.analyzer_idle_secs)));
-        let translator = args
-            .translator
-            .clone()
-            .map(|m| TranslatorSlot::translator(m, secs(args.translator_idle_secs)));
-        let translations = translator
-            .clone()
-            .map(|s| translations_of(s, args.translate_whole));
+        let translations = args.translator.map(|manifest| Translations {
+            manifest,
+            idle: secs(args.translator_idle_secs),
+            whole: args.translate_whole,
+            worker: OnceLock::new(),
+        });
         let lexical = match args.reading_lexicon {
             Some(path) => {
                 let weight = args.reading_weight.unwrap_or(0.05);
@@ -730,7 +760,6 @@ impl Daemon {
             lexical,
             session,
             analyzer,
-            translator,
             translations,
             said: None,
             context_chars: args.context_chars,
@@ -773,13 +802,6 @@ impl Daemon {
         }
         // the user types: the analyzer segment editing will want comes in
         if let Some(slot) = &self.analyzer {
-            slot.warm();
-        }
-        // On Android, keep the translator unloaded until a translation is
-        // requested so everyday typing neither allocates its ~174 MB nor runs
-        // its loader threads.
-        #[cfg(not(target_os = "android"))]
-        if let Some(slot) = &self.translator {
             slot.warm();
         }
         if let Some(texts) = &req.analyze {
@@ -853,15 +875,10 @@ impl Daemon {
         if text.chars().count() > MAX_TRANSLATE_CHARS {
             return respond(String::new(), Some("text too long"));
         }
-        let (Some(slot), Some(b)) = (&self.translator, &self.translations) else {
+        let Some(t) = &self.translations else {
             return respond(String::new(), Some("no translator (--translator)"));
         };
-        slot.warm();
-        if ahead {
-            b.ahead(text);
-            return respond(String::new(), None);
-        }
-        match b.now(text, TRANSLATOR_WAIT + TRANSLATE_TIME) {
+        match t.request(text, ahead) {
             Ok(s) => respond(s, None),
             Err(e) => respond(String::new(), Some(&e)),
         }
@@ -1191,6 +1208,24 @@ mod tests {
         assert!(
             Cli::try_parse_from(["setsuna-engine", "convert", "--manifest", "m.json"]).is_err()
         );
+    }
+
+    #[test]
+    fn typing_only_cancels_an_existing_translation_worker() {
+        for ahead in [false, true] {
+            let t = Translations {
+                manifest: PathBuf::from("no such translator.json"),
+                idle: Duration::from_secs(300),
+                whole: false,
+                worker: OnceLock::new(),
+            };
+            t.cancel();
+            assert!(t.worker.get().is_none());
+            assert_eq!(t.request("今日は", ahead).is_ok(), ahead);
+            assert!(t.worker.get().is_some());
+            t.cancel();
+            assert!(t.request("今日は", false).is_err());
+        }
     }
 
     #[test]
