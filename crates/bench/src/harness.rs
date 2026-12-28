@@ -70,6 +70,10 @@ impl EngineClient for Timed {
         self.sent.lock().unwrap().insert(req_id, Instant::now());
         self.inner.dispatch(req_id, context, reading)
     }
+    fn dispatch_preview(&self, req_id: u64, context: &str, reading: &str) {
+        self.sent.lock().unwrap().insert(req_id, Instant::now());
+        self.inner.dispatch_preview(req_id, context, reading)
+    }
     fn dispatch_more(&self, req_id: u64, context: &str, reading: &str, n: u32) {
         self.sent.lock().unwrap().insert(req_id, Instant::now());
         self.inner.dispatch_more(req_id, context, reading, n)

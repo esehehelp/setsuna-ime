@@ -112,7 +112,16 @@ impl EngineBridge {
             });
             if !pending {
                 let req_id = self.next_req_id();
-                client.dispatch(req_id, &context, &hira);
+                if !force
+                    && self.cfg.live_conversion
+                    && !self.cfg.end_hold.is_zero()
+                    && !self.composing.n_pending()
+                    && context == self.ctx.context
+                {
+                    client.dispatch_preview(req_id, &context, &hira);
+                } else {
+                    client.dispatch(req_id, &context, &hira);
+                }
                 self.comp.live_out = Some((req_id, hira, context.into_owned()));
             }
         }

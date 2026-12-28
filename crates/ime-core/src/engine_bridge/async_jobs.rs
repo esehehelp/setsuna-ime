@@ -121,6 +121,19 @@ impl EngineBridge {
                 return Vec::new();
             }
         }
+        if let (Some(words), Some(text)) = (result.first_analysis.take(), result.candidates.first())
+        {
+            if result.context == self.ctx.context && !result.reading.is_empty() {
+                self.remember_analysis(
+                    crate::engine_client::AnalyzeRequest {
+                        text: text.clone(),
+                        context: result.context.clone(),
+                        reading: Some(result.reading.clone()),
+                    },
+                    words,
+                );
+            }
+        }
         let quick = self.cfg.live_conversion
             && matches!(self.phase, Phase::Composing { .. })
             && !alternate

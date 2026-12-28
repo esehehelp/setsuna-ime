@@ -46,7 +46,7 @@ use std::time::Duration;
 
 use crate::char_forms::Form;
 use crate::composing_text::ComposingText;
-use crate::engine_client::EngineClient;
+use crate::engine_client::{AnalyzeRequest, EngineClient, Word};
 use crate::learning::Learning;
 use crate::rewrite_client::RewriteClient;
 
@@ -237,9 +237,7 @@ pub struct EngineBridge {
     saves_settings: bool,
     /// Prediction from the commits (`predict`).
     predictor: Option<std::cell::RefCell<crate::predict::Predictor>>,
-    analyses: std::cell::RefCell<
-        HashMap<crate::engine_client::AnalyzeRequest, Vec<crate::engine_client::Word>>,
-    >,
+    analyses: std::cell::RefCell<std::collections::VecDeque<(AnalyzeRequest, Arc<[Word]>)>>,
     translated_at: Option<std::time::Instant>,
     unanswered: bool,
     presses: presses::Presses,
@@ -597,30 +595,36 @@ impl EngineBridge {
         !matches!(self.phase, Phase::Empty)
     }
 
-    pub(super) fn analysis(
-        &self,
-        text: &str,
-        reading: &str,
-    ) -> Option<Vec<crate::engine_client::Word>> {
-        let request = crate::engine_client::AnalyzeRequest {
-            text: text.to_string(),
-            context: self.ctx.context.clone(),
-            reading: (!reading.is_empty()).then(|| reading.to_string()),
-        };
-        if let Some(words) = self.analyses.borrow().get(&request) {
+    fn remember_analysis(&self, request: AnalyzeRequest, words: Vec<Word>) -> Arc<[Word]> {
+        let mut cache = self.analyses.borrow_mut();
+        if let Some(i) = cache.iter().position(|(key, _)| *key == request) {
+            cache.remove(i);
+        } else if cache.len() >= 64 {
+            cache.pop_front();
+        }
+        let words: Arc<[Word]> = words.into();
+        cache.push_back((request, words.clone()));
+        words
+    }
+
+    pub(super) fn analysis(&self, text: &str, reading: &str) -> Option<Arc<[Word]>> {
+        let reading = (!reading.is_empty()).then_some(reading);
+        if let Some((_, words)) = self.analyses.borrow().iter().rev().find(|(key, _)| {
+            key.text == text && key.reading.as_deref() == reading && key.context == self.ctx.context
+        }) {
             return Some(words.clone());
         }
+        let request = AnalyzeRequest {
+            text: text.to_string(),
+            context: self.ctx.context.clone(),
+            reading: reading.map(str::to_string),
+        };
         let words = self
             .client
             .as_ref()?
             .analyze(std::slice::from_ref(&request), state::ANALYSIS_WAIT)?
             .pop()?;
-        let mut cache = self.analyses.borrow_mut();
-        if cache.len() >= 64 {
-            cache.clear();
-        }
-        cache.insert(request, words.clone());
-        Some(words)
+        Some(self.remember_analysis(request, words))
     }
 
     pub(super) fn aligned(&self, reading: &str, text: &str) -> Option<crate::alignment::Aligned> {

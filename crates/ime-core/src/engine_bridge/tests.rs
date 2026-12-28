@@ -4193,6 +4193,49 @@ fn segment_editing_cuts_by_the_engines_analysis() {
 }
 
 #[test]
+fn a_preview_analysis_is_only_used_for_its_text_reading_and_context() {
+    let (mut bridge, mock) = bridge_with_mock();
+    bridge.set_app_context(Some("明日は"));
+    type_str(&mut bridge, "hare");
+    mock.set_aligned("はれ", &["晴れ"], &[&[0, 1]]);
+    let word = Word {
+        surface: "晴れ".into(),
+        start: 0,
+        end: 2,
+        reading: Some("はれ".into()),
+        pos: "名詞".into(),
+        ..Default::default()
+    };
+    {
+        let mut slot = mock.state.next.borrow_mut();
+        let result = slot.as_mut().unwrap();
+        result.context = "明日は".into();
+        result.first_analysis = Some(vec![word.clone()]);
+    }
+    bridge.apply_async_result();
+    assert_eq!(bridge.analysis("晴れ", "はれ").unwrap()[0], word);
+    assert!(mock.state.asked.borrow().is_empty());
+    assert!(bridge.analysis("腫れ", "はれ").is_none());
+    assert!(bridge.analysis("晴れ", "ばれ").is_none());
+    bridge.ctx.context.clear();
+    assert!(bridge.analysis("晴れ", "はれ").is_none());
+    assert_eq!(mock.state.asked.borrow().len(), 3);
+}
+
+#[test]
+fn the_analysis_cache_only_evicts_the_oldest_item() {
+    let (bridge, mock) = bridge_with_mock();
+    for i in 0..65 {
+        bridge.remember_analysis(AnalyzeRequest::of(&i.to_string()), Vec::new());
+    }
+    assert_eq!(bridge.analyses.borrow().len(), 64);
+    assert!(bridge.analysis("1", "").is_some());
+    assert!(bridge.analysis("64", "").is_some());
+    assert!(bridge.analysis("0", "").is_none());
+    assert_eq!(mock.state.asked.borrow().len(), 1);
+}
+
+#[test]
 fn the_analysis_reads_the_conversion_after_the_context_as_typed() {
     let (mut bridge, mock) = bridge_with_mock();
     bridge.set_app_context(Some("仏像"));

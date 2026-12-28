@@ -40,6 +40,7 @@ pub struct EngineResult {
     pub engine_ms: Option<f64>,
     /// From dispatch to the result arriving, queueing included.
     pub round_trip_ms: f64,
+    pub first_analysis: Option<Vec<Word>>,
 }
 
 /// A word of the engine's analysis of a text (`--analyzer`).
@@ -95,6 +96,10 @@ pub trait EngineClient {
     /// the result arrives later via `take_latest` (signalled by the
     /// backend's [`Notify`]).
     fn dispatch(&self, req_id: u64, context: &str, reading: &str);
+
+    fn dispatch_preview(&self, req_id: u64, context: &str, reading: &str) {
+        self.dispatch(req_id, context, reading);
+    }
 
     /// Queue a request for more candidates of a conversion already made
     /// (`continue_beam` = n > 0: the engine's beam widened n steps). A

@@ -39,7 +39,7 @@ impl EngineBridge {
         let words = self.analysis(text, "").unwrap_or_default();
         let chars: Vec<char> = text.chars().collect();
         let (mut out, mut at) = (String::new(), 0);
-        for w in &words {
+        for w in words.iter() {
             if w.start < at || w.end > chars.len() {
                 return read_alone(text);
             }

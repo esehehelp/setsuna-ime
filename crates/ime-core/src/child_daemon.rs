@@ -44,6 +44,8 @@ struct DaemonRequest<'a> {
     context: &'a str,
     reading: &'a str,
     host_postprocess: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    analyze_first: bool,
     #[serde(skip_serializing_if = "is_zero")]
     continue_beam: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -79,6 +81,8 @@ struct DaemonResponse {
     #[serde(default)]
     analyses: Option<Vec<Vec<Word>>>,
     #[serde(default)]
+    first_analysis: Option<Vec<Word>>,
+    #[serde(default)]
     translation: Option<String>,
     #[serde(default)]
     error: Option<String>,
@@ -90,6 +94,7 @@ struct Pending {
     context: String,
     reading: String,
     continue_beam: u32,
+    analyze_first: bool,
     /// The texts of an analysis; empty for a conversion.
     analyze: Vec<AnalyzeRequest>,
     translate: Option<String>,
@@ -162,6 +167,37 @@ impl Shared {
             next_analysis: AtomicU64::new(ANALYZE_IDS),
             unanswered: AtomicU64::new(0),
         }
+    }
+
+    fn queue_conversion(
+        &self,
+        req_id: u64,
+        context: &str,
+        reading: &str,
+        continue_beam: u32,
+        preview: bool,
+    ) {
+        if reading.is_empty() {
+            return;
+        }
+        crate::diagnostics::log(format!(
+            "dispatch req_id={req_id} {} {} continue_beam={continue_beam}",
+            context_field(context),
+            crate::diagnostics::text_field("reading", reading)
+        ));
+        lock(&self.state).pending = Some(Pending {
+            req_id,
+            context: context.to_string(),
+            reading: reading.to_string(),
+            continue_beam,
+            analyze_first: preview && self.has_analyzer,
+            analyze: Vec::new(),
+            translate: None,
+            ahead: false,
+            async_translate: false,
+            dispatched_at: Instant::now(),
+        });
+        self.cv.notify_all();
     }
 
     /// The client is gone, or its daemon is: every thread waiting on it
@@ -245,6 +281,7 @@ impl Shared {
             context: String::new(),
             reading: String::new(),
             continue_beam: 0,
+            analyze_first: false,
             analyze: Vec::new(),
             translate: Some(text.to_string()),
             ahead: true,
@@ -268,6 +305,7 @@ impl Shared {
             context: String::new(),
             reading: String::new(),
             continue_beam: 0,
+            analyze_first: false,
             analyze: Vec::new(),
             translate: Some(text.to_string()),
             ahead: false,
@@ -299,6 +337,7 @@ impl Shared {
             context: String::new(),
             reading: String::new(),
             continue_beam: 0,
+            analyze_first: false,
             analyze,
             translate,
             ahead: false,
@@ -439,30 +478,14 @@ impl EngineClient for ChildDaemonClient {
         self.dispatch_more(req_id, context, reading, 0);
     }
 
+    fn dispatch_preview(&self, req_id: u64, context: &str, reading: &str) {
+        self.shared
+            .queue_conversion(req_id, context, reading, 0, true);
+    }
+
     fn dispatch_more(&self, req_id: u64, context: &str, reading: &str, continue_beam: u32) {
-        if reading.is_empty() {
-            return;
-        }
-        crate::diagnostics::log(format!(
-            "dispatch req_id={req_id} {} {} continue_beam={continue_beam}",
-            context_field(context),
-            crate::diagnostics::text_field("reading", reading)
-        ));
-        {
-            let mut st = lock(&self.shared.state);
-            st.pending = Some(Pending {
-                req_id,
-                context: context.to_string(),
-                reading: reading.to_string(),
-                continue_beam,
-                analyze: Vec::new(),
-                translate: None,
-                ahead: false,
-                async_translate: false,
-                dispatched_at: Instant::now(),
-            });
-        }
-        self.shared.cv.notify_all();
+        self.shared
+            .queue_conversion(req_id, context, reading, continue_beam, false);
     }
 
     fn take_latest(&self) -> Option<EngineResult> {
@@ -562,6 +585,9 @@ fn request_line(shared: &Shared, pending: &Pending) -> Option<String> {
         context: &context,
         reading: &reading,
         host_postprocess: true,
+        analyze_first: pending.analyze_first
+            && pending.context == context
+            && pending.reading == reading,
         continue_beam: pending.continue_beam,
         analyze: (!pending.analyze.is_empty()).then_some(&pending.analyze[..]),
         translate: pending.translate.as_deref().filter(|_| !pending.ahead),
@@ -758,6 +784,7 @@ fn deliver(shared: &Shared, resp: DaemonResponse, inflight: Option<InFlight>, no
             corrected_reading: resp.corrected_reading,
             engine_ms: resp.engine_ms,
             round_trip_ms,
+            first_analysis: resp.first_analysis,
         });
     }
     shared.latest_cv.notify_all();
@@ -1126,6 +1153,40 @@ mod tests {
     }
 
     #[test]
+    fn only_previews_with_unchanged_text_ask_for_a_first_analysis() {
+        for (preview, enabled, ctx, reading, expected) in [
+            (true, true, "明日は", "はれ", true),
+            (false, true, "明日は", "はれ", false),
+            (true, false, "明日は", "はれ", false),
+            (true, true, "Ａ", "はれ", false),
+            (true, true, "明日は", "ﾊﾚ", false),
+        ] {
+            let shared = Shared::new(&EngineCfg {
+                analyzer_manifest: enabled.then(|| PathBuf::from("a.json")),
+                ..EngineCfg::default()
+            });
+            shared.queue_conversion(9, ctx, reading, 0, preview);
+            let pending = next_request(&shared).unwrap();
+            let line = request_line(&shared, &pending).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(json.get("analyze_first").is_some(), expected);
+            assert!(json.get("analyze").is_none());
+            let reply = if expected {
+                r#"{"id":9,"candidates":["晴れ"],"first_analysis":[{"surface":"晴れ","start":0,"end":2,"reading":"はれ"}]}"#
+            } else {
+                r#"{"id":9,"candidates":["晴れ"]}"#
+            };
+            let (resp, inflight) = take_response(&shared, reply).unwrap();
+            let notify: Notify = Box::new(|id| assert_eq!(id, 9));
+            deliver(&shared, resp, inflight, &notify);
+            let result = lock(&shared.latest).take().unwrap();
+            assert_eq!(result.first_analysis.is_some(), expected);
+            assert_eq!(result.candidates, ["晴れ"]);
+            assert!(lock(&shared.analyzed).is_none());
+        }
+    }
+
+    #[test]
     fn an_analysis_goes_first_and_returns_to_its_caller() {
         let cfg = EngineCfg {
             analyzer_manifest: Some(PathBuf::from("a.json")),
@@ -1138,6 +1199,7 @@ mod tests {
             context: String::new(),
             reading: "きょう".into(),
             continue_beam: 0,
+            analyze_first: false,
             analyze: Vec::new(),
             translate: None,
             ahead: false,
@@ -1247,6 +1309,7 @@ mod tests {
             context: String::new(),
             reading: "きょう".into(),
             continue_beam: 0,
+            analyze_first: false,
             analyze: Vec::new(),
             translate: None,
             ahead: false,
@@ -1309,6 +1372,7 @@ mod tests {
             context: String::new(),
             reading: String::new(),
             continue_beam: 0,
+            analyze_first: false,
             analyze: vec![AnalyzeRequest::of("今日")],
             translate: None,
             ahead: false,

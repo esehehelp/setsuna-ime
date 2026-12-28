@@ -296,6 +296,8 @@ struct Request {
     continue_beam: usize,
     #[serde(default)]
     host_postprocess: bool,
+    #[serde(default)]
+    analyze_first: bool,
     /// Texts to analyze instead of a conversion.
     #[serde(default)]
     analyze: Option<Vec<Analyze>>,
@@ -354,6 +356,8 @@ struct Response<'a> {
     /// Per-candidate CTC score, aligned with `candidates`; greedy and
     /// fallback candidates score 0.0.
     candidate_scores: Vec<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_analysis: Option<Vec<Token>>,
     engine_ms: f64,
     /// Per-candidate reading positions, aligned with `candidates` (one per
     /// char; empty when unknown).
@@ -384,6 +388,7 @@ impl<'a> Response<'a> {
             id,
             candidates,
             candidate_scores,
+            first_analysis: None,
             engine_ms,
             candidate_reading_pos,
             corrected_reading,
@@ -396,6 +401,7 @@ impl<'a> Response<'a> {
             id,
             candidates: Vec::new(),
             candidate_scores: Vec::new(),
+            first_analysis: None,
             engine_ms,
             candidate_reading_pos: None,
             corrected_reading: None,
@@ -846,15 +852,26 @@ impl Daemon {
                 restore_width(reading, &mut d.cands);
             }
         }
-        let engine_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let elapsed = || t0.elapsed().as_secs_f64() * 1000.0;
         match result {
-            Ok(d) => to_line(&Response::ok(
-                req.id,
-                d.cands,
-                engine_ms,
-                d.corrected_reading,
-            )),
-            Err(e) => to_line(&Response::err(req.id, engine_ms, &e.to_string())),
+            Ok(d) => {
+                let mut response = Response::ok(req.id, d.cands, elapsed(), d.corrected_reading);
+                if req.analyze_first && req.continue_beam == 0 && (1..=80).contains(&typed) {
+                    response.first_analysis = response.candidates.first().and_then(|text| {
+                        if text.is_empty()
+                            || text.chars().count() > 160
+                            || context.chars().count() > 80
+                        {
+                            return None;
+                        }
+                        let analyzer = self.analyzer.as_ref()?.get().ok()?;
+                        Some(analyzer.analyze_in(context, text, Some(reading)))
+                    });
+                    response.engine_ms = elapsed();
+                }
+                to_line(&response)
+            }
+            Err(e) => to_line(&Response::err(req.id, elapsed(), &e.to_string())),
         }
     }
 }

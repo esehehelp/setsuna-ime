@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use setsuna_pipe::win::{self, Pipe};
 use setsuna_pipe::{engine_pipe_name, exe_identity};
@@ -36,7 +36,7 @@ use crate::daemon_io::pipe::{self as shared_pipe, PipeTarget};
 
 use super::{
     decode_flags, deliver, next_request, request_line, take_response, ChildDaemonClient,
-    DaemonResponse, InFlight, Pending, Shared,
+    DaemonResponse, InFlight, Shared,
 };
 use crate::engine_client::{AnalyzeRequest, EngineClient, EngineResult, Notify, Word};
 
@@ -218,39 +218,37 @@ fn target(
     })
 }
 
-impl EngineClient for PipeEngineClient {
-    fn dispatch(&self, req_id: u64, context: &str, reading: &str) {
-        self.dispatch_more(req_id, context, reading, 0);
-    }
-
-    fn dispatch_more(&self, req_id: u64, context: &str, reading: &str, continue_beam: u32) {
+impl PipeEngineClient {
+    fn queue_conversion(
+        &self,
+        req_id: u64,
+        context: &str,
+        reading: &str,
+        continue_beam: u32,
+        preview: bool,
+    ) {
         if reading.is_empty() {
             return;
         }
         // the fallback's lock first: the I/O thread hands the queued
         // request to the child under it
         let child = lock(&self.fallback.child);
-        if let Some(child) = child.as_ref() {
-            return child.dispatch_more(req_id, context, reading, continue_beam);
-        }
-        crate::diagnostics::log(format!(
-            "dispatch req_id={req_id} {} {} continue_beam={continue_beam}",
-            super::context_field(context),
-            crate::diagnostics::text_field("reading", reading)
-        ));
-        lock(&self.shared.state).pending = Some(Pending {
-            req_id,
-            context: context.to_string(),
-            reading: reading.to_string(),
-            continue_beam,
-            analyze: Vec::new(),
-            translate: None,
-            ahead: false,
-            async_translate: false,
-            dispatched_at: Instant::now(),
-        });
-        drop(child);
-        self.shared.cv.notify_all();
+        let target = child.as_ref().map_or(&self.shared, |c| &c.shared);
+        target.queue_conversion(req_id, context, reading, continue_beam, preview);
+    }
+}
+
+impl EngineClient for PipeEngineClient {
+    fn dispatch(&self, req_id: u64, context: &str, reading: &str) {
+        self.dispatch_more(req_id, context, reading, 0);
+    }
+
+    fn dispatch_preview(&self, req_id: u64, context: &str, reading: &str) {
+        self.queue_conversion(req_id, context, reading, 0, true);
+    }
+
+    fn dispatch_more(&self, req_id: u64, context: &str, reading: &str, continue_beam: u32) {
+        self.queue_conversion(req_id, context, reading, continue_beam, false);
     }
 
     fn take_latest(&self) -> Option<EngineResult> {
@@ -468,7 +466,13 @@ fn give_up(shared: &Shared, fallback: &Fallback, target: &PipeTarget, e: &io::Er
                 st.pending.take()
             };
             if let Some(p) = queued {
-                c.dispatch_more(p.req_id, &p.context, &p.reading, p.continue_beam);
+                c.shared.queue_conversion(
+                    p.req_id,
+                    &p.context,
+                    &p.reading,
+                    p.continue_beam,
+                    p.analyze_first,
+                );
             }
             *child = Some(c);
             // who waits for a result of the pipe's waits for nothing now
@@ -526,6 +530,7 @@ fn exchange(reader: &mut BufReader<Pipe>, line: &str, id: u64) -> io::Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     fn waiting_client(
         start: impl FnOnce(Notify) -> Box<dyn EngineClient>,
