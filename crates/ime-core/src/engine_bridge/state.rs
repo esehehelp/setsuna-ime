@@ -244,7 +244,7 @@ pub(super) struct CompositionState {
     /// for and Space does not ask for again. Gone once a result of it or of
     /// a later request is taken (`take_result`: the client keeps the latest
     /// only), or the results are dropped.
-    pub(super) live_out: Option<(u64, String)>,
+    pub(super) live_out: Option<(u64, String, String)>,
     /// Space opened the whole sentence's list before the engine's list of
     /// it came, where it opens the last segment's (`on_last_segment`): it
     /// does so once the list comes.

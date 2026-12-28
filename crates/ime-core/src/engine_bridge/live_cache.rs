@@ -101,18 +101,19 @@ impl EngineBridge {
         // with no request, and Space opened that char alone as if it were
         // all the engine made of the reading), and a result may have come
         // and gone unused (an F6–F10 form shown).
-        let asked = self.comp.live_out.as_ref().is_some_and(|(_, r)| *r == hira);
-        let skip = if force {
-            listed || asked
-        } else {
-            hira == self.comp.cached_prefix_reading
-        };
-        if !skip {
-            if let Some(client) = &self.client {
+        let cached = !force && hira == self.comp.cached_prefix_reading;
+        if let Some(client) = self.client.as_ref().filter(|_| !listed && !cached) {
+            let context = without_what_is_typed_again(&self.ctx.context, &hira);
+            let pending = self.comp.live_out.as_ref().is_some_and(|(id, r, ctx)| {
+                *id == self.req_counter.load(std::sync::atomic::Ordering::Relaxed)
+                    && *r == hira
+                    && *ctx == context
+                    && !self.unanswered
+            });
+            if !pending {
                 let req_id = self.next_req_id();
-                let context = without_what_is_typed_again(&self.ctx.context, &hira);
                 client.dispatch(req_id, &context, &hira);
-                self.comp.live_out = Some((req_id, hira.clone()));
+                self.comp.live_out = Some((req_id, hira, context.into_owned()));
             }
         }
         if let Phase::Composing { candidates } = &self.phase {

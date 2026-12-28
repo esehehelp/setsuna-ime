@@ -1626,6 +1626,35 @@ fn completed_kana_dispatches_convert() {
 }
 
 #[test]
+fn a_pending_consonant_reuses_the_outstanding_conversion() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kyouhak");
+    let readings = mock.dispatched_readings();
+    assert_eq!(readings.iter().filter(|r| *r == "きょうは").count(), 1);
+    mock.answer_last(&["今日は"]);
+    bridge.apply_async_result();
+    assert_eq!(bridge.comp.list_reading, "きょうは");
+    type_str(&mut bridge, "a");
+    assert_eq!(mock.dispatched_readings().last().unwrap(), "きょうはか");
+}
+
+#[test]
+fn a_different_context_or_a_superseded_request_needs_a_new_conversion() {
+    let (mut bridge, mock) = bridge_with_mock();
+    type_str(&mut bridge, "kyouha");
+    let n = mock.dispatched_readings().len();
+    bridge.set_app_context(Some("さて、"));
+    bridge.dispatch_live();
+    assert_eq!(mock.dispatched_readings().len(), n + 1);
+    bridge.next_req_id();
+    bridge.dispatch_live();
+    assert_eq!(mock.dispatched_readings().len(), n + 2);
+    bridge.unanswered = true;
+    bridge.dispatch_live();
+    assert_eq!(mock.dispatched_readings().len(), n + 3);
+}
+
+#[test]
 fn short_reading_skips_dispatch() {
     // Regression test for the dispatch guard: 1- and 2-char readings
     // must NOT trigger a daemon dispatch — they are OOD on the
@@ -6718,7 +6747,7 @@ fn composition_state_clear_resets_all_transient_fields() {
         done_shown: Some(("kaizen".into(), "改善".into())),
         done_out: Some((1, "kaizen".into())),
         done_converted: Some(("かいぜん".into(), "改善".into())),
-        live_out: Some((1, "きょう".into())),
+        live_out: Some((1, "きょう".into(), String::new())),
         last_segment_due: true,
         list_scores: HashMap::from([("今日".into(), -1.0)]),
         corrected_reading: Some("きょう".into()),

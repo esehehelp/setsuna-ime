@@ -498,7 +498,7 @@ impl EngineBridge {
             .comp
             .live_out
             .as_ref()
-            .is_some_and(|(_, out)| *out == reading)
+            .is_some_and(|(_, out, _)| *out == reading)
             && self.client.as_ref().is_some_and(|c| c.is_alive());
         asked || pending && self.comp.list_reading == reading
     }

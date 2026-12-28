@@ -61,7 +61,7 @@ impl EngineBridge {
             .comp
             .live_out
             .as_ref()
-            .is_some_and(|(id, _)| result.req_id >= *id)
+            .is_some_and(|(id, _, _)| result.req_id >= *id)
         {
             self.comp.live_out = None;
         }
@@ -94,15 +94,35 @@ impl EngineBridge {
         // lexicon's costs never change; the whole list, which waits for them,
         // is made when it is wanted (`finish_list_now`): at the frontend's
         // next idle (`tick`), or at a key but one typed into the reading
+        let alternate = self
+            .comp
+            .alt
+            .as_ref()
+            .is_some_and(|alt| alt.req_id == Some(result.req_id));
+        let current_hira = self.composing.live_reading();
+        if !alternate && self.segmented().is_none() {
+            let usable = match self.phase {
+                Phase::Composing { .. } => {
+                    self.input_mode == super::InputMode::Hiragana
+                        && !self.composing.is_ascii_mode()
+                        && current_hira.starts_with(&result.reading)
+                }
+                Phase::Converting { .. } => {
+                    current_hira == result.reading
+                        && self.form_shown().is_none()
+                        && self.comp.prediction.is_none()
+                        && !self.comp.covers_typed
+                }
+                _ => false,
+            };
+            if !usable {
+                return Vec::new();
+            }
+        }
         let quick = self.cfg.live_conversion
             && matches!(self.phase, Phase::Composing { .. })
-            && self.segmented().is_none()
-            && self.lexicon_ranks()
-            && !self
-                .comp
-                .alt
-                .as_ref()
-                .is_some_and(|alt| alt.req_id == Some(result.req_id));
+            && !alternate
+            && self.lexicon_ranks();
         let unordered = quick.then(|| result.clone());
         let order = if self
             .comp
@@ -117,12 +137,7 @@ impl EngineBridge {
             super::ranking::Order::Whole
         };
         self.order_engine_result_with(&mut result, order);
-        if self
-            .comp
-            .alt
-            .as_ref()
-            .is_some_and(|alt| alt.req_id == Some(result.req_id))
-        {
+        if alternate {
             return self.apply_alt_result(result);
         }
         if let Some(actions) = self.apply_segment_result(&result) {
@@ -139,20 +154,12 @@ impl EngineBridge {
         let starts = self.list_starts_of(&result.reading, &raw, &result.reading_pos, &list);
         let scores = self.list_scores_of(&result.reading, &raw, &result.scores, &list);
         result.candidates = list;
-        let current_hira = self.composing.live_reading();
 
         // Live typing: accept the result while its reading is still a prefix
         // of the current reading; the freshly-typed tail then shows as raw
         // kana after the cached prefix.
         if matches!(self.phase, Phase::Composing { .. }) {
-            if self.input_mode != super::InputMode::Hiragana || self.composing.is_ascii_mode() {
-                return Vec::new();
-            }
-            if !current_hira.starts_with(&result.reading) {
-                return Vec::new();
-            }
-            let top = result.candidates.first().cloned().unwrap_or_default();
-            if top.is_empty() {
+            if result.candidates.first().is_none_or(String::is_empty) {
                 if self.cfg.live_conversion {
                     return Vec::new();
                 }
@@ -197,9 +204,6 @@ impl EngineBridge {
         // exact match and swap the provisional list for the real one; not
         // over a form, the predictions Tab opened or the user dictionary's
         // words of the letters typed, which no conversion stands for.
-        if self.form_shown().is_some() || self.comp.prediction.is_some() || self.comp.covers_typed {
-            return Vec::new();
-        }
         let (selected, chosen) = match &self.phase {
             Phase::Converting {
                 candidates,
@@ -213,7 +217,7 @@ impl EngineBridge {
             ),
             _ => return Vec::new(),
         };
-        if current_hira != result.reading || result.candidates.is_empty() {
+        if result.candidates.is_empty() {
             return Vec::new();
         }
         // the list opens with the other reading's
@@ -306,13 +310,13 @@ impl EngineBridge {
             if result.req_id < self.result_floor {
                 continue;
             }
-            self.order_engine_result(&mut result);
             if self
                 .comp
                 .alt
                 .as_ref()
                 .is_some_and(|a| a.req_id == Some(result.req_id))
             {
+                self.order_engine_result(&mut result);
                 self.store_alt_result(result);
                 return;
             }
@@ -612,7 +616,7 @@ impl EngineBridge {
         self.comp
             .live_out
             .as_ref()
-            .is_some_and(|(_, out)| out == reading)
+            .is_some_and(|(_, out, _)| out == reading)
     }
 
     pub(super) fn too_short(&self, reading: &str) -> bool {
