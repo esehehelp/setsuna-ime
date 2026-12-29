@@ -196,7 +196,7 @@ inputs = [
 ]
 
 [[tasks]]
-name = "ime-replay-frontends-v2"
+name = "ime-replay-frontends-v3"
 queue = "build"
 depends_on = ["ime-replay-sources-v1", "ime-replay-ar-v2"]
 [tasks.execution]
@@ -204,7 +204,7 @@ argv = ["bash", "experiments/build.sh", "bundled", "frontends"]
 inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
 
 [[tasks]]
-name = "ime-replay-release-test-v2"
+name = "ime-replay-release-test-v4"
 queue = "build"
 depends_on = ["ime-replay-sources-v1", "ime-replay-ar-v2"]
 [tasks.execution]
@@ -293,7 +293,7 @@ argv = ["python3", "-Bu", "experiments/check_trace.py"]
 streams = ["traffic", "rebuilt"]
 
 [[tasks]]
-name = "ime-replay-checks-v2"
+name = "ime-replay-checks-v4"
 [tasks.execution]
 argv = ["bash", "-euc", '''
 for file in experiments/*.sh; do bash -n "$file"; done

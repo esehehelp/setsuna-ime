@@ -25,11 +25,35 @@ case "$2" in
         cp target/release/{setsuna-engine,examples/replay} "$out/"
         (cd "$out" && sha256sum setsuna-engine replay | tee SHA256SUMS)
         ;;
-    test)
-        cargo test --locked -p setsuna-analyzer -p vibrato-packed -p setsuna-core -p setsuna-engine -p setsuna-bench --lib --bins --tests 2>&1 | tee "$out/tests.log"
-        ;;
-    frontends)
-        cargo test --locked --no-default-features -p setsuna-android -p setsuna-linux -p setsuna-settings --lib 2>&1 | tee "$out/tests.log"
+    test|frontends)
+        TMPDIR=$(mktemp -d /tmp/setsuna-tests.XXXXXX)
+        export TMPDIR
+        python3 -I - <<'PY'
+from pathlib import Path
+import os, stat
+for key in ('KAIRO_SCRATCH', 'TMPDIR'):
+    file = Path(os.environ[key]) / 'permission-probe'
+    file.touch()
+    try:
+        file.chmod(0o444)
+        mode = stat.S_IMODE(file.stat().st_mode)
+        print(key, 'mode after chmod 0444:', oct(mode))
+        if key == 'TMPDIR' and mode != 0o444:
+            raise RuntimeError('the tests require POSIX mode bits')
+        file.chmod(0o600)
+    except OSError as error:
+        if key == 'TMPDIR':
+            raise
+        print(key, error)
+    finally:
+        file.unlink()
+PY
+        if [[ $2 == frontends ]]; then
+            suite=(--no-default-features -p setsuna-android -p setsuna-linux -p setsuna-settings --lib)
+        else
+            suite=(-p setsuna-analyzer -p vibrato-packed -p setsuna-core -p setsuna-engine -p setsuna-bench --lib --bins --tests)
+        fi
+        cargo test --locked --no-fail-fast "${suite[@]}" 2>&1 | tee "$out/tests.log"
         ;;
     f11)
         cp "$src/f11.rs" crates/ime-core/examples/
