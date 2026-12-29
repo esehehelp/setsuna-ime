@@ -4,6 +4,4 @@ target/
 /demo/
 /kairo/
 /kairo.toml
-/kairo_project.toml
-/kairo_task.toml
 /.claude/worktrees/

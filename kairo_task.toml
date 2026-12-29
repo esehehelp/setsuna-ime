@@ -1,0 +1,318 @@
+[[tasks]]
+name = "ime-replay-phrases-v1"
+[tasks.execution]
+argv = ["bash", "-euc", 'cp experiments/phrases.txt "$KAIRO_OUTPUT_DIR/"; sha256sum experiments/phrases.txt']
+
+[[tasks]]
+name = "ime-replay-sources-v1"
+queue = "fetch"
+[tasks.execution]
+argv = ["bash", "experiments/sources.sh"]
+
+[[tasks]]
+name = "ime-replay-build-bundled-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "build"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-build-baseline-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "baseline", "build"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-build-frontier-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "frontier", "build"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-build-preview-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "preview", "build"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-build-initial-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "initial", "build"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-test-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "test"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-windows-v1"
+queue = "build"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "windows"]
+inputs = [
+    { name = "SOURCES", task = "ime-replay-sources-v1" },
+    { name = "LIBS", object = "obj_1f8ef268e9fae5bac89c84900da5201e" },
+]
+
+[[tasks]]
+name = "ime-replay-translations-v1"
+[tasks.execution]
+argv = ["bash", "-euc", 'cp experiments/translations.txt "$KAIRO_OUTPUT_DIR/"; sha256sum experiments/translations.txt']
+
+[[tasks]]
+name = "ime-replay-loader-v2"
+[tasks.execution]
+argv = ["python3", "-I", "experiments/loader.py"]
+streams = ["phrases", "traffic", "flags", "translations"]
+
+[[tasks]]
+name = "ime-replay-traffic-v1"
+depends_on = ["ime-replay-loader-v2", "ime-replay-build-baseline-v1", "ime-replay-build-bundled-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/keys.py", "traffic"]
+streams = ["phrases"]
+inputs = [
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-parity-v1"
+depends_on = [
+    "ime-replay-traffic-v1", "ime-replay-test-v1", "ime-replay-windows-v1",
+    "ime-replay-build-baseline-v1", "ime-replay-build-frontier-v1", "ime-replay-build-bundled-v1",
+    "ime-replay-build-initial-v1", "ime-replay-build-preview-v1",
+]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/parity.py"]
+streams = ["traffic", "flags"]
+inputs = [
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "FRONTIER", task = "ime-replay-build-frontier-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-phases-v2"
+depends_on = [
+    "ime-replay-parity-v1", "ime-replay-build-initial-v1", "ime-replay-build-preview-v1",
+    "ime-replay-build-baseline-v1", "ime-replay-build-frontier-v1", "ime-replay-build-bundled-v1",
+]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/keys.py", "phases"]
+streams = ["phrases"]
+inputs = [
+    { name = "INITIAL", task = "ime-replay-build-initial-v1" },
+    { name = "PREVIEW", task = "ime-replay-build-preview-v1" },
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "FRONTIER", task = "ime-replay-build-frontier-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-repeat-v2"
+depends_on = ["ime-replay-phases-v2", "ime-replay-build-baseline-v1", "ime-replay-build-bundled-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/keys.py", "repeat"]
+streams = ["phrases"]
+inputs = [
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-translation-v2"
+depends_on = ["ime-replay-repeat-v2", "ime-replay-build-initial-v1", "ime-replay-build-preview-v1", "ime-replay-build-bundled-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/translation.py"]
+streams = ["translations", "traffic", "flags"]
+inputs = [
+    { name = "INITIAL", task = "ime-replay-build-initial-v1" },
+    { name = "PREVIEW", task = "ime-replay-build-preview-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-ar-model-v2"
+queue = "fetch"
+depends_on = ["ime-replay-sources-v1", "ime-replay-repeat-v2"]
+[tasks.execution]
+argv = ["python3", "-I", "experiments/model.py", "Diphylleia-v1.1-flash"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-conversions-v2"
+depends_on = ["ime-replay-translation-v2", "ime-replay-build-preview-v1", "ime-replay-build-baseline-v1", "ime-replay-build-bundled-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/conversions.py"]
+streams = ["traffic", "flags"]
+inputs = [
+    { name = "PREVIEW", task = "ime-replay-build-preview-v1" },
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-ar-v2"
+depends_on = [
+    "ime-replay-conversions-v2", "ime-replay-ar-model-v2", "ime-replay-build-preview-v1",
+    "ime-replay-build-baseline-v1", "ime-replay-build-bundled-v1",
+]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/conversions.py"]
+streams = ["traffic", "flags"]
+inputs = [
+    { name = "PREVIEW", task = "ime-replay-build-preview-v1" },
+    { name = "BASELINE", task = "ime-replay-build-baseline-v1" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", task = "ime-replay-ar-model-v2" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-frontends-v2"
+queue = "build"
+depends_on = ["ime-replay-sources-v1", "ime-replay-ar-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "frontends"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-release-test-v2"
+queue = "build"
+depends_on = ["ime-replay-sources-v1", "ime-replay-ar-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "release", "test"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-f11-driver-v2"
+queue = "build"
+depends_on = ["ime-replay-sources-v1", "ime-replay-ar-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "f11"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]
+
+[[tasks]]
+name = "ime-replay-f11-v2"
+depends_on = ["ime-replay-f11-driver-v2", "ime-replay-build-bundled-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/f11.py"]
+streams = ["phrases", "translations"]
+inputs = [
+    { name = "DRIVER", task = "ime-replay-f11-driver-v2" },
+    { name = "BUNDLED", task = "ime-replay-build-bundled-v1" },
+    { name = "CURRENT", object = "obj_07f179aad385fd635331ab67074ee0f8" },
+    { name = "MODELS", object = "obj_5c837348bdc5f76b8e431b420455c2a1" },
+]
+
+[[tasks]]
+name = "ime-replay-settings-packages-v2"
+queue = "fetch"
+depends_on = ["ime-replay-ar-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/dependencies.sh", "settings"]
+
+[[tasks]]
+name = "ime-replay-wine-packages-v2"
+queue = "fetch"
+depends_on = ["ime-replay-ar-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/dependencies.sh", "windows"]
+
+[[tasks]]
+name = "ime-replay-settings-v2"
+queue = "build"
+depends_on = ["ime-replay-sources-v1", "ime-replay-settings-packages-v2"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "settings"]
+inputs = [
+    { name = "SOURCES", task = "ime-replay-sources-v1" },
+    { name = "PACKAGES", task = "ime-replay-settings-packages-v2" },
+]
+
+[[tasks]]
+name = "ime-replay-wine-v2"
+queue = "build"
+depends_on = ["ime-replay-sources-v1", "ime-replay-wine-packages-v2", "ime-replay-windows-v1"]
+[tasks.execution]
+argv = ["bash", "experiments/build.sh", "bundled", "wine"]
+inputs = [
+    { name = "SOURCES", task = "ime-replay-sources-v1" },
+    { name = "PACKAGES", task = "ime-replay-wine-packages-v2" },
+    { name = "WINDOWS", task = "ime-replay-windows-v1" },
+]
+
+[[tasks]]
+name = "ime-replay-verify-v2"
+depends_on = [
+    "ime-replay-sources-v1", "ime-replay-traffic-v1", "ime-replay-parity-v1",
+    "ime-replay-phases-v2", "ime-replay-repeat-v2",
+]
+[tasks.execution]
+argv = ["python3", "-I", "experiments/verify.py"]
+inputs = [
+    { name = "SOURCES", task = "ime-replay-sources-v1" },
+    { name = "TRAFFIC", task = "ime-replay-traffic-v1" },
+    { name = "PARITY", task = "ime-replay-parity-v1" },
+    { name = "PHASES", task = "ime-replay-phases-v2" },
+    { name = "REPEAT", task = "ime-replay-repeat-v2" },
+]
+
+[[tasks]]
+name = "ime-replay-check-trace-v1"
+depends_on = ["ime-replay-traffic-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/check_trace.py"]
+streams = ["traffic", "rebuilt"]
+
+[[tasks]]
+name = "ime-replay-checks-v2"
+[tasks.execution]
+argv = ["bash", "-euc", '''
+for file in experiments/*.sh; do bash -n "$file"; done
+python3 -I - <<'PY'
+from pathlib import Path
+import tomllib
+for path in Path('experiments').glob('*.py'):
+    compile(path.read_bytes(), str(path), 'exec')
+for file in ('kairo_project.toml', 'kairo_task.toml'):
+    tomllib.loads(Path(file).read_text())
+print('PASS experiment scripts and declarations')
+PY
+sha256sum experiments/* kairo_project.toml kairo_task.toml > "$KAIRO_OUTPUT_DIR/SHA256SUMS"
+''']
+
+[[tasks]]
+name = "ime-replay-inspect-mismatch-v1"
+depends_on = ["ime-replay-sources-v1"]
+[tasks.execution]
+argv = ["python3", "-Bu", "experiments/first_run.py"]
+streams = ["firstinputs", "firstchanges", "firstreference", "firstsample", "firstphrases"]
+inputs = [{ name = "SOURCES", task = "ime-replay-sources-v1" }]

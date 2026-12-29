@@ -1,0 +1,104 @@
+schema_version = 1
+
+[project]
+name = "setsuna-ime"
+
+[images.replay]
+ref = "ghcr.io/astral-sh/uv@sha256:35e37aa267c069ff269aa81e984358451c73b6f092756d8441dabe9066f940a1"
+
+[sources.replay]
+root = "."
+paths = ["experiments", "kairo_project.toml", "kairo_task.toml"]
+
+[defaults]
+queue = "bench"
+policy = "RunToCompletion@v1"
+
+[defaults.execution]
+schema_version = 2
+image = "replay"
+source = "replay"
+cwd = "."
+confine = true
+scratch_tmpdir = true
+checkpointable = false
+preemptible = false
+
+[[defaults.execution.capacity.disks]]
+reserve_bytes = 4294967296
+min_free_after_bytes = 10737418240
+
+[raws.phrases]
+object = "obj_166303dc90addb91c6d193b285b4b62e"
+files = ["phrases.txt"]
+
+[raws.traffic]
+object = "obj_0d50ce990e8f6347a0569bfc163891fe"
+files = ["traffic"]
+
+[raws.flags]
+object = "obj_0d50ce990e8f6347a0569bfc163891fe"
+files = ["flags.json"]
+
+[raws.translations]
+object = "obj_ce57e105459074ed7151e2c52f42ae3b"
+files = ["translations.txt"]
+
+[streams.phrases]
+epochs = 1
+sources = [{ raw = "phrases", format = "file" }]
+
+[streams.traffic]
+epochs = 1
+sources = [{ raw = "traffic", format = "file" }]
+
+[streams.flags]
+epochs = 1
+sources = [{ raw = "flags", format = "file" }]
+
+[streams.translations]
+epochs = 1
+sources = [{ raw = "translations", format = "file" }]
+
+[raws.rebuilt]
+object = "obj_707281eac0b8ad3c70b90418da868172"
+files = ["35-0-baseline.jsonl"]
+
+[streams.rebuilt]
+epochs = 1
+sources = [{ raw = "rebuilt", format = "file" }]
+
+[raws.firstinputs]
+object = "obj_86237571d221d8f9400152262c958d1f"
+files = ["inputs.json"]
+
+[raws.firstchanges]
+object = "obj_86237571d221d8f9400152262c958d1f"
+files = ["differences.json"]
+
+[raws.firstreference]
+object = "obj_86237571d221d8f9400152262c958d1f"
+files = ["35-0-initial.json"]
+
+[raws.firstsample]
+object = "obj_86237571d221d8f9400152262c958d1f"
+files = ["4-4-bundled.json"]
+
+[raws.firstphrases]
+object = "obj_86237571d221d8f9400152262c958d1f"
+files = ["sentences.json"]
+
+[streams.firstinputs]
+sources = [{ raw = "firstinputs", format = "file" }]
+
+[streams.firstchanges]
+sources = [{ raw = "firstchanges", format = "file" }]
+
+[streams.firstreference]
+sources = [{ raw = "firstreference", format = "file" }]
+
+[streams.firstsample]
+sources = [{ raw = "firstsample", format = "file" }]
+
+[streams.firstphrases]
+sources = [{ raw = "firstphrases", format = "file" }]
